@@ -412,7 +412,8 @@ mod tests {
         // Pressed twice, it does nothing more.
         w.edit(Edit::Undo(undo)).await;
         assert_eq!(songs(&w).0, "abc");
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -428,7 +429,8 @@ mod tests {
         let song = Track { id: "a".into(), ..Default::default() };
         w.edit(Edit::Rate(song, Rating::Like)).await;
         assert_eq!(lock(&w.shown).ratings.get("a"), Some(&Rating::None));
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -440,7 +442,8 @@ mod tests {
         assert!(lock(&w.going).is_empty());
         w.edit(Edit::Add { list: "L".into(), song: Track { id: "a".into(), ..Default::default() } }).await;
         assert_eq!((songs(&w).0.as_str(), news(&w).text.as_str()), ("abc", "Ours has it already"));
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -74,6 +74,13 @@ pub struct YouTube {
     files_cut: AtomicBool,
 }
 
+/// With Mozilla's list of certificates on Android, where the system's is only for Java.
+fn trusting(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    let b = b.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    b
+}
+
 /// Whether an error only says that YouTube could not be reached.
 pub fn offline(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).any(|e| e.is_connect() || e.is_timeout())
@@ -94,7 +101,7 @@ impl YouTube {
     /// `cache`: where prepared player scripts are kept. `rules`: where newer rules may be.
     pub fn new(cache: &Path, rules: &Path) -> anyhow::Result<Self> {
         let rules = Arc::new(Rules::load(rules));
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20)).build()?;
+        let http = trusting(reqwest::Client::builder()).connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20)).build()?;
         let cache: PathBuf = cache.to_owned();
         Ok(Self { http, solver: Solver::new(&cache, rules.clone()), rules, web: Default::default(), cache, session: RwLock::new(None), premium: Default::default(), files_cut: AtomicBool::new(false) })
     }

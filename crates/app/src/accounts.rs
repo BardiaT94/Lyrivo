@@ -364,6 +364,7 @@ mod tests {
         assert_eq!((lists(&w).as_str(), lock(&w.shown).accounts.all.len()), ("Sam", 1));
         assert!(open_store(&folders.data, "2").unwrap().playlists().unwrap().is_empty());
         assert_eq!(Accounts::read(&folders.data).all.len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -18,9 +18,26 @@ Music with your own account, is written in Rust, and has no web browser inside.
 
 ![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)
 
-*The songs in these pictures are made up. Lyrivo is young: there is no release yet, and the Mac and Windows versions are new.*
+*The songs in these pictures are made up. Lyrivo is young: 0.1.0 is a first try, above all on macOS and Windows.*
 
-## Install on Linux
+## Install
+
+**macOS** 12 or newer, with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask bardiat94/lyrivo/lyrivo
+```
+
+Lyrivo is not notarized by Apple, so macOS stops it the first time. Open it once, then go to
+**System Settings > Privacy & Security** and click **Open Anyway**.
+
+**Windows** 10 or newer: `LyrivoSetup.exe` from the [releases](https://github.com/BardiaT94/Lyrivo/releases). It is
+not signed, so Windows warns the first time: **More info**, then **Run anyway**.
+
+**Linux**: unpack `lyrivo-linux-x86_64.tar.gz` from the [releases](https://github.com/BardiaT94/Lyrivo/releases) and run
+`install.sh` in it. It needs WebKitGTK 4.1 for the sign-in page.
+
+### From the source, on Linux
 
 You need [Rust](https://rustup.rs) and the development files of WebKitGTK 4.1, ALSA and D-Bus:
 
