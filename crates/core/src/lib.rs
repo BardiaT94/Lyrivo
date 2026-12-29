@@ -1,0 +1,14 @@
+//! Lyrivo without its window: the account, the library, the pages, what plays and what is
+//! edited. It knows nothing of how that is drawn, nor of the system it runs on: what it needs
+//! of that, the app hands it as a [`system::System`].
+
+pub mod accounts;
+pub mod backend;
+pub mod deck;
+pub mod edits;
+pub mod light;
+pub mod pages;
+pub mod pictures;
+pub mod system;
+pub mod theme;
+pub mod themes;

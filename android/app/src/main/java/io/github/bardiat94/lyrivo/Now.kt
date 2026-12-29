@@ -1,0 +1,286 @@
+@file:OptIn(ExperimentalSerializationApi::class)
+
+package io.github.bardiat94.lyrivo
+
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNamingStrategy
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import kotlin.concurrent.thread
+
+val json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    namingStrategy = JsonNamingStrategy.SnakeCase
+}
+
+// What the engine shows, as in `crates/model` and `crates/mobile/src/shown.rs`.
+
+@Serializable data class Link(val name: String, val id: String? = null)
+@Serializable data class Person(val id: String, val name: String, val picture: String? = null)
+@Serializable data class Added(val at: Long? = null, val by: Person? = null)
+
+@Serializable
+data class Track(
+    val id: String,
+    val title: String,
+    val artists: List<Link> = listOf(),
+    val album: Link? = null,
+    val durationS: Int? = null,
+    val cover: String? = null,
+    val setId: String? = null,
+    val added: Added = Added(),
+) {
+    val by get() = artists.joinToString(", ") { it.name }
+}
+
+@Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false)
+@Serializable data class Card(val kind: String, val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val song: Track? = null)
+@Serializable data class Shelf(val title: String, val cards: List<Card>)
+@Serializable data class Mix(val song: Track, val songs: List<Track>)
+@Serializable data class Account(val name: String, val premium: Boolean = false, val handle: String = "", val picture: String? = null)
+@Serializable data class Known(val id: String, val account: Account)
+@Serializable data class Accounts(val now: String = "", val all: List<Known> = listOf())
+@Serializable data class Who(val state: String = "unknown", val account: Account? = null, val accounts: Accounts = Accounts(), val adding: Boolean = false)
+@Serializable data class Library(val lists: List<Playlist> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+
+@Serializable
+data class Deck(
+    val song: Track? = null,
+    val list: String? = null,
+    val going: String = "not",
+    val ms: Long = 0,
+    val lengthMs: Long = 0,
+    val shuffled: Boolean = false,
+    val repeat: String = "off",
+    val volume: Float = 1f,
+    val lyricsRead: Boolean = false,
+    val stopsAfterSong: Boolean = false,
+    val stopsIn: Long? = null,
+) {
+    /** It plays, or will as soon as it can. */
+    val on get() = going != "not"
+}
+
+@Serializable data class Line(val startMs: Int, val endMs: Int, val text: String, val verse: Boolean = false)
+@Serializable data class Lyrics(val lines: List<Line>, val timed: Boolean, val from: String)
+@Serializable data class AddList(val id: String, val title: String, val songs: Set<String>)
+@Serializable data class Holding(val song: String, val lists: Set<String>)
+@Serializable data class Said(val number: Long, val text: String, val undo: Boolean)
+@Serializable data class Home(val loved: List<Mix> = listOf(), val recent: List<Track> = listOf(), val albums: List<Card> = listOf(), val shelves: List<Shelf> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+@Serializable data class Country(val code: String, val name: String)
+@Serializable data class Charts(val country: String, val countries: List<Country>, val lists: List<Card>, val albums: List<Card>, val artists: List<Card>)
+@Serializable data class Found(val best: Card? = null, val songs: List<Track> = listOf(), val videos: List<Track> = listOf(), val artists: List<Card> = listOf(), val albums: List<Card> = listOf(), val playlists: List<Card> = listOf())
+@Serializable data class Paper<T>(val it: T? = null, val reading: Boolean = false, val trouble: String? = null)
+@Serializable data class Look(val words: String = "", val own: List<Track> = listOf(), val asked: String = "", val found: Paper<Found> = Paper(), val allSongs: Boolean = false, val allVideos: Boolean = false)
+@Serializable data class Songs(val title: String = "", val cover: String? = null, val total: Int? = null, val from: Int = 0, val tracks: List<Track> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+
+@Serializable
+data class Artist(
+    val name: String,
+    val knownBy: String = "",
+    val picture: String? = null,
+    val songs: List<Track> = listOf(),
+    val allSongs: String? = null,
+    val mix: String? = null,
+    val shelves: List<Shelf> = listOf(),
+    val about: String = "",
+    val fromWikipedia: Boolean = false,
+    val channel: String? = null,
+    val followed: Boolean = false,
+)
+
+@Serializable data class Album(val title: String, val about: String = "", val artists: List<Link> = listOf(), val cover: String? = null, val list: String? = null, val songs: List<Track> = listOf())
+
+/** Stand for "nothing new about this", where null says that it is gone. */
+private val OLD_LYRICS = Lyrics(listOf(), false, "")
+private val OLD_ADD_LIST = AddList("", "", setOf())
+private val OLD_HOLDING = Holding("", setOf())
+private val OLD_SAID = Said(0, "", false)
+
+@Serializable
+private data class News(
+    val who: Who? = null,
+    val library: Library? = null,
+    val deck: Deck? = null,
+    val lyrics: Lyrics? = OLD_LYRICS,
+    val next: List<Track>? = null,
+    val light: Boolean = false,
+    val ratings: Map<String, String>? = null,
+    val addList: AddList? = OLD_ADD_LIST,
+    val holding: Holding? = OLD_HOLDING,
+    val said: Said? = OLD_SAID,
+    val home: Home? = null,
+    val charts: Paper<Charts>? = null,
+    val look: Look? = null,
+    val songs: Map<String, Songs?> = mapOf(),
+    val artists: Map<String, Paper<Artist>?> = mapOf(),
+    val albums: Map<String, Paper<Album>?> = mapOf(),
+)
+
+/** What there is to show, as the engine said last. */
+object Now {
+    var who by mutableStateOf(Who())
+        private set
+    var library by mutableStateOf(Library())
+        private set
+    var deck by mutableStateOf(Deck())
+        private set
+    var lyrics by mutableStateOf<Lyrics?>(null)
+        private set
+    var next by mutableStateOf(listOf<Track>())
+        private set
+
+    /** Goes up when the light is another one. */
+    var light by mutableIntStateOf(0)
+        private set
+    var ratings by mutableStateOf(mapOf<String, String>())
+        private set
+    var addList by mutableStateOf<AddList?>(null)
+        private set
+    var holding by mutableStateOf<Holding?>(null)
+        private set
+    var said by mutableStateOf<Said?>(null)
+        private set
+    var home by mutableStateOf(Home())
+        private set
+    var charts by mutableStateOf(Paper<Charts>())
+        private set
+    var look by mutableStateOf(Look())
+        private set
+    val songs = mutableStateMapOf<String, Songs>()
+    val artists = mutableStateMapOf<String, Paper<Artist>>()
+    val albums = mutableStateMapOf<String, Paper<Album>>()
+
+    /** Where the song is, in ms. The debug build's made-up songs have a clock of their own. */
+    var clock: () -> Long = Engine::position
+
+    /** The playlists, the pinned one first; the others keep YouTube's order. */
+    val lists get() = library.lists.sortedBy { it.id != addList?.id }
+
+    /** Reads for as long as the process lives. `deck`: called after what plays changed. */
+    fun follow(deck: () -> Unit) = thread(name = "news", isDaemon = true) {
+        while (true) {
+            try {
+                if (tell(Engine.news())) deck()
+            } catch (e: Exception) {
+                Log.e("Lyrivo", "news that cannot be read", e)
+                Thread.sleep(500)
+            }
+            // Many small changes come at once: together they are one picture.
+            Thread.sleep(12)
+        }
+    }
+
+    /** Takes in what is new; whether it is about what plays. */
+    fun tell(bytes: ByteArray): Boolean {
+        val news = json.decodeFromStream<News>(bytes.inputStream())
+        Snapshot.withMutableSnapshot { take(news) }
+        return news.deck != null || news.addList !== OLD_ADD_LIST
+    }
+
+    private fun take(n: News) {
+        n.who?.let { who = it }
+        n.library?.let { library = it }
+        n.deck?.let { deck = it }
+        if (n.lyrics !== OLD_LYRICS) lyrics = n.lyrics
+        n.next?.let { next = it }
+        if (n.light) light++
+        n.ratings?.let { ratings = it }
+        if (n.addList !== OLD_ADD_LIST) addList = n.addList
+        if (n.holding !== OLD_HOLDING) holding = n.holding
+        if (n.said !== OLD_SAID) said = n.said
+        n.home?.let { home = it }
+        n.charts?.let { charts = it }
+        n.look?.let { look = it }
+        for ((id, new) in n.songs) {
+            // Only its end comes when a list grew.
+            if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
+        }
+        for ((id, new) in n.artists) if (new == null) artists.remove(id) else artists[id] = new
+        for ((id, new) in n.albums) if (new == null) albums.remove(id) else albums[id] = new
+    }
+}
+
+/** What the user wants, as `crates/mobile/src/asks.rs` reads it. */
+object Ask {
+    /** The debug build's made-up songs have no engine that answers. */
+    var engine: (ByteArray) -> Unit = Engine::ask
+
+    private fun send(what: String, more: JsonObjectBuilder.() -> Unit = {}) = engine(buildJsonObject { put("do", what); more() }.toString().toByteArray())
+    private fun JsonObjectBuilder.song(t: Track?) = put("song", json.encodeToJsonElement(t))
+
+    fun signIn() = send("sign_in")
+    fun signOut(id: String) = send("sign_out") { put("id", id) }
+    fun switch(id: String) = send("switch") { put("id", id) }
+    fun refresh() = send("refresh")
+    fun open(id: String) = send("open") { put("id", id) }
+    fun home() = send("home")
+    fun charts(code: String) = send("charts") { put("code", code) }
+    fun artist(id: String) = send("artist") { put("id", id) }
+    fun album(id: String) = send("album") { put("id", id) }
+    fun look(words: String) = send("look") { put("words", words) }
+    fun search(words: String) = send("search") { put("words", words) }
+    fun moreSongs() = send("more_songs")
+    fun moreVideos() = send("more_videos")
+    fun follow(id: String, on: Boolean) = send("follow") { put("id", id); put("on", on) }
+
+    /** The songs `place` has, from the one at `at`, or shuffled. */
+    fun play(place: From, at: Int?) = send("play") {
+        putJsonObject("from") { put("in", place.kind); place.id?.let { put("id", it) } }
+        at?.let { put("at", it) }
+    }
+
+    fun play(card: Card, shuffled: Boolean = false) = send("play_card") { put("card", json.encodeToJsonElement(card)); put("shuffled", shuffled) }
+    fun mix(t: Track) = send("mix") { song(t) }
+    fun mixList(id: String) = send("mix_list") { put("id", id) }
+    fun mixNamed(id: String, name: String) = send("mix_named") { put("id", id); put("name", name) }
+    fun mixLoved(at: Int) = send("mix_loved") { put("at", at) }
+    fun after(t: Track) = send("after") { song(t) }
+    fun jump(at: Int) = send("jump") { put("at", at) }
+    fun toggle() = send("toggle")
+    fun next() = send("next")
+    fun previous() = send("previous")
+    fun seek(ms: Long) = send("seek") { put("ms", ms.coerceAtLeast(0)) }
+    fun shuffle(on: Boolean) = send("shuffle") { put("on", on) }
+    fun repeat(how: String) = send("repeat") { put("how", how) }
+    fun volume(to: Float) = send("volume") { put("to", to) }
+    fun sleepIn(minutes: Int) = send("sleep_in") { put("minutes", minutes) }
+    fun sleepAfterSong() = send("sleep_after_song")
+    fun sleepNever() = send("sleep_never")
+
+    /** Into the playlist for one tap, or into `list`. */
+    fun add(t: Track, list: String? = null) = send("add") { song(t); list?.let { put("list", it) } }
+    fun takeOut(song: String, list: String? = null) = send("take_out") { put("song", song); list?.let { put("list", it) } }
+    fun newList(title: String, t: Track?) = send("new_list") { put("title", title); t?.let { song(it) } }
+    fun addHere(list: String) = send("add_here") { put("list", list) }
+    fun rate(t: Track, how: String) = send("rate") { song(t); put("how", how) }
+    fun undo() = send("undo")
+    fun where(song: String) = send("where") { put("song", song) }
+}
+
+/** Where songs on the screen are from. */
+data class From(val kind: String, val id: String? = null) {
+    companion object {
+        val Recent = From("recent")
+        val Own = From("own")
+        val Found = From("found")
+        val Videos = From("videos")
+        fun list(id: String) = From("list", id)
+        fun artist(id: String) = From("artist", id)
+        fun album(id: String) = From("album", id)
+    }
+}

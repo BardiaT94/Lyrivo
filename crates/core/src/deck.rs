@@ -138,7 +138,7 @@ pub struct Deck {
 }
 
 /// What reaches the deck: from the window, and from its own songs.
-pub enum Event {
+pub(crate) enum Event {
     Order(Order),
     Player(u64, State),
     /// A song asked for is here, or will not come.
@@ -153,7 +153,7 @@ pub enum Event {
 }
 
 /// A song that is here, playing or ready to.
-pub struct Loaded {
+pub(crate) struct Loaded {
     song: Track,
     /// Tells its events from those of songs before it.
     turn: u64,
@@ -172,7 +172,7 @@ struct Place {
     mix: bool,
 }
 
-pub struct Desk {
+struct Desk {
     me: UnboundedSender<Event>,
     worker: Arc<Worker>,
     queue: Queue<Track>,
@@ -207,12 +207,12 @@ fn gain(volume: f32) -> f32 {
     volume.clamp(0.0, 1.0).powi(3)
 }
 
-pub fn line() -> (UnboundedSender<Event>, UnboundedReceiver<Event>) {
+pub(crate) fn line() -> (UnboundedSender<Event>, UnboundedReceiver<Event>) {
     unbounded_channel()
 }
 
 /// Runs the deck until the program closes.
-pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: UnboundedReceiver<Event>) {
+pub(crate) async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: UnboundedReceiver<Event>) {
     let mut d = Desk {
         me,
         worker,

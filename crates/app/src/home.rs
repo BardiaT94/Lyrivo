@@ -158,9 +158,9 @@ impl App {
         ui.set_clip_rect(r.intersect(ui.clip_rect()));
         let ui = &ui;
         // The cover's own color, so faint that every text on it stays easy to read.
-        let tint = deck.light.as_ref().map_or(look.accent, |l| l.color());
+        let tint = deck.light.as_ref().map_or(look.accent, |l| crate::theme::color(l.color()));
         kit::fill(ui.painter(), whole, 24.0, look.veil(0.05));
-        kit::fill(ui.painter(), whole, 24.0, tint.gamma_multiply(if look.dark { 0.16 } else { 0.14 }));
+        kit::fill(ui.painter(), whole, 24.0, tint.gamma_multiply(if look.dark() { 0.16 } else { 0.14 }));
         self.cover(ui, Rect::from_min_size(whole.min + vec2(PAD, PAD), vec2(cover, cover)), 14.0, song.cover.as_deref());
         let x = whole.left() + PAD + cover + 24.0;
         let room = whole.right() - PAD - x;

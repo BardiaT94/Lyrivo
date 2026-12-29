@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+lyrivo-core = { path = "crates/core" }
 model = { path = "crates/model" }
 ytm = { path = "crates/ytm" }
 player = { path = "crates/player" }

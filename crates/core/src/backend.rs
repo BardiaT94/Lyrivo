@@ -1,12 +1,10 @@
-//! Everything that waits: the network, the disk, the keyring. It runs on threads of its
-//! own. The window sends it commands and draws from the last [`Snapshot`] it published.
+//! Everything that waits: the network, the disk, the sessions. It runs on threads of its
+//! own. The app sends it commands and draws from the last [`Snapshot`] it published.
 //!
 //! What is on disk is shown first; what YouTube says replaces it when it comes.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command as Program, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,16 +14,13 @@ use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
 
-use crate::accounts::{Accounts, Secrets};
+use crate::accounts::Accounts;
 use crate::deck::{self, Deck, Event, Order};
 use crate::edits::{AddList, Edit, Going, News};
 use crate::pages::{Home, Look, More, Sheet};
-use crate::window::{Wake, Waker};
 use crate::pictures::{self, Line};
+use crate::system::System;
 
-/// The argument that makes the program only prepare YouTube's player script: from its
-/// input, to its output. The folder of newer rules follows it.
-pub const PREPARE: &str = "--prepare-player";
 /// A list is read whole again after this long, even when its start and length are the same.
 const WHOLE_AGAIN: u64 = 24 * 3600;
 /// Looking at a list again within this time asks YouTube nothing.
@@ -71,7 +66,7 @@ pub enum Command {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Who {
-    /// Not known yet: the keyring has not answered.
+    /// Not known yet: the session is still being read.
     #[default]
     Unknown,
     Nobody,
@@ -136,51 +131,18 @@ pub struct Folders {
     pub cache: PathBuf,
     pub data: PathBuf,
     pub config: PathBuf,
-    /// Use the sign-in in the keyring. Not in tests, nor where the demo is to be nobody.
-    pub keyring: bool,
-    /// Be there for the tray and the media keys. Not in tests: the desktop has one Lyrivo.
-    pub outside: bool,
 }
 
 impl Folders {
-    pub fn usual() -> Option<Folders> {
-        let d = directories::ProjectDirs::from("", "", "lyrivo")?;
-        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into(), keyring: true, outside: true })
-    }
-
     fn rules(&self) -> PathBuf {
         self.config.join("rules")
     }
 }
 
-/// The program as its own helper: `lyrivo --prepare-player RULES`.
-pub fn prepare(rules: &Path) -> anyhow::Result<()> {
-    let base = std::io::read_to_string(std::io::stdin())?;
-    std::io::stdout().write_all(ytm::prepare_player(rules, &base)?.as_bytes())?;
-    Ok(())
-}
-
-/// Runs that helper. Preparing takes 260 MB for a few seconds; when a process ends, all
-/// of it goes back.
-fn prepare_elsewhere(rules: &Path, base: &str) -> anyhow::Result<String> {
-    let mut child = Program::new(std::env::current_exe()?)
-        .arg(PREPARE)
-        .arg(rules)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // It reads all of its input before it writes.
-    let wrote = child.stdin.take().map(|mut i| i.write_all(base.as_bytes()));
-    let out = child.wait_with_output()?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-    wrote.transpose()?;
-    Ok(String::from_utf8(out.stdout)?)
-}
-
 impl Backend {
-    /// `wake` tells the window what happens outside of it.
-    pub fn start(folders: Folders, line: Arc<Line>, wake: Waker) -> Backend {
+    /// `beside` is called on the backend's threads: with `tokio::spawn` the app can have
+    /// something of its own live there.
+    pub fn start(folders: Folders, system: Arc<dyn System>, line: Arc<Line>, beside: impl FnOnce(Backend) + Send + 'static) -> Backend {
         let (to, from) = unbounded_channel();
         let (deck, events) = deck::line();
         let deck_too = deck.clone();
@@ -190,21 +152,12 @@ impl Backend {
         let ours = backend.clone();
         let work = move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("backend").enable_all().build();
-            let changed = Arc::new(tokio::sync::Notify::new());
-            let (tell, changes) = (wake.clone(), changed.clone());
-            let news = Arc::new(move || {
-                changes.notify_one();
-                tell(Wake::Changed);
-            });
-            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), deck_too.clone(), news)?)));
+            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), deck_too.clone(), system)?)));
             match ready {
                 Ok((r, w)) => {
-                    #[cfg(target_os = "linux")]
-                    if folders.outside {
-                        r.spawn(crate::desktop::run(ours, changed, wake));
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    drop((ours, changed, wake, folders.outside));
+                    let inside = r.enter();
+                    beside(ours);
+                    drop(inside);
                     r.block_on(Arc::new(w).run(from, line, (deck_too, events)))
                 }
                 Err(e) => {
@@ -251,7 +204,7 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub struct Worker {
+pub(crate) struct Worker {
     pub yt: Arc<YouTube>,
     pub store: Mutex<Store>,
     pub shown: Arc<Mutex<Arc<Snapshot>>>,
@@ -259,17 +212,16 @@ pub struct Worker {
     /// Songs taken out here and not yet at YouTube.
     pub going: Mutex<Vec<Going>>,
     numbers: AtomicU64,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    pub system: Arc<dyn System>,
     pub covers: Arc<Covers>,
     lrclib: lyrics::Lrclib,
-    /// The session as the keyring has it.
+    /// The session as the system keeps it.
     pub saved: Mutex<Option<ytm::Session>>,
     /// The lists being read now, and when each was read last.
     pub busy: Mutex<HashSet<String>>,
     pub read: Mutex<HashMap<String, std::time::Instant>>,
     /// The account is known, or that there is none: the pages can be asked for.
     pub ready: std::sync::atomic::AtomicBool,
-    pub secrets: Secrets,
     /// The folder of the libraries.
     pub data: PathBuf,
     /// While one account takes another's place, no session is written down.
@@ -279,20 +231,20 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, deck: UnboundedSender<Event>, wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Worker> {
+    pub fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, deck: UnboundedSender<Event>, system: Arc<dyn System>) -> anyhow::Result<Worker> {
         let accounts = Accounts::read(&folders.data);
         let store = open_store(&folders.data, &accounts.now)?;
         Arc::make_mut(&mut lock(&shown)).accounts = accounts;
         let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
-        let rules = folders.rules();
-        yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), secrets: Secrets::new(folders.keyring), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
+        let (rules, elsewhere) = (folders.rules(), system.clone());
+        yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
         self.show_kept();
-        tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.wake.clone()));
+        tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.system.clone()));
         tokio::spawn(deck::run(self.clone(), deck.0, deck.1));
         let me = self.clone();
         tokio::spawn(async move { me.begin().await });
@@ -325,7 +277,7 @@ impl Worker {
             // An account that goes takes everything with it but this.
             s.tray = tray;
         }
-        (self.wake)();
+        self.system.changed();
     }
 
     /// A number nobody had before.
@@ -355,8 +307,7 @@ impl Worker {
     }
 
     async fn begin(&self) {
-        // The keyring can ask the user for a password first: that waits on a thread for waiting.
-        let session = self.secrets.load(&self.account_id()).await;
+        let session = self.load_session(&self.account_id()).await;
         let trouble = session.as_ref().err().map(|e| format!("{e:#}"));
         let session = session.ok().flatten();
         if session.is_none() {
@@ -416,7 +367,7 @@ impl Worker {
             }
             *saved = Some(now.clone());
         }
-        if let Err(e) = self.secrets.save(&id, now).await {
+        if let Err(e) = self.save_session(&id, now).await {
             log::warn!("the session is not kept: {e:#}");
         }
     }

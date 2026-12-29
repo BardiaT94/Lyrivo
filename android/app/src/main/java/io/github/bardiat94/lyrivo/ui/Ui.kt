@@ -1,0 +1,143 @@
+package io.github.bardiat94.lyrivo.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import io.github.bardiat94.lyrivo.Ask
+import io.github.bardiat94.lyrivo.Card
+import io.github.bardiat94.lyrivo.Link
+import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Track
+
+sealed interface Page {
+    data object Home : Page
+    data object Search : Page
+    data object Lists : Page
+    data object Settings : Page
+    data object Themes : Page
+
+    /** Signs in on a television. */
+    data object Television : Page
+
+    /** Everything heard lately. */
+    data object Recent : Page
+    data class List(val id: String) : Page
+    data class Artist(val id: String) : Page
+    data class Album(val id: String) : Page
+}
+
+/** What comes up from below. */
+sealed interface Sheet {
+    /** `list`: the playlist it was opened in, which it can be taken out of. */
+    data class Song(val song: Track, val list: String? = null) : Sheet
+    data class Pick(val song: Track) : Sheet
+    data class Details(val song: Track) : Sheet
+    data object Sleep : Sheet
+
+    /** Which playlist gets songs with one tap. */
+    data object AddList : Sheet
+    data object Countries : Sheet
+    data object NewList : Sheet
+}
+
+/** Where somebody is in the app. It lives as long as the window. */
+class Ui {
+    private val roots = listOf(Page.Home, Page.Search, Page.Lists)
+    private val ways = roots.associateWith { mutableStateListOf<Page>(it) }
+
+    /** The part of the app, by its button at the bottom. */
+    var root: Page by mutableStateOf(Page.Home)
+        private set
+    val page get() = ways.getValue(root).last()
+    var sheet by mutableStateOf<Sheet?>(null)
+
+    /** The large player: 0 away, 1 there. */
+    val player = Animatable(0f)
+    var playerOpen by mutableStateOf(false)
+    var nextTab by mutableStateOf(false)
+
+    /** Something played since the start: Home no longer offers to go on. */
+    var sounded by mutableStateOf(false)
+
+    /** Our own words for the line at the bottom, beside the engine's. */
+    var said by mutableStateOf<String?>(null)
+    var searched by mutableStateOf("")
+
+    fun root(p: Page) {
+        // A second tap leads back to the start of a part.
+        if (root == p) ways.getValue(p).run { if (size > 1) removeRange(1, size) } else root = p
+        arrived()
+    }
+
+    fun go(p: Page) {
+        sheet = null
+        playerOpen = false
+        if (page == p) return
+        ways.getValue(root).add(p)
+        arrived()
+    }
+
+    val canGoBack get() = ways.getValue(root).size > 1 || root != Page.Home
+
+    fun back() {
+        val way = ways.getValue(root)
+        if (way.size > 1) way.removeAt(way.lastIndex) else root = Page.Home
+        arrived()
+    }
+
+    /** Asks for what the page shows, where it is not there or old. */
+    fun arrived() = when (val p = page) {
+        Page.Home, Page.Recent -> Ask.home()
+        is Page.List -> Ask.open(p.id)
+        is Page.Artist -> Ask.artist(p.id)
+        is Page.Album -> Ask.album(p.id)
+        else -> {}
+    }
+
+    fun open(c: Card) = when (c.kind) {
+        "playlist" -> go(Page.List(c.id))
+        "album" -> go(Page.Album(c.id))
+        "artist" -> go(Page.Artist(c.id))
+        else -> Ask.play(c)
+    }
+
+    fun artist(a: Link) = a.id?.let { go(Page.Artist(it)) } ?: search(a.name)
+    fun album(a: Link) = a.id?.let { go(Page.Album(it)) } ?: search(a.name)
+
+    /** Opens the search with these words in it. */
+    fun search(words: String) {
+        sheet = null
+        playerOpen = false
+        searched = words
+        Ask.look(words)
+        Ask.search(words)
+        root = Page.Search
+        ways.getValue(Page.Search).run { if (size > 1) removeRange(1, size) }
+    }
+
+    /** One tap on Add. Without a list for it, the choice of one opens. */
+    fun add(t: Track) {
+        val list = Now.addList
+        when {
+            list == null -> sheet = Sheet.Pick(t).also { Ask.where(t.id) }
+            t.id in list.songs -> Ask.takeOut(t.id)
+            else -> Ask.add(t)
+        }
+    }
+
+    fun pick(t: Track) {
+        Ask.where(t.id)
+        sheet = Sheet.Pick(t)
+    }
+
+    suspend fun movePlayer(open: Boolean, speed: Float = 0f) {
+        playerOpen = open
+        player.animateTo(if (open) 1f else 0f, spring(0.88f, 420f), speed)
+    }
+}
+
+val LocalUi = staticCompositionLocalOf<Ui> { error("no window") }

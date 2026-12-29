@@ -100,7 +100,7 @@ pub struct Shelf {
     pub cards: Vec<Card>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Artist {
     pub name: String,
     /// "503M listeners each month", as far as YouTube says.
@@ -120,7 +120,7 @@ pub struct Artist {
     pub followed: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Album {
     pub title: String,
     /// "Album", "Single" or "EP", and the year.
@@ -150,7 +150,7 @@ pub struct Charts {
 }
 
 /// What a search found, by kind.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     /// What YouTube thinks was meant.
     pub best: Option<Card>,

@@ -1,10 +1,8 @@
 //! The accounts that are signed in on this computer. One of them is on; the others wait
 //! with their libraries, and one click changes to them. Their names are in a small file, their
-//! sessions only in the system's keyring.
+//! sessions only where the system keeps secrets.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
 
 use model::Account;
@@ -58,57 +56,24 @@ impl Accounts {
     }
 }
 
-/// The sessions. In tests they are only in memory.
-pub enum Secrets {
-    Keyring,
-    Memory(Mutex<HashMap<String, Session>>),
-}
-
-impl Secrets {
-    pub fn new(keyring: bool) -> Secrets {
-        if keyring { Secrets::Keyring } else { Secrets::Memory(Default::default()) }
-    }
-
-    // The keyring can ask the user for a password first: that waits on a thread for waiting.
-
-    pub async fn load(&self, id: &str) -> anyhow::Result<Option<Session>> {
-        match self {
-            Secrets::Keyring => {
-                let id = id.to_owned();
-                tokio::task::spawn_blocking(move || login::load(&id)).await?
-            }
-            Secrets::Memory(all) => Ok(lock(all).get(id).cloned()),
-        }
-    }
-
-    pub async fn save(&self, id: &str, session: Session) -> anyhow::Result<()> {
-        match self {
-            Secrets::Keyring => {
-                let id = id.to_owned();
-                tokio::task::spawn_blocking(move || login::save(&id, &session)).await?
-            }
-            Secrets::Memory(all) => {
-                lock(all).insert(id.to_owned(), session);
-                Ok(())
-            }
-        }
-    }
-
-    async fn delete(&self, id: &str) -> anyhow::Result<()> {
-        match self {
-            Secrets::Keyring => {
-                let id = id.to_owned();
-                tokio::task::spawn_blocking(move || login::delete(&id)).await?
-            }
-            Secrets::Memory(all) => {
-                lock(all).remove(id);
-                Ok(())
-            }
-        }
-    }
-}
-
 impl Worker {
+    // The sessions, on a thread for waiting: a keyring can ask the user for a password first.
+
+    pub async fn load_session(&self, id: &str) -> anyhow::Result<Option<Session>> {
+        let (system, id) = (self.system.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || system.load(&id)).await?
+    }
+
+    pub async fn save_session(&self, id: &str, session: Session) -> anyhow::Result<()> {
+        let (system, id) = (self.system.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || system.save(&id, &session)).await?
+    }
+
+    async fn delete_session(&self, id: &str) -> anyhow::Result<()> {
+        let (system, id) = (self.system.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || system.delete(&id)).await?
+    }
+
     /// The id of the account that is on.
     pub fn account_id(&self) -> String {
         lock(&self.shown).accounts.now.clone()
@@ -150,8 +115,8 @@ impl Worker {
             }
             s.adding = !first;
         });
-        let profile = std::env::temp_dir().join(format!("lyrivo-{}", std::process::id()));
-        let asked = tokio::task::spawn_blocking(move || login::ask(&profile)).await.map_err(anyhow::Error::from).flatten();
+        let system = self.system.clone();
+        let asked = tokio::task::spawn_blocking(move || system.ask()).await.map_err(anyhow::Error::from).flatten();
         let answer = match asked {
             Ok(Some(cookie)) => self.yt.check(&cookie).await.map(Some),
             Ok(None) => Ok(None),
@@ -162,7 +127,7 @@ impl Worker {
             Ok(Some((account, session))) => {
                 let all = lock(&self.shown).accounts.clone();
                 let id = all.find(&account).map_or_else(|| all.new_id(), |k| k.id.clone());
-                if let Err(e) = self.secrets.save(&id, session.clone()).await {
+                if let Err(e) = self.save_session(&id, session.clone()).await {
                     log::warn!("the session is not kept: {e:#}");
                 }
                 self.become_account(&id, Some(account), Some(session)).await;
@@ -190,7 +155,7 @@ impl Worker {
             return;
         }
         let Some(known) = lock(&self.shown).accounts.all.iter().find(|k| k.id == id).cloned() else { return };
-        match self.secrets.load(id).await {
+        match self.load_session(id).await {
             Ok(Some(session)) => {
                 self.become_account(id, Some(known.account), Some(session)).await;
                 self.arrive().await;
@@ -210,8 +175,8 @@ impl Worker {
             // What was taken out of a list a moment ago is still theirs to say.
             self.finish().await;
         }
-        if let Err(e) = self.secrets.delete(id).await {
-            log::warn!("the session is still in the keyring: {e:#}");
+        if let Err(e) = self.delete_session(id).await {
+            log::warn!("the session is still on the computer: {e:#}");
         }
         if !on {
             self.change_accounts(|a| a.all.retain(|k| k.id != id));
@@ -220,7 +185,7 @@ impl Worker {
         }
         // Somebody else who is signed in here takes over; without one, nobody does.
         let session = match &left {
-            Some(k) => self.secrets.load(&k.id).await.unwrap_or_default(),
+            Some(k) => self.load_session(&k.id).await.unwrap_or_default(),
             None => None,
         };
         let next = left.filter(|_| session.is_some());
@@ -306,6 +271,7 @@ mod tests {
 
     use super::*;
     use crate::backend::Folders;
+    use crate::system::Memory;
 
     fn account(name: &str, handle: &str) -> Account {
         Account { name: name.into(), handle: handle.into(), ..Default::default() }
@@ -328,9 +294,9 @@ mod tests {
     #[tokio::test]
     async fn two_accounts_keep_apart_what_is_theirs() {
         let dir = std::env::temp_dir().join(format!("accounts-test-{}", std::process::id()));
-        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false, outside: false };
+        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config") };
         let (deck, mut events) = crate::deck::line();
-        let w = Arc::new(Worker::new(&folders, Default::default(), deck, Arc::new(|| ())).unwrap());
+        let w = Arc::new(Worker::new(&folders, Default::default(), deck, Arc::new(Memory::default())).unwrap());
         // Stands in for the deck, which answers before the account may change.
         tokio::spawn(async move {
             while let Some(e) = events.recv().await {
@@ -343,7 +309,7 @@ mod tests {
         let lists = |w: &Worker| lock(&w.shown).lists.iter().map(|l| l.id.clone()).collect::<String>();
 
         for (id, name) in [("", "Sam"), ("2", "Robin")] {
-            w.secrets.save(id, session(name)).await.unwrap();
+            w.save_session(id, session(name)).await.unwrap();
             w.become_account(id, Some(account(name, name)), Some(session(name))).await;
             assert_eq!(lists(&w), "", "nothing of the one before is seen");
             lock(&w.store).set_playlists(&list(name)).unwrap();
@@ -356,11 +322,11 @@ mod tests {
         // A session that changed with use is written down as this account's.
         *lock(&w.saved) = None;
         w.keep_session().await;
-        assert!(w.secrets.load("2").await.unwrap() == Some(session("Robin")));
+        assert!(w.load_session("2").await.unwrap() == Some(session("Robin")));
 
         // The other one goes: this one stays as it is.
         w.sign_out("2").await;
-        assert!(w.secrets.load("2").await.unwrap().is_none());
+        assert!(w.load_session("2").await.unwrap().is_none());
         assert_eq!((lists(&w).as_str(), lock(&w.shown).accounts.all.len()), ("Sam", 1));
         assert!(open_store(&folders.data, "2").unwrap().playlists().unwrap().is_empty());
         assert_eq!(Accounts::read(&folders.data).all.len(), 1);

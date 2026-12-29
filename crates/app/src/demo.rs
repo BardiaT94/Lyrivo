@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Rect, vec2};
+use lyrivo_core::light::Light;
+use lyrivo_core::pictures::RgbImage;
 use model::{Added, Album, Artist, Card, Charts, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track};
 use vello_cpu::kurbo::Affine;
 
@@ -24,11 +26,11 @@ use crate::backend::{Command, Folders, Reading, Snapshot, Songs, Who};
 use crate::deck::{Clock, Deck, Going, Order, Sleep, Stops};
 use crate::edits::{AddList, Edit, Undo};
 use crate::icons;
-use crate::light::Light;
 use crate::menus::Menu;
 use crate::pages::{Home, Look, Mix, Sheet};
 use crate::settings::Settings;
 use crate::sheet::Tab;
+use crate::system::Place;
 use crate::theme::{Glass, mix};
 
 /// Title, artist, album, seconds, color, shape. As in the design.
@@ -259,12 +261,14 @@ impl Demo {
         }
     }
 
-    pub fn folders(&self, usual: Option<Folders>) -> Option<Folders> {
+    pub fn place(&self, usual: Option<Place>) -> Option<Place> {
+        let outside = self.outside;
         if !self.nobody {
-            return usual.map(|f| Folders { data: self.data.clone().unwrap_or(f.data), outside: self.outside, ..f });
+            return usual.map(|p| Place { folders: Folders { data: self.data.clone().unwrap_or(p.folders.data), ..p.folders }, outside, ..p });
         }
         let dir = std::env::temp_dir().join("lyrivo-nobody");
-        Some(Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false, outside: self.outside })
+        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config") };
+        Some(Place { folders, keyring: false, outside })
     }
 
     pub fn order(&self, o: &Order) {
@@ -298,7 +302,7 @@ impl Demo {
             length_ms: s.3 as u64 * 1000,
             lyrics: (n == 0 || n == 2).then(|| Arc::new(lyrics)),
             lyrics_read: true,
-            light: Some(Arc::new(Light::of(&cover(s.4, s.5)))),
+            light: Some(Arc::new(Light::of(&plain(&cover(s.4, s.5))))),
             volume: 0.7,
             ..Default::default()
         }
@@ -683,11 +687,15 @@ fn cover(color: u32, shape: usize) -> ColorImage {
     })
 }
 
+fn plain(img: &ColorImage) -> RgbImage {
+    let bytes = img.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
+    RgbImage::from_raw(img.size[0] as u32, img.size[1] as u32, bytes).expect("three bytes for each pixel")
+}
+
 fn save(img: &ColorImage, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut e = png::Encoder::new(std::fs::File::create(path)?, img.size[0] as u32, img.size[1] as u32);
     e.set_color(png::ColorType::Rgb);
-    let bytes: Vec<u8> = img.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
-    e.write_header()?.write_image_data(&bytes)?;
+    e.write_header()?.write_image_data(&plain(img))?;
     Ok(())
 }
 

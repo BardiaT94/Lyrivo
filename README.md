@@ -66,6 +66,16 @@ To look at the window without an account, with made-up songs in it:
 cargo run --release -p lyrivo --features demo
 ```
 
+### From the source, on Android
+
+An app for phones and televisions is on its way; it has no release yet. You need the Android SDK with its NDK, and the
+Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`:
+
+```sh
+tools/android-engine.sh
+cd android && ./gradlew :app:assembleDebug
+```
+
 Your sign-in happens on Google's own page and is kept in your system's keyring.
 
 ## How it is laid out
@@ -73,6 +83,9 @@ Your sign-in happens on Google's own page and is kept in your system's keyring.
 | Folder | What it does |
 |---|---|
 | `crates/app` | the app: window, themes, glass, pages |
+| `crates/core` | the app without its window: account, library, pages, what plays; no egui in it |
+| `crates/mobile` | that core for Android, and signing in on a television through the phone |
+| `android` | the app for phones and televisions, in Kotlin with Compose |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song; the queue |
 | `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones |

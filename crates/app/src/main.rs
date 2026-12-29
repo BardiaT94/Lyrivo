@@ -3,16 +3,12 @@
 // Without it Windows opens a terminal beside the window.
 #![cfg_attr(all(windows, not(feature = "demo")), windows_subsystem = "windows")]
 
-mod accounts;
 mod app;
-mod backend;
 mod artist;
 mod bar;
 mod cards;
 mod damage;
-mod deck;
 mod desktop;
-mod edits;
 #[cfg(feature = "demo")]
 mod demo;
 mod fonts;
@@ -20,19 +16,21 @@ mod glass;
 mod home;
 mod icons;
 mod kit;
-mod light;
 mod memory;
 mod menus;
-mod pages;
 mod pictures;
 mod rows;
 mod search;
 mod settings;
 mod sheet;
+mod system;
 mod theme;
-mod themes;
 mod verses;
 mod window;
+
+#[cfg(feature = "demo")]
+use lyrivo_core::accounts;
+use lyrivo_core::{backend, deck, edits, pages};
 
 const HELP: &str = "Lyrivo, a music player for YouTube Music
 
@@ -55,9 +53,9 @@ fn main() -> std::process::ExitCode {
         return Default::default();
     }
     if let [a, rules] = &args[..]
-        && a == backend::PREPARE
+        && a == system::PREPARE
     {
-        return match backend::prepare(rules.as_ref()) {
+        return match system::prepare(rules.as_ref()) {
             Ok(()) => Default::default(),
             Err(e) => {
                 eprintln!("{e:#}");

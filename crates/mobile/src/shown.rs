@@ -1,0 +1,375 @@
+//! What there is to show, as Kotlin reads it: each time only the parts that are new.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use lyrivo_core::accounts::Accounts;
+use lyrivo_core::backend::{Reading, Snapshot, Who};
+use lyrivo_core::deck::{Deck, Going, Stops};
+use lyrivo_core::pages::{Home, Mix, Sheet};
+use model::{Account, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Track};
+use player::queue::Repeat;
+use serde::Serialize;
+
+/// Whether something is being read, and what went wrong with it.
+#[derive(Serialize)]
+struct Read<'a> {
+    reading: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trouble: Option<&'a str>,
+}
+
+impl<'a> From<&'a Reading> for Read<'a> {
+    fn from(r: &'a Reading) -> Self {
+        Read { reading: *r == Reading::Yes, trouble: if let Reading::Failed(why) = r { Some(why) } else { None } }
+    }
+}
+
+/// Something that comes from YouTube when somebody looks at it.
+#[derive(Serialize)]
+struct Paper<'a, T> {
+    it: Option<&'a T>,
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+impl<'a, T> From<&'a Sheet<T>> for Paper<'a, T> {
+    fn from(s: &'a Sheet<T>) -> Self {
+        Paper { it: s.it.as_deref(), read: (&s.reading).into() }
+    }
+}
+
+#[derive(Serialize)]
+struct Person<'a> {
+    /// "unknown", "nobody", "signing_in" or "someone".
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a Account>,
+    accounts: &'a Accounts,
+    /// The sign-in page is open for one more account.
+    adding: bool,
+}
+
+#[derive(Serialize)]
+struct Library<'a> {
+    lists: &'a [Playlist],
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+#[derive(Serialize)]
+struct Playing<'a> {
+    song: Option<&'a Track>,
+    list: Option<&'a str>,
+    /// "not", "soon" or "yes".
+    going: &'static str,
+    ms: u64,
+    length_ms: u64,
+    shuffled: bool,
+    repeat: Repeat,
+    volume: f32,
+    lyrics_read: bool,
+    stops_after_song: bool,
+    /// Seconds until the sleep timer.
+    stops_in: Option<u64>,
+}
+
+/// Songs of a list: the ones from `from` on. Those before it are as they were.
+#[derive(Serialize)]
+struct Tracks<'a> {
+    title: &'a str,
+    cover: Option<&'a str>,
+    total: Option<usize>,
+    from: usize,
+    tracks: &'a [Track],
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+#[derive(Serialize)]
+struct AddTo<'a> {
+    id: &'a str,
+    title: &'a str,
+    songs: &'a HashSet<String>,
+}
+
+#[derive(Serialize)]
+struct Holding<'a> {
+    song: &'a str,
+    lists: &'a HashSet<String>,
+}
+
+#[derive(Serialize)]
+struct Said<'a> {
+    number: u64,
+    text: &'a str,
+    undo: bool,
+}
+
+#[derive(Serialize)]
+struct FirstPage<'a> {
+    loved: &'a [Mix],
+    recent: &'a [Track],
+    albums: &'a [Card],
+    shelves: &'a [Shelf],
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+#[derive(Serialize)]
+struct Looked<'a> {
+    words: &'a str,
+    own: &'a [Track],
+    asked: &'a str,
+    found: Paper<'a, Found>,
+    all_songs: bool,
+    all_videos: bool,
+}
+
+/// A part that may be there and empty: `Some(None)` says that it is gone.
+type Maybe<T> = Option<Option<T>>;
+
+#[derive(Default, Serialize)]
+#[serde(default)]
+struct News<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    who: Option<Person<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library: Option<Library<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deck: Option<Playing<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lyrics: Maybe<&'a Lyrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'a [Track]>,
+    /// The light is another one: the pictures made of it are old.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    light: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratings: Option<&'a HashMap<String, Rating>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    add_list: Maybe<AddTo<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holding: Maybe<Holding<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    said: Maybe<Said<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<FirstPage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charts: Option<Paper<'a, Charts>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    look: Option<Looked<'a>>,
+    /// These three by id; `null` for one that is gone.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    songs: HashMap<&'a str, Option<Tracks<'a>>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    artists: HashMap<&'a str, Option<Paper<'a, Artist>>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    albums: HashMap<&'a str, Option<Paper<'a, Album>>>,
+}
+
+fn same<T: ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
+    Arc::ptr_eq(a, b)
+}
+
+fn same_maybe<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_sheet<T>(a: &Sheet<T>, b: &Sheet<T>) -> bool {
+    same_maybe(&a.it, &b.it) && a.reading == b.reading
+}
+
+/// The entries of `new` that are not as in `old`, and `None` for those that went.
+fn entries<'a, T, U>(old: &'a HashMap<String, T>, new: &'a HashMap<String, T>, same: impl Fn(&T, &T) -> bool, show: impl Fn(Option<&'a T>, &'a T) -> U) -> HashMap<&'a str, Option<U>> {
+    let changed = new.iter().filter(|(k, v)| !old.get(*k).is_some_and(|o| same(o, v))).map(|(k, v)| (k.as_str(), Some(show(old.get(k), v))));
+    changed.chain(old.keys().filter(|k| !new.contains_key(*k)).map(|k| (k.as_str(), None))).collect()
+}
+
+fn playing(d: &Deck) -> Playing<'_> {
+    Playing {
+        song: d.song.as_deref(),
+        list: d.list.as_deref(),
+        going: match d.going {
+            Going::Not => "not",
+            Going::Soon => "soon",
+            Going::Yes => "yes",
+        },
+        ms: d.clock.ms(),
+        length_ms: d.length_ms,
+        shuffled: d.shuffled,
+        repeat: d.repeat,
+        volume: d.volume,
+        lyrics_read: d.lyrics_read,
+        stops_after_song: d.stops == Some(Stops::AfterSong),
+        stops_in: if let Some(Stops::At(t)) = d.stops { Some(t.saturating_duration_since(Instant::now()).as_secs()) } else { None },
+    }
+}
+
+fn same_deck(a: &Deck, b: &Deck) -> bool {
+    same_maybe(&a.song, &b.song)
+        && (&a.list, a.going, a.length_ms, a.shuffled, a.repeat, a.volume, a.lyrics_read, a.stops) == (&b.list, b.going, b.length_ms, b.shuffled, b.repeat, b.volume, b.lyrics_read, b.stops)
+}
+
+/// How many songs at the start of `new` the app has already.
+fn known(old: Option<&Vec<Track>>, new: &[Track]) -> usize {
+    old.filter(|o| !o.is_empty() && o.len() <= new.len() && o.as_slice() == &new[..o.len()]).map_or(0, Vec::len)
+}
+
+fn first_page(h: &Home) -> FirstPage<'_> {
+    FirstPage { loved: &h.loved, recent: &h.recent, albums: &h.albums, shelves: &h.shelves, read: (&h.reading).into() }
+}
+
+/// What the app was told last. A snapshot's clock goes on, so where the song was is noted.
+#[derive(Clone)]
+pub struct Told {
+    pub all: Arc<Snapshot>,
+    ms: u64,
+    at: Instant,
+}
+
+impl Told {
+    pub fn now(all: Arc<Snapshot>) -> Told {
+        Told { ms: all.deck.clock.ms(), at: Instant::now(), all }
+    }
+
+    /// The song is somewhere else than it would be by itself: somebody moved it.
+    fn moved(&self, ms: u64) -> bool {
+        const LITTLE_MS: u64 = 1200;
+        let by_itself = if self.all.deck.going == Going::Yes { self.at.elapsed().as_millis() as u64 } else { 0 };
+        ms.abs_diff(self.ms + by_itself) > LITTLE_MS
+    }
+}
+
+/// What is new since `told`, as JSON; `None` when nothing is. Without `told`, everything.
+pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Vec<u8>>> {
+    let empty = Snapshot::default();
+    let first = told.is_none();
+    let old = told.map_or(&empty, |t| &*t.all);
+    let mut n = News::default();
+    if first || (&old.who, &old.accounts, old.adding) != (&new.who, &new.accounts, new.adding) {
+        let (state, account) = match &new.who {
+            Who::Unknown => ("unknown", None),
+            Who::Nobody => ("nobody", None),
+            Who::SigningIn => ("signing_in", None),
+            Who::Someone(a) => ("someone", Some(a)),
+        };
+        n.who = Some(Person { state, account, accounts: &new.accounts, adding: new.adding });
+    }
+    if first || !same(&old.lists, &new.lists) || old.reading != new.reading {
+        n.library = Some(Library { lists: &new.lists, read: (&new.reading).into() });
+    }
+    if first || !same_deck(&old.deck, &new.deck) || told.is_some_and(|t| t.moved(new.deck.clock.ms())) {
+        n.deck = Some(playing(&new.deck));
+    }
+    if !same_maybe(&old.deck.lyrics, &new.deck.lyrics) {
+        n.lyrics = Some(new.deck.lyrics.as_deref());
+    }
+    if !same(&old.deck.next, &new.deck.next) {
+        n.next = Some(&new.deck.next);
+    }
+    n.light = !same_maybe(&old.deck.light, &new.deck.light);
+    if !same(&old.ratings, &new.ratings) {
+        n.ratings = Some(&new.ratings);
+    }
+    if old.add_list != new.add_list {
+        n.add_list = Some(new.add_list.as_ref().map(|a| AddTo { id: &a.id, title: &a.title, songs: &a.songs }));
+    }
+    if old.holding != new.holding {
+        n.holding = Some(new.holding.as_ref().map(|(song, lists)| Holding { song, lists }));
+    }
+    if old.news != new.news {
+        n.said = Some(new.news.as_ref().map(|s| Said { number: s.number, text: &s.text, undo: s.undo.is_some() }));
+    }
+    if first || !same(&old.home, &new.home) {
+        n.home = Some(first_page(&new.home));
+    }
+    if !same_sheet(&old.charts, &new.charts) {
+        n.charts = Some((&new.charts).into());
+    }
+    let (a, b) = (&old.look, &new.look);
+    if !same(&a.own, &b.own) || !same_sheet(&a.found, &b.found) || (&a.words, &a.asked, a.all_songs, a.all_videos) != (&b.words, &b.asked, b.all_songs, b.all_videos) {
+        n.look = Some(Looked { words: &b.words, own: &b.own, asked: &b.asked, found: (&b.found).into(), all_songs: b.all_songs, all_videos: b.all_videos });
+    }
+    n.songs = entries(
+        &old.songs,
+        &new.songs,
+        |a, b| same(&a.tracks, &b.tracks) && (&a.title, &a.cover, a.total, &a.reading) == (&b.title, &b.cover, b.total, &b.reading),
+        |old, s| {
+            let from = known(old.map(|o| &*o.tracks), &s.tracks);
+            Tracks { title: &s.title, cover: s.cover.as_deref(), total: s.total, from, tracks: &s.tracks[from..], read: (&s.reading).into() }
+        },
+    );
+    n.artists = entries(&old.artists, &new.artists, same_sheet, |_, s| s.into());
+    n.albums = entries(&old.albums, &new.albums, same_sheet, |_, s| s.into());
+    let json = serde_json::to_vec(&n)?;
+    Ok((json != b"{}").then_some(json))
+}
+
+#[cfg(test)]
+mod tests {
+    use lyrivo_core::backend::Songs;
+    use lyrivo_core::deck::Clock;
+    use lyrivo_core::edits::AddList;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn told(old: Option<&Snapshot>, new: &Snapshot) -> Value {
+        let old = old.map(|o| Told::now(Arc::new(o.clone())));
+        news(old.as_ref(), new).unwrap().map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap())
+    }
+
+    fn song(id: &str) -> Track {
+        Track { id: id.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn only_what_is_new_is_told() {
+        let old = Snapshot::default();
+        let all = told(None, &old);
+        assert_eq!((&all["who"]["state"], &all["deck"]["going"]), (&json!("unknown"), &json!("not")));
+        assert_eq!(told(Some(&old), &old.clone()), Value::Null);
+
+        let mut new = old.clone();
+        new.deck.song = Some(Arc::new(song("a")));
+        new.add_list = Some(AddList { id: "L".into(), title: "Ours".into(), songs: Arc::default() });
+        let n = told(Some(&old), &new);
+        assert_eq!(n.as_object().unwrap().keys().collect::<Vec<_>>(), ["add_list", "deck"]);
+        // What is gone is told as well.
+        assert_eq!(told(Some(&new), &Snapshot { add_list: None, ..new.clone() }), json!({"add_list": null}));
+    }
+
+    #[test]
+    fn a_song_that_was_moved_is_told() {
+        let still = Snapshot::default();
+        let at = |ms| {
+            let mut s = still.clone();
+            s.deck.clock = Clock::Still(ms);
+            s
+        };
+        assert_eq!(told(Some(&at(5000)), &at(5400)), Value::Null);
+        assert_eq!(told(Some(&at(5000)), &at(9000))["deck"]["ms"], json!(9000));
+    }
+
+    #[test]
+    fn a_growing_list_is_told_by_its_end() {
+        let list = |ids: &[&str]| {
+            let mut s = Snapshot::default();
+            s.songs.insert("L".into(), Songs { tracks: Arc::new(ids.iter().map(|i| song(i)).collect()), ..Default::default() });
+            s
+        };
+        let ids = |v: &Value| v["songs"]["L"]["tracks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect::<String>();
+        let (two, three, other) = (list(&["a", "b"]), list(&["a", "b", "c"]), list(&["b", "c"]));
+        let n = told(Some(&two), &three);
+        assert_eq!((&n["songs"]["L"]["from"], ids(&n).as_str()), (&json!(2), "c"));
+        let n = told(Some(&three), &other);
+        assert_eq!((&n["songs"]["L"]["from"], ids(&n).as_str()), (&json!(0), "bc"));
+        assert_eq!(told(Some(&two), &Snapshot::default())["songs"], json!({"L": null}));
+    }
+}

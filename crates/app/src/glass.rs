@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Rect, Shape};
 use egui_glow::glow::{self, HasContext as _};
+use lyrivo_core::light::{BOOST, SIDE};
 
-use crate::light::{BOOST, SIDE};
 use crate::theme::rgb;
 
 static BROKEN: AtomicBool = AtomicBool::new(false);
@@ -59,7 +59,7 @@ impl<T: PartialEq + Clone> Kept<T> {
 pub struct Baked {
     /// Different for every picture: the card gets each one once.
     pub id: u64,
-    /// `Light::over`.
+    /// `light::over`.
     pub pixels: Arc<Vec<[f32; 3]>>,
 }
 

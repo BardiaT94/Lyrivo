@@ -2,24 +2,24 @@
 //! editor themes of the same names. One line each: name, dark, then the colors in the order of
 //! [`Palette`]'s fields.
 
-use egui::Color32;
+use crate::theme::Color;
 
 pub struct Palette {
     pub name: &'static str,
     pub dark: bool,
-    pub bg: Color32,
-    pub panel: Color32,
-    pub raised: Color32,
-    pub accent: Color32,
-    pub text: Color32,
-    pub text_dim: Color32,
-    #[expect(dead_code, reason = "for messages about what went wrong, which are not there yet")]
-    pub danger: Color32,
+    pub bg: Color,
+    pub panel: Color,
+    pub raised: Color,
+    pub accent: Color,
+    pub text: Color,
+    pub text_dim: Color,
+    /// For messages about what went wrong.
+    pub danger: Color,
 }
 
 const fn p(name: &'static str, dark: bool, c: [u32; 7]) -> Palette {
-    const fn rgb(v: u32) -> Color32 {
-        Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    const fn rgb(v: u32) -> Color {
+        [(v >> 16) as u8, (v >> 8) as u8, v as u8]
     }
     Palette {
         name,

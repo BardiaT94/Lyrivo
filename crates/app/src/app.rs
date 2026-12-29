@@ -4,8 +4,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Align2, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use lyrivo_core::light::{self, Light, toward};
+use lyrivo_core::theme::ACCENTS;
+use lyrivo_core::themes::{ALL, Palette};
 
-use crate::backend::{Backend, Command, Folders, Reading, Snapshot, Who};
+use crate::backend::{Backend, Command, Reading, Snapshot, Who};
 use crate::deck::Order;
 use crate::glass::{self, Baked, Kept, Pane, Plate, Rim, Room};
 use crate::edits::Edit;
@@ -14,12 +17,10 @@ use crate::kit;
 use crate::menus::Menu;
 use crate::cards::HEAD;
 use crate::rows::Rows;
-use crate::light::{Light, toward};
 use crate::pictures::Pictures;
 use crate::settings::{Saver, Settings};
-use crate::theme::{self, ACCENTS, Glass, Look, Panel};
-use crate::themes::ALL;
-use crate::fonts;
+use crate::theme::{self, GLASSES, Glass, Look, Panel, color};
+use crate::{fonts, system};
 
 const GAP: f32 = 10.0;
 const SIDE: f32 = 240.0;
@@ -114,10 +115,10 @@ impl App {
         let real = demo.real;
         #[cfg(not(feature = "demo"))]
         let real = true;
-        let folders = Folders::usual();
+        let place = system::Place::usual();
         #[cfg(feature = "demo")]
-        let folders = demo.folders(folders);
-        let backend = folders.filter(|_| real).map(|f| Backend::start(f, pictures.line(), wake));
+        let place = demo.place(place);
+        let backend = place.filter(|_| real).map(|p| system::start(p, pictures.line(), wake));
         App {
             look,
             quit: false,
@@ -141,7 +142,7 @@ impl App {
             menu: None,
             said: None,
             heard: 0,
-            dark: look.dark,
+            dark: look.dark(),
             wanted: String::new(),
             #[cfg(feature = "demo")]
             demo,
@@ -283,7 +284,7 @@ impl App {
                 self.lights += 1;
                 Baked { id: self.lights, pixels: Arc::new(pixels) }
             };
-            let to = picture(Light::over(self.light.as_deref(), &look, g));
+            let to = picture(light::over(self.light.as_deref(), &look.core, g));
             self.lit = Some(match self.lit.take() {
                 // The first picture is simply there.
                 None => Lit { look, glass: g, from: to.clone(), to, since: f64::MIN, stale: false },
@@ -671,10 +672,10 @@ impl App {
             "This computer's graphics driver is too old for glass."
         };
         option(ui, y, "Glass", note);
-        let now = Glass::ALL.iter().position(|g| g.0 == self.glass()).unwrap_or(0);
-        let (_, picked) = kit::segments(ui, &look, "glass", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &Glass::ALL.map(|g| g.1), now);
+        let now = GLASSES.iter().position(|g| g.0 == self.glass()).unwrap_or(0);
+        let (_, picked) = kit::segments(ui, &look, "glass", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &GLASSES.map(|g| g.1), now);
         if let Some(k) = picked {
-            self.change(&ctx, |s| s.glass = Glass::ALL[k].0);
+            self.change(&ctx, |s| s.glass = GLASSES[k].0);
         }
         y += 56.0;
 
@@ -685,8 +686,8 @@ impl App {
         }
         y += 56.0;
 
-        let own = theme::find(&self.settings.theme).accent;
-        let names = std::iter::once(("", own)).chain(ACCENTS);
+        let own = color(theme::find(&self.settings.theme).accent);
+        let names = std::iter::once(("", own)).chain(ACCENTS.map(|(name, c)| (name, color(c))));
         option(ui, y, "Color", if self.settings.accent.is_empty() { "The theme's own" } else { &self.settings.accent });
         let mut picked = None;
         // Beside the words, or in rows below them where the window is narrow.
@@ -797,12 +798,12 @@ fn needs_buttons() -> bool {
 }
 
 fn look(s: &Settings) -> Look {
-    Look::new(theme::find(&s.theme), theme::accent(&s.accent))
+    Look::named(&s.theme, &s.accent)
 }
 
 /// What egui draws by itself: the text field, tooltips and the scroll bar.
 fn dress(ctx: &Context, look: &Look) {
-    let mut v = if look.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if look.dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.selection.bg_fill = look.accent.gamma_multiply(0.4);
     v.selection.stroke.color = look.text;
     v.window_fill = look.mantle;
@@ -842,19 +843,19 @@ pub fn title(ui: &Ui, look: &Look, at: egui::Pos2, text: &str) -> f32 {
 }
 
 /// A theme as a small window of its colors.
-fn theme_card(ui: &Ui, look: &Look, card: Rect, t: &crate::themes::Palette, on: bool) -> bool {
+fn theme_card(ui: &Ui, look: &Look, card: Rect, t: &Palette, on: bool) -> bool {
     let r = kit::choose(ui, card, ("theme", t.name), t.name, on);
     let p = ui.painter();
     kit::fill(p, card, 16.0, look.veil(0.12 + 0.08 * kit::warmth(ui, &r)));
     let mini = Rect::from_min_size(card.min + vec2(10.0, 10.0), vec2(card.width() - 20.0, 62.0));
-    kit::fill(p, mini, 10.0, t.bg);
+    kit::fill(p, mini, 10.0, color(t.bg));
     let split = mini.left() + 5.0 + (mini.width() - 14.0) * 0.3;
-    kit::fill(p, Rect::from_min_size(mini.min + vec2(11.0, 12.0), vec2((split - mini.left() - 5.0) * 0.6, 5.0)), 2.5, t.accent);
+    kit::fill(p, Rect::from_min_size(mini.min + vec2(11.0, 12.0), vec2((split - mini.left() - 5.0) * 0.6, 5.0)), 2.5, color(t.accent));
     let page = Rect::from_min_max(pos2(split + 4.0, mini.top() + 5.0), mini.max - vec2(5.0, 5.0));
-    kit::fill(p, page, 6.0, t.panel);
-    kit::fill(p, Rect::from_min_size(page.min + vec2(6.0, 7.0), vec2(page.width() * 0.6, 5.0)), 2.5, t.text);
+    kit::fill(p, page, 6.0, color(t.panel));
+    kit::fill(p, Rect::from_min_size(page.min + vec2(6.0, 7.0), vec2(page.width() * 0.6, 5.0)), 2.5, color(t.text));
     let bar = Rect::from_min_max(pos2(page.left() + 6.0, page.bottom() - 14.0), page.max - vec2(6.0, 6.0));
-    kit::fill(p, bar, 4.0, t.raised);
+    kit::fill(p, bar, 4.0, color(t.raised));
     let y = card.bottom() - 20.0;
     let room = card.width() - 20.0 - if on { 24.0 } else { 0.0 };
     kit::line(p, pos2(card.left() + 10.0, y), room, t.name, fonts::semi(14.0), look.text);

@@ -1,0 +1,7 @@
+<resources>
+    <!-- The color of the first moment, before the app draws. -->
+    <style name="Lyrivo" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/first</item>
+    </style>
+    <color name="first">#13131e</color>
+</resources>

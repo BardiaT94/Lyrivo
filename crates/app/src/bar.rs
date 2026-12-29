@@ -267,7 +267,7 @@ impl App {
             crate::app::plain(ui, plate, rim);
             return;
         }
-        let pane = Pane { slot, plate, rim, blur: g.blur(), dark: look.dark, limit: look.limit(panel, g), shadow };
+        let pane = Pane { slot, plate, rim, blur: crate::theme::blur(g), dark: look.dark(), limit: look.core.limit(panel, g), shadow };
         ui.painter().add(self.panes[slot].shape(all, pane, glass::pane));
     }
 

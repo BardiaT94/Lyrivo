@@ -3,38 +3,104 @@ package io.github.bardiat94.lyrivo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.session.MediaSession
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import android.os.PowerManager
+import android.os.Looper
 
-/** Keeps the app running while music plays and the screen is off. */
+/** Keeps the app alive while music plays, and shows it in the notifications. */
 class PlayService : Service() {
-    private var awake: PowerManager.WakeLock? = null
+    companion object {
+        private const val CHANNEL = "play"
+        private const val ID = 1
+
+        /** Paused for this long, the service no longer holds on to the app. */
+        private const val REST_MS = 10 * 60_000L
+        private var here: PlayService? = null
+
+        fun refresh() {
+            here?.show()
+        }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val rest = Runnable {
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val channel = NotificationChannel("play", "Playing", NotificationManager.IMPORTANCE_LOW)
+    override fun onCreate() {
+        super.onCreate()
+        here = this
+        val channel = NotificationChannel(CHANNEL, "Playing", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        val note = Notification.Builder(this, "play")
-            .setSmallIcon(R.drawable.verses).setContentTitle("Lyrivo test").setContentText("Playing").setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(1, note)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            "previous" -> Ask.previous()
+            "toggle" -> Ask.toggle()
+            "next" -> Ask.next()
         }
-        if (awake == null) {
-            awake = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lyrivo:play").apply { acquire(60 * 60 * 1000L) }
-        }
+        val note = note()
+        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(ID, note)
+        show()
         return START_NOT_STICKY
     }
 
+    private fun show() {
+        main.removeCallbacks(rest)
+        if (!Now.deck.on) main.postDelayed(rest, REST_MS)
+        if (Now.deck.song != null) getSystemService(NotificationManager::class.java).notify(ID, note())
+    }
+
+    private fun note(): Notification {
+        val deck = Now.deck
+        fun button(what: String, icon: Int, name: String): Notification.Action {
+            val press = PendingIntent.getForegroundService(this, icon, Intent(this, PlayService::class.java).setAction(what), PendingIntent.FLAG_IMMUTABLE)
+            return Notification.Action.Builder(Icon.createWithResource(this, icon), name, press).build()
+        }
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.verses)
+            .setContentTitle(deck.song?.title ?: "Lyrivo")
+            .setContentText(deck.song?.by)
+            .setLargeIcon(Playback.cover)
+            .setContentIntent(open)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(deck.on)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            // Android 13 and newer take the buttons from the session.
+            .addAction(button("previous", R.drawable.previous, "Previous"))
+            .addAction(if (deck.on) button("toggle", R.drawable.pause, "Pause") else button("toggle", R.drawable.play, "Play"))
+            .addAction(button("next", R.drawable.next, "Next"))
+            .setStyle(Notification.MediaStyle().setMediaSession(Playback.session.sessionToken).setShowActionsInCompactView(0, 1, 2))
+            .build()
+    }
+
+    /** Swiped away in the list of apps: music goes on, silence ends it. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!Now.deck.on) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
-        awake?.takeIf { it.isHeld }?.release()
+        main.removeCallbacks(rest)
+        here = null
         super.onDestroy()
     }
 }
+
+/** The app's window, from wherever. */
+fun Context.openLyrivo() = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

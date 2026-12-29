@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Made-up songs for the debug build of the Android app, to look at screens without an account.
+
+    tools/android-demo.py [playing] [ms=59000] [song=2] [--serial emulator-5580]
+
+The songs, their covers and their words are invented; covers are drawn here and served from
+files of the app itself.
+"""
+import json, subprocess, sys
+
+SONGS = [
+    ("Paper Boats", "Nora Vale", "Low Tide", 222),
+    ("Kitchen Light", "Ode & Ember", "Small Hours", 187),
+    ("کوچه‌ی باران", "مهتاب نیک", "شب‌های بلند", 254),
+    ("Second Summer", "The Lanterns", "Second Summer", 205),
+    ("Glass Elevator", "Mira Sol", "Floors", 241),
+    ("Northbound", "Tall Pines", "Maps", 198),
+    ("Letters Home", "Nora Vale", "Low Tide", 263),
+    ("چراغ آخر", "آوای شهر", "ایستگاه", 231),
+    ("Slow Bloom", "Hana Reed", "Garden", 176),
+    ("The Night We Drove All the Way to the Sea and Never Once Turned the Radio Down", "The Northern Lighthouse Keepers' Evening Orchestra & Choir", "Songs for People Who Cannot Sleep: Deluxe Edition", 412),
+]
+LINES = [(14, "I folded up the morning news", 5), (19, "And set it on the stream", 5), (24, "A little boat of yesterdays", 6), (30, "To carry half a dream", 7), (46, "The river never asked my name", 6), (52, "It only took it slow", 5), (57, "Past every light I left turned on", 6), (63, "And every place I know", 8), (78, "So let the paper boats go", 7), (85, "Let them drift, let them fold", 7), (92, "What the water wants to keep", 6), (98, "Was never mine to hold", 9), (121, "I found one in the reeds today", 6), (127, "The ink had all run blue", 6), (133, "But I could read the final word", 6), (139, "It still belonged to you", 9)]
+PERSIAN = [(10, "باران که می‌زند به کوچه", 6), (17, "نام تو را صدا می‌کنم", 6), (24, "چراغ خانه روشن است", 6), (31, "و من هنوز در راهم", 7), (46, "بگو که شب تمام می‌شود", 7), (54, "بگو که صبح نزدیک است و پنجره‌ها دوباره باز می‌شوند", 9), (64, "بگو که راه خانه را", 6), (71, "هنوز یادم هست", 8)]
+
+
+def cover(k):
+    return f"made-up:{k}"
+
+
+def track(k, shared=False):
+    t, a, al, s = SONGS[k % len(SONGS)]
+    by = {"id": str(k % 2), "name": ["Sam", "Robin"][k % 2]} if shared else None
+    return {"id": f"song{k}", "title": t, "artists": [{"name": a, "id": f"UC{a}"}], "album": {"name": al, "id": f"MPRE{al}"}, "duration_s": s, "cover": cover(k % len(SONGS)), "added": {"at": 1798000000 - k * 90000, "by": by}}
+
+
+def card(kind, k):
+    t, a, al, _ = SONGS[k % len(SONGS)]
+    title = {"artist": a, "album": al, "playlist": al + " radio"}[kind]
+    return {"kind": kind, "id": f"{kind}{k}", "title": title, "subtitle": a if kind != "artist" else "Artist", "cover": cover(k % len(SONGS))}
+
+
+def demo(args):
+    opts = dict(a.split("=") for a in args if "=" in a)
+    song, ms = int(opts.get("song", 0)), int(opts.get("ms", 59000))
+    lines = PERSIAN if song in (2, 7) else LINES
+    lists = [("L0", "Ours", 2460), ("L1", "Favorites", 1861), ("L2", "For the road", 214), ("L3", "Quiet", 97), ("L4", "ایرانی", 388)]
+    account = {"name": "Sam Rivers", "premium": True, "handle": "@sam"}
+    tracks = [track(k, True) for k in range(60)]
+    return {
+        "who": {"state": "someone", "account": account, "accounts": {"now": "", "all": [{"id": "", "account": account}, {"id": "2", "account": {"name": "Robin", "premium": False}}]}, "adding": False},
+        "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": True} for k, (i, t, n) in enumerate(lists)], "reading": False},
+        "deck": {"song": track(song), "list": "L0", "going": "yes" if "playing" in args else "not", "ms": ms, "length_ms": SONGS[song][3] * 1000, "shuffled": False, "repeat": "off", "volume": 1.0, "lyrics_read": True},
+        "lyrics": None if "nolyrics" in args else {"timed": True, "from": "youtube", "lines": [{"start_ms": a * 1000, "end_ms": (a + d) * 1000, "text": t, "verse": k % 4 == 0} for k, (a, t, d) in enumerate(lines)]},
+        "next": [track(k) for k in range(1, 9)],
+        "ratings": {"song0": "like"},
+        "add_list": {"id": "L0", "title": "Ours", "songs": ["song1", "song4"]},
+        "home": {"loved": [{"song": track(k), "songs": [track(k), track(k + 2), track(k + 5), track(k + 3)]} for k in (3, 2, 8)], "recent": [track(k) for k in (0, 9, 2, 1, 4, 5, 7)], "albums": [card("album", k) for k in range(6)], "shelves": [{"title": "Mixed for you", "cards": [card("playlist", k) for k in range(6)]}, {"title": "Artists like these", "cards": [card("artist", k) for k in range(6)]}], "reading": False},
+        "songs": {"L0": {"title": "Ours", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}},
+        "artists": {"UCNora Vale": {"it": {"name": "Nora Vale", "known_by": "503K listeners each month", "picture": cover(0), "songs": [track(0), track(6)], "all_songs": "L9", "mix": "RDEM", "shelves": [{"title": "Albums", "cards": [card("album", 0), card("album", 3)]}], "about": "Nora Vale writes songs about water. " * 20, "from_wikipedia": True, "channel": "UC", "followed": False}, "reading": False}},
+        "albums": {"MPRELow Tide": {"it": {"title": "Low Tide", "about": "Album, 2026", "artists": [{"name": "Nora Vale", "id": "UCNora Vale"}], "cover": cover(0), "list": "OLAK", "songs": [track(0), track(6)]}, "reading": False}},
+    }
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    serial = "emulator-5580"
+    if "--serial" in args:
+        k = args.index("--serial")
+        serial = args[k + 1]
+        del args[k : k + 2]
+    app = "io.github.bardiat94.lyrivo.debug"
+    adb = ["adb", "-s", serial, "shell"]
+    subprocess.run(adb + [f"run-as {app} sh -c 'cat > files/demo.json'"], input=json.dumps(demo(args), ensure_ascii=False).encode(), check=True)
+    subprocess.run(adb + [f"am broadcast -n {app}/io.github.bardiat94.lyrivo.Demo"], check=True, stdout=subprocess.DEVNULL)

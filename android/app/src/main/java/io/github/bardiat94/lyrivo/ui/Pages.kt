@@ -1,0 +1,526 @@
+package io.github.bardiat94.lyrivo.ui
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import io.github.bardiat94.lyrivo.Added
+import io.github.bardiat94.lyrivo.Artist
+import io.github.bardiat94.lyrivo.Ask
+import io.github.bardiat94.lyrivo.Card
+import io.github.bardiat94.lyrivo.From
+import io.github.bardiat94.lyrivo.Mix
+import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Paper
+import io.github.bardiat94.lyrivo.Songs
+import io.github.bardiat94.lyrivo.Track
+import kotlinx.coroutines.delay
+import java.time.LocalTime
+
+@Composable
+fun PageOf(page: Page, room: PaddingValues) = when (page) {
+    Page.Home -> HomePage(room)
+    Page.Search -> SearchPage(room)
+    Page.Lists -> ListsPage(room)
+    Page.Settings -> SettingsPage(room)
+    Page.Themes -> ThemesPage(room)
+    Page.Television -> TelevisionPage(room)
+    Page.Recent -> RecentPage(room)
+    is Page.List -> ListPage(page.id, room)
+    is Page.Artist -> ArtistPage(page.id, room)
+    is Page.Album -> AlbumPage(page.id, room)
+}
+
+// ---- parts of pages
+
+/** A song. A tap plays it, or opens the player if it plays already; held, it opens its menu. */
+@Composable
+fun SongRow(t: Track, list: String? = null, shared: Boolean = false, play: () -> Unit) {
+    val ui = LocalUi.current
+    val look = look
+    val deck = Now.deck
+    val on = deck.song?.id == t.id
+    val shape = RoundedCornerShape(18.dp)
+    Row(Modifier.wider(8.dp).background(if (on) look.accent.copy(alpha = 0.22f) else Color.Transparent, shape), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 64.dp).press(shape, deep = false, long = { ui.sheet = Sheet.Song(t, list) }) { if (!on) play() else if (deck.on) ui.playerOpen = true else Ask.toggle() }.padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Cover(t.cover, 48.dp, 10.dp)
+            Column(Modifier.weight(1f)) {
+                Name(t.title, semi())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Name(t.by, body(13f), look.sub, Modifier.weight(1f, false))
+                    if (shared) Who(t.added)
+                }
+            }
+        }
+        AddButton(t, true)
+        Round(Icons.More, "More about ${t.title}", color = look.sub) { ui.sheet = Sheet.Song(t, list) }
+    }
+}
+
+/** Who put a song into a shared playlist, and when: a small face and the day. */
+@Composable
+private fun Who(a: Added) = Row(Modifier.semantics { a.by?.let { contentDescription = "Added by ${it.name}" } }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+    a.by?.let { Face(it.name, it.picture, 16.dp) }
+    a.at?.let { Words(day(it), body(12.5f), look.sub, lines = 1) }
+}
+
+@Composable
+fun Face(name: String, picture: String?, size: Dp) = if (picture != null) Cover(picture, size, size / 2) else {
+    Box(Modifier.size(size).background(look.accent.copy(alpha = 0.34f), CircleShape), Alignment.Center) { Words(name.take(1).uppercase(), semi(size.value * 0.44f), lines = 1) }
+}
+
+/** Cards side by side, out to the edges of the window. */
+@Composable
+private fun Strip(cards: List<Card>, room: PaddingValues) {
+    val ui = LocalUi.current
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = sides(room)) {
+        itemsIndexed(cards, key = { k, c -> "$k ${c.id}" }) { _, c ->
+            val round = c.kind == "artist"
+            Column(Modifier.width(132.dp).press(RoundedCornerShape(20.dp), c.title) { ui.open(c) }.padding(bottom = 6.dp)) {
+                Cover(c.cover, 132.dp, if (round) 66.dp else 18.dp)
+                Spacer(Modifier.size(7.dp))
+                Name(c.title, semi(14.5f))
+                Name(c.subtitle, body(13f), look.sub)
+            }
+        }
+    }
+}
+
+@Composable
+private fun sides(room: PaddingValues) = LocalLayoutDirection.current.let { PaddingValues(start = room.calculateStartPadding(it), end = room.calculateEndPadding(it)) }
+
+/** A page that scrolls: its parts keep the margins, strips of cards do not. */
+@Composable
+private fun Scroll(room: PaddingValues, parts: LazyListScope.(PaddingValues) -> Unit) {
+    val side = sides(room)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) { parts(side) }
+}
+
+private fun LazyListScope.part(side: PaddingValues, key: Any? = null, what: @Composable () -> Unit) = item(key) { Box(Modifier.fillMaxWidth().padding(side)) { what() } }
+
+private fun LazyListScope.strip(side: PaddingValues, title: String, cards: List<Card>, room: PaddingValues) {
+    if (cards.isEmpty()) return
+    part(side, "head $title") { Heading(title) }
+    item("strip $title") { Strip(cards, room) }
+}
+
+private fun LazyListScope.songs(side: PaddingValues, name: String, songs: List<Track>, from: From, most: Int = Int.MAX_VALUE, shared: Boolean = false) =
+    items(minOf(songs.size, most), key = { "$name $it ${songs[it].id}" }, contentType = { "song" }) { k ->
+        Box(Modifier.padding(side)) { SongRow(songs[k], from.id.takeIf { from.kind == "list" }, shared) { Ask.play(from, k) } }
+    }
+
+@Composable
+private fun Back(title: String? = null) {
+    val ui = LocalUi.current
+    Row(Modifier.offset(x = (-12).dp).padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Round(Icons.Back, "Back") { ui.back() }
+        title?.let { Title(it) }
+    }
+}
+
+// ---- Home
+
+@Composable
+private fun HomePage(room: PaddingValues) {
+    val ui = LocalUi.current
+    val home = Now.home
+    val charts = Now.charts
+    val who = Now.who
+    val song = Now.deck.song
+    val own = Now.library.lists.filter { it.own }.take(10)
+    val pick = who.state == "someone" && Now.addList == null && own.isNotEmpty()
+    Scroll(room) { side ->
+        part(side, "top") {
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val hour = remember { LocalTime.now().hour }
+                Title(if (hour in 5..11) "Good morning" else if (hour in 12..17) "Good afternoon" else "Good evening", Modifier.weight(1f))
+                Box(Modifier.size(48.dp).press(CircleShape, "Settings and account") { ui.go(Page.Settings) }, Alignment.Center) {
+                    val a = who.account
+                    if (a != null) Face(a.name, a.picture, 36.dp) else Drawn(Icons.Settings, look.sub)
+                }
+            }
+        }
+        if (who.state == "nobody" || who.state == "signing_in") part(side, "welcome") { Welcome(who.state == "signing_in") }
+        else Now.library.trouble?.let { why -> part(side, "trouble") { Trouble(why) { Ask.refresh() } } }
+        if (pick) part(side, "pick") { FirstList(own.map { it.id to it.title }) }
+        if (song != null && !ui.sounded) part(side, "go on") { GoOn(song) }
+        if (home.loved.isNotEmpty()) {
+            part(side, "head loved") { Heading("Mixes from songs you love") }
+            item("loved") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = sides(room)) { itemsIndexed(home.loved) { k, m -> Thread(m) { Ask.mixLoved(k) } } }
+            }
+        }
+        if (home.recent.isNotEmpty()) {
+            part(side, "head recent") { Heading("Played recently", "All") { ui.go(Page.Recent) } }
+            songs(side, "recent", home.recent, From.Recent, 5)
+        }
+        strip(side, "Albums you heard", home.albums, room)
+        home.shelves.forEach { strip(side, it.title, it.cards, room) }
+        if (home.shelves.isEmpty()) {
+            home.trouble?.let { why -> part(side, "no home") { Trouble(why) { Ask.home() } } }
+            if (home.reading) part(side, "reading") { Note("Reading what YouTube Music suggests") }
+        }
+        charts.it?.let { c ->
+            part(side, "head charts") { Heading("Charts", c.country, Icons.Place) { ui.sheet = Sheet.Countries } }
+            item("strip charts") { Strip(c.lists, room) }
+            strip(side, "Top albums", c.albums, room)
+            strip(side, "Top artists", c.artists, room)
+        }
+    }
+}
+
+/** The song from last time. */
+@Composable
+private fun GoOn(song: Track) {
+    val look = look
+    val at = position(1000).longValue
+    Column(Modifier.fillMaxWidth().background(look.veil(0.09f), RoundedCornerShape(28.dp)).padding(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Cover(song.cover, 112.dp, 18.dp)
+            Column {
+                Words(song.title, bold(21f), lines = 2)
+                Words(song.by, body(), look.sub, lines = 1)
+                if (at >= 3000) Words("You stopped at ${clock(at / 1000)}", body(), look.sub, lines = 1)
+            }
+        }
+        Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp)) {
+            Pill(Icons.Play, if (at >= 3000) "Go on" else "Play", Modifier.weight(1f), filled = true) { Ask.toggle() }
+            Pill(Icons.Mix, "Start mix", Modifier.weight(1f)) { Ask.mix(song) }
+        }
+    }
+}
+
+/** A song, and where its mix leads. */
+@Composable
+private fun Thread(m: Mix, start: () -> Unit) {
+    val look = look
+    val next = m.songs.filter { it.id != m.song.id }
+    // Three of one album would look like a mistake.
+    val covers = next.mapNotNull { it.cover }.distinct().take(3)
+    val names = next.mapNotNull { it.artists.firstOrNull()?.name }.distinct().filter { n -> m.song.artists.none { it.name == n } }
+    val leads = when (names.size) {
+        0 -> m.song.by
+        1 -> "Leads to ${names[0]}"
+        else -> "Leads to ${names[0]}, ${names[1]}"
+    }
+    Column(Modifier.width(288.dp).press(RoundedCornerShape(24.dp), "Start mix from ${m.song.title}", click = start).background(look.veil(0.07f)).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Cover(m.song.cover, 76.dp, 16.dp)
+            Box(contentAlignment = Alignment.CenterEnd) {
+                Spacer(Modifier.size(22.dp, 2.dp).background(look.veil(0.4f)))
+                Spacer(Modifier.offset(x = 4.dp).size(8.dp).background(mix(look.base, look.text, 0.6f), CircleShape))
+            }
+            Spacer(Modifier.width(6.dp))
+            covers.forEach { Cover(it, 46.dp, 12.dp, Modifier.padding(start = 6.dp)) }
+        }
+        Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Two(m.song.title, leads)
+            Box(Modifier.size(44.dp).background(look.veil(0.13f), CircleShape), Alignment.Center) { Drawn(Icons.Mix, size = 22.dp) }
+        }
+    }
+}
+
+@Composable
+fun ownIcon(): ImageBitmap {
+    val context = LocalContext.current
+    return remember { context.assets.open("icon/256.png").use { BitmapFactory.decodeStream(it) }.asImageBitmap() }
+}
+
+/** The first start, or after somebody signed out. */
+@Composable
+private fun Welcome(waiting: Boolean) = Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), Arrangement.spacedBy(12.dp)) {
+    Image(ownIcon(), null, Modifier.size(112.dp))
+    Words("Welcome to Lyrivo", bold(26f))
+    Words("Sign in for your playlists, likes and mixes. You choose an account of this phone, and Google asks for its password once. Without an account you can search and look around.", body(), look.sub)
+    Now.library.trouble?.let { Words(it, body()) }
+    Pill(null, if (waiting) "Google's page is open" else "Sign in with Google", Modifier.fillMaxWidth(), filled = true) { Ask.signIn() }
+}
+
+/** Signed in, but Add does not know yet where to put songs. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FirstList(lists: List<Pair<String, String>>) = Column {
+    Heading("Where should one tap on Add put songs?")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { lists.forEach { (id, title) -> Chip(title, Icons.Pin) { Ask.addHere(id) } } }
+}
+
+@Composable
+private fun RecentPage(room: PaddingValues) {
+    val songs = Now.home.recent
+    Scroll(room) { side ->
+        part(side) { Back("Played recently") }
+        songs(side, "recent", songs, From.Recent)
+    }
+}
+
+// ---- search
+
+val FEELINGS = listOf("Calm, no words, for studying", "80s pop", "Metal", "ویگن و آهنگ‌های قدیمی", "For a night drive", "Something to sleep to")
+val MOODS = listOf("Focus", "Chill", "Commute", "Party", "Romance", "Sad", "Workout", "Jazz", "Classical", "Decades", "Hip-hop", "Folk")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchPage(room: PaddingValues) {
+    val ui = LocalUi.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var mood by rememberSaveable { mutableStateOf(false) }
+    var allOwn by rememberSaveable { mutableStateOf(false) }
+    val text = ui.searched
+    val words = text.trim()
+    val look = Now.look
+    LaunchedEffect(text) {
+        if (look.words != text) Ask.look(text)
+        // YouTube is asked once nobody typed for a moment: a request for every letter would
+        // soon look like a robot's.
+        if (words.length < 2 || look.asked == words) return@LaunchedEffect
+        delay(700)
+        Ask.search(words)
+    }
+    val found = look.found.it
+    Scroll(room) { side ->
+        part(side, "field") {
+            Field("A song, an artist, a line, or a mood", text, Icons.Search, done = { if (words.isNotEmpty()) Ask.search(words); keyboard?.hide() }, end = {
+                if (text.isNotEmpty()) Round(Icons.Close, "Clear", color = Now.let { io.github.bardiat94.lyrivo.ui.look.sub }) { ui.searched = ""; mood = false }
+            }) { ui.searched = it; mood = false; allOwn = false }
+        }
+        if (words.isEmpty()) {
+            for ((name, all) in listOf("Say what you feel like" to FEELINGS, "Or pick one" to MOODS)) {
+                part(side, name) {
+                    Column {
+                        Heading(name)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            all.forEach { w -> Chip(w) { keyboard?.hide(); ui.search(if (all === MOODS) "$w music" else w); mood = true } }
+                        }
+                    }
+                }
+            }
+            return@Scroll
+        }
+        found?.best?.takeIf { it.kind == "artist" && !mood }?.let { best -> part(side, "best") { Best(best) } }
+        if (look.own.isNotEmpty()) {
+            val few = look.own.size > 5 && !allOwn
+            part(side, "head own") { Heading("In your playlists", if (few) "All ${look.own.size}" else null) { allOwn = true } }
+            songs(side, "own", look.own, From.Own, if (few) 5 else Int.MAX_VALUE)
+        }
+        if (found == null) {
+            val why = look.found.trouble
+            part(side, "wait") { if (why != null) Trouble(why) { Ask.search(words) } else if (words.length > 1) Note("Searching YouTube Music") }
+            return@Scroll
+        }
+        if (mood) strip(side, "Ready to play", found.playlists, room)
+        if (found.songs.isNotEmpty()) {
+            part(side, "head songs") { Heading(if (mood) "Songs like that" else "On YouTube Music", if (look.allSongs) null else "More") { Ask.moreSongs() } }
+            songs(side, "found", found.songs, From.Found, if (look.allSongs) Int.MAX_VALUE else 5)
+        }
+        if (found.videos.isNotEmpty()) {
+            part(side, "head videos") { Heading("YouTube videos", if (look.allVideos) null else "More") { Ask.moreVideos() } }
+            songs(side, "videos", found.videos, From.Videos, if (look.allVideos) Int.MAX_VALUE else 5)
+        }
+        strip(side, "Albums", found.albums, room)
+        strip(side, "Artists", found.artists, room)
+        if (!mood) strip(side, "Playlists", found.playlists, room)
+        if (found.songs.isEmpty() && found.videos.isEmpty() && found.playlists.isEmpty() && found.best == null) part(side, "none") { Note("YouTube Music found nothing. Try fewer words, or the name of the artist.") }
+    }
+}
+
+/** The artist who was meant, as YouTube thinks. */
+@Composable
+private fun Best(c: Card) {
+    val ui = LocalUi.current
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp).press(RoundedCornerShape(24.dp)) { ui.open(c) }.background(look.veil(0.08f)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Cover(c.cover, 60.dp, 30.dp)
+        Two(c.title, "Artist, ${c.subtitle}", 17f)
+        Drawn(Icons.Forward, look.sub, 22.dp)
+    }
+}
+
+// ---- playlists
+
+@Composable
+private fun ListsPage(room: PaddingValues) {
+    val ui = LocalUi.current
+    val library = Now.library
+    val lists = Now.lists
+    val pinned = Now.addList?.id
+    Scroll(room) { side ->
+        part(side, "top") {
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Title("Playlists", Modifier.weight(1f))
+                if (Now.who.state == "someone") Round(Icons.Plus, "New playlist") { ui.sheet = Sheet.NewList }
+            }
+        }
+        library.trouble?.let { why -> part(side, "trouble") { Trouble(why) { Ask.refresh() } } }
+        when {
+            Now.who.state == "nobody" -> part(side, "nobody") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Note("Your playlists are here once you are signed in."); Pill(null, "Sign in with Google", filled = true) { Ask.signIn() } } }
+            lists.isEmpty() && library.reading -> part(side, "reading") { Note("Reading your playlists") }
+            lists.isEmpty() && library.trouble == null -> part(side, "none") { Note("You have no playlists yet. Add a song to a new one with the button beside it.") }
+        }
+        itemsIndexed(lists, key = { _, l -> l.id }) { _, l ->
+            Row(Modifier.padding(side).wider(8.dp).press(RoundedCornerShape(20.dp), deep = false) { ui.go(Page.List(l.id)) }.padding(8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                Cover(l.cover, 60.dp, 14.dp)
+                Two(l.title, about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size), 16f)
+                if (l.id == pinned) Drawn(Icons.Pin, look.accentText, 22.dp)
+            }
+        }
+    }
+}
+
+/** The large picture and name of a playlist, an album or an artist, and what can be done with it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Head(name: String, cover: String?, round: Boolean, under: @Composable () -> Unit, buttons: @Composable () -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
+    Cover(cover, 176.dp, if (round) 88.dp else 26.dp)
+    Spacer(Modifier.size(4.dp))
+    Words(name, bold(if (name.length > 34) 21f else 27f).copy(textAlign = TextAlign.Center), lines = 3)
+    under()
+    FlowRow(Modifier.padding(vertical = 12.dp), Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) { buttons() }
+}
+
+@Composable
+private fun ListPage(id: String, room: PaddingValues) {
+    val list = Now.library.lists.find { it.id == id }
+    val songs = Now.songs[id] ?: Songs(reading = true)
+    val here = songs.tracks.size
+    val total = songs.total ?: here
+    val pinned = Now.addList?.id == id
+    // Who added a song is only worth its place where several people do.
+    val shared = remember(songs.tracks) { songs.tracks.mapNotNull { it.added.by?.id }.distinct().size > 1 }
+    val count = when {
+        here == 0 && songs.reading -> "Reading the songs"
+        here == 0 -> about(list?.subtitle.orEmpty(), null)
+        here < total -> "${thousands(here)} of ${thousands(total)} songs so far"
+        here == 1 -> "1 song"
+        else -> "${thousands(here)} songs"
+    }
+    Scroll(room) { side ->
+        part(side, "back") { Back() }
+        part(side, "head") {
+            Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, { Words(if (pinned && here > 0) "$count. Add puts songs here." else count, body(), look.sub) }) {
+                if (here > 0) {
+                    Pill(Icons.Play, "Play", filled = true) { Ask.play(From.list(id), 0) }
+                    Pill(Icons.Shuffle, "Shuffle") { Ask.play(From.list(id), null) }
+                    Round(Icons.Mix, "Start mix", back = look.veil(0.13f)) { Ask.mixList(id) }
+                    if (list?.own == true && !pinned) Pill(Icons.Pin, "Make this my Add list") { Ask.addHere(id) }
+                }
+            }
+        }
+        songs.trouble?.let { why -> part(side, "trouble") { Trouble(if (here > 0) "$why These are the songs from last time." else why) { Ask.open(id) } } }
+        songs(side, "songs", songs.tracks, From.list(id), shared = shared)
+    }
+}
+
+// ---- artists and albums
+
+val SHELVES = listOf("Albums" to "Albums", "Singles & EPs" to "Singles and EPs", "Live performances" to "Live", "Featured on" to "In these playlists", "Fans might also like" to "Similar artists")
+
+private fun <T> LazyListScope.notHere(side: PaddingValues, paper: Paper<T>?, reading: String, again: () -> Unit) = part(side, "wait") { paper?.trouble?.let { Trouble(it, again) } ?: Note(reading) }
+
+@Composable
+private fun ArtistPage(id: String, room: PaddingValues) {
+    val ui = LocalUi.current
+    val paper = Now.artists[id]
+    val a = paper?.it
+    val someone = Now.who.state == "someone"
+    Scroll(room) { side ->
+        part(side, "back") { Back() }
+        if (a == null) return@Scroll notHere(side, paper, "Reading about the artist") { Ask.artist(id) }
+        part(side, "head") {
+            Head(a.name, a.picture, true, { Words(a.knownBy, body(), look.sub) }) {
+                a.mix?.let { m -> Pill(Icons.Mix, "Artist mix", filled = true) { Ask.mixNamed(m, a.name) } }
+                val all = a.allSongs?.let { Card("playlist", it, a.name) }
+                if (a.songs.isNotEmpty()) {
+                    Pill(Icons.Play, "Play") { all?.let { Ask.play(it) } ?: Ask.play(From.artist(id), 0) }
+                    Pill(Icons.Shuffle, "Shuffle") { all?.let { Ask.play(it, true) } ?: Ask.play(From.artist(id), null) }
+                }
+                if (a.channel != null && someone) Pill(if (a.followed) Icons.Tick else Icons.Artist, if (a.followed) "Following" else "Follow", on = a.followed) { Ask.follow(id, !a.followed) }
+            }
+        }
+        if (a.songs.isNotEmpty()) {
+            part(side, "head songs") { Heading("Popular songs", a.allSongs?.let { "All" }) { a.allSongs?.let { ui.go(Page.List(it)) } } }
+            songs(side, "popular", a.songs, From.artist(id))
+        }
+        for ((theirs, ours) in SHELVES) a.shelves.find { it.title == theirs }?.let { strip(side, ours, it.cards, room) }
+        if (a.about.isNotEmpty()) part(side, "about") { AboutArtist(a) }
+    }
+}
+
+@Composable
+private fun AboutArtist(a: Artist) = Column {
+    var whole by rememberSaveable { mutableStateOf(false) }
+    val long = a.about.length > 480
+    Heading("About")
+    val text = if (long && !whole) a.about.take(400).substringBeforeLast(' ').trimEnd(',', '.', ';') + "…" else a.about
+    Words(text, body(), modifier = Modifier.padding(bottom = 8.dp))
+    if (long) Pill(null, if (whole) "Less" else "Read all of it") { whole = !whole }
+    if (a.fromWikipedia) Words("From Wikipedia, through YouTube. License: CC BY-SA", body(13f), look.sub, Modifier.padding(top = 10.dp))
+}
+
+@Composable
+private fun AlbumPage(id: String, room: PaddingValues) {
+    val ui = LocalUi.current
+    val paper = Now.albums[id]
+    val a = paper?.it
+    Scroll(room) { side ->
+        part(side, "back") { Back() }
+        if (a == null) return@Scroll notHere(side, paper, "Reading the album") { Ask.album(id) }
+        part(side, "head") {
+            Head(a.title, a.cover, false, {
+                a.artists.firstOrNull()?.let { by -> Box(Modifier.heightIn(min = 40.dp).press(CircleShape, "Artist ${by.name}") { ui.artist(by) }.padding(horizontal = 12.dp), Alignment.Center) { Words(a.artists.joinToString(", ") { it.name }, semi(), look.accentText, lines = 1) } }
+                Words(a.about + if (a.songs.size == 1) ", 1 song" else ", ${a.songs.size} songs", body(), look.sub)
+            }) {
+                if (a.songs.isNotEmpty()) {
+                    Pill(Icons.Play, "Play", filled = true) { Ask.play(From.album(id), 0) }
+                    Pill(Icons.Shuffle, "Shuffle") { Ask.play(From.album(id), null) }
+                    a.list?.let { l -> Round(Icons.Mix, "Start mix", back = look.veil(0.13f)) { Ask.mixNamed("RDAMPL$l", a.title) } }
+                }
+            }
+        }
+        songs(side, "songs", a.songs, From.album(id))
+    }
+}
