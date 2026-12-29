@@ -91,8 +91,9 @@ When you translate a song, its words go to Google Translate; nothing is sent the
 |---|---|
 | `crates/app` | the app: window, themes, glass, pages |
 | `crates/core` | the app without its window: account, library, pages, what plays; no egui in it |
-| `crates/mobile` | that core for Android, and signing in on a television through the phone |
+| `crates/mobile` | that core for Android and iOS, and signing in on a television through the phone |
 | `android` | the app for phones and televisions, in Kotlin with Compose |
+| `ios` | a first try on the iPhone, in Swift: the core works there, screens are still to come |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song; the queue |
 | `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones, and their translation |

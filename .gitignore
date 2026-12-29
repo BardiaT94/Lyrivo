@@ -3,3 +3,6 @@ reference/
 private/
 dist-windows/
 LyrivoSetup.exe
+/ios/engine/
+/ios/build/
+xcuserdata/

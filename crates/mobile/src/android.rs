@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use anyhow::Context as _;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
@@ -20,6 +20,7 @@ use serde::Serialize;
 use ytm::Session;
 
 use crate::asks::Ask;
+use crate::bell::News;
 use crate::pair::{self, Event, Sealed, Television};
 use crate::shown::{self, Told};
 
@@ -35,28 +36,6 @@ static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Wakes the thread that waits for something new.
-#[derive(Default)]
-struct News {
-    there: Mutex<bool>,
-    bell: Condvar,
-}
-
-impl News {
-    fn ring(&self) {
-        *lock(&self.there) = true;
-        self.bell.notify_one();
-    }
-
-    fn wait(&self) {
-        let mut there = lock(&self.there);
-        while !*there {
-            there = self.bell.wait(there).unwrap_or_else(|e| e.into_inner());
-        }
-        *there = false;
-    }
 }
 
 /// Kotlin's `Host`, for calls from the backend's threads.

@@ -23,6 +23,9 @@ getrandom = "0.3"
 sha2 = "0.10"
 spake2 = "0.4"
 
+[target.'cfg(target_os = "ios")'.dependencies]
+ytm.workspace = true
+
 [target.'cfg(target_os = "android")'.dependencies]
 ytm.workspace = true
 android_logger = { version = "0.15", default-features = false }

@@ -1,0 +1,23 @@
+// All settings of the app; the project file only names the files.
+PRODUCT_NAME = Lyrivo
+PRODUCT_BUNDLE_IDENTIFIER = io.github.bardiat94.lyrivo.proof
+INFOPLIST_KEY_CFBundleDisplayName = Lyrivo test
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+TARGETED_DEVICE_FAMILY = 1
+ARCHS = arm64
+SWIFT_VERSION = 5.0
+CODE_SIGN_STYLE = Automatic
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Lyrivo/Info.plist
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+
+SWIFT_OBJC_BRIDGING_HEADER = Lyrivo/Engine.h
+LIBRARY_SEARCH_PATHS = $(SRCROOT)/engine/$(PLATFORM_NAME)
+OTHER_LDFLAGS = -llyrivo_engine -liconv -lobjc -framework AudioToolbox -framework AVFAudio -framework CoreAudio -framework Security -framework CoreFoundation
