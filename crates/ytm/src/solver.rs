@@ -31,6 +31,17 @@ pub(crate) struct Player {
     pub sts: u32,
 }
 
+/// Turns YouTube's player script into the prepared one: [`prepare_player`], or something that
+/// runs it elsewhere.
+pub type Prepare = Arc<dyn Fn(&str) -> anyhow::Result<String> + Send + Sync>;
+
+/// Finds the solving functions in the player script and returns them as a script of their own.
+/// It takes seconds and about 260 MB, not all of which the system gets back: a desktop app
+/// does better to run it in a process of its own.
+pub fn prepare_player(rules: &Path, base: &str) -> anyhow::Result<String> {
+    preprocess(&Rules::load(rules), base)
+}
+
 type Solved = (Option<String>, Option<String>);
 
 struct Job {
@@ -49,6 +60,7 @@ struct State {
 pub(crate) struct Solver {
     dir: PathBuf,
     rules: Arc<Rules>,
+    prepare: Option<Prepare>,
     /// Held while a version is checked and prepared, which is so done once for all.
     state: tokio::sync::Mutex<State>,
     worker: Mutex<Option<Sender<Job>>>,
@@ -57,7 +69,11 @@ pub(crate) struct Solver {
 impl Solver {
     pub fn new(cache: &Path, rules: Arc<Rules>) -> Self {
         let dir = cache.join("solver").join(format!("{}-{}", rules.ejs, rules.version));
-        Self { dir, rules, state: Default::default(), worker: Mutex::new(None) }
+        Self { dir, rules, prepare: None, state: Default::default(), worker: Mutex::new(None) }
+    }
+
+    pub fn prepare_with(&mut self, f: Prepare) {
+        self.prepare = Some(f);
     }
 
     /// The current player version, prepared.
@@ -94,8 +110,9 @@ impl Solver {
         let base = get(format!("https://www.youtube.com/s/player/{id}/{}", self.rules.player_script.path)).await?;
         let sts = signature_timestamp(&base).ok_or_else(|| anyhow::anyhow!("no signature timestamp in player {id}"))?;
         let (reply, rx) = oneshot::channel();
-        let rules = self.rules.clone();
-        std::thread::Builder::new().name("solver-prepare".into()).spawn(move || drop(reply.send(preprocess(&rules, &base))))?;
+        let (rules, elsewhere) = (self.rules.clone(), self.prepare.clone());
+        let work = move || elsewhere.map_or_else(|| preprocess(&rules, &base), |f| f(&base));
+        std::thread::Builder::new().name("solver-prepare".into()).spawn(move || drop(reply.send(work())))?;
         let prepared = rx.await?.map_err(|e| e.context(format!("preparing player {id}")))?;
         write_whole(&js, prepared.as_bytes())?;
         // Last, so that a note never stands for half a script.
@@ -202,7 +219,6 @@ fn engine() -> anyhow::Result<(Runtime, Context)> {
     Ok((rt, ctx))
 }
 
-/// Finds the solving functions in the player script and returns them as a script of their own.
 fn preprocess(rules: &Rules, base: &str) -> anyhow::Result<String> {
     let (_rt, ctx) = engine()?;
     ctx.with(|ctx| {

@@ -1,0 +1,685 @@
+//! The app's one window: the side, the page and the bar.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui::{Align2, Color32, Context, CursorIcon, Order, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+
+use crate::backend::{Backend, Command, Folders, Reading, Snapshot, Who};
+use crate::glass::{self, Baked, Kept, Pane, Plate, Rim, Room};
+use crate::icons::{self, Icon};
+use crate::kit;
+use crate::light::{Light, toward};
+use crate::pictures::Pictures;
+use crate::settings::{Saver, Settings};
+use crate::theme::{self, ACCENTS, Glass, Look, Panel};
+use crate::themes::ALL;
+use crate::fonts;
+
+const GAP: f32 = 10.0;
+const SIDE: f32 = 240.0;
+const BAR: f32 = 103.0;
+/// From one song's light to the next, in seconds.
+const FADE: f64 = 0.5;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    Home,
+    Search,
+    Concerts,
+    Settings,
+    /// A playlist, by its id.
+    List(String),
+}
+
+/// The background's light, on its way from one picture to another.
+struct Lit {
+    look: Look,
+    glass: Glass,
+    from: Baked,
+    to: Baked,
+    since: f64,
+    /// The song changed: the picture has to be made again.
+    stale: bool,
+}
+
+pub struct App {
+    pub look: Look,
+    pub quit: bool,
+    pub settings: Settings,
+    saver: Saver,
+    pub page: Page,
+    /// None in the demo.
+    backend: Option<Backend>,
+    /// What the backend has to show, as of this picture.
+    pub now: Arc<Snapshot>,
+    pictures: Pictures,
+    /// The light of the song that is playing.
+    light: Option<Arc<Light>>,
+    lit: Option<Lit>,
+    lights: u64,
+    room: Kept<Room>,
+    pane: Kept<Pane>,
+    /// Settings: which themes are listed, and the name being looked for.
+    dark: bool,
+    wanted: String,
+    #[cfg(feature = "demo")]
+    pub demo: crate::demo::Demo,
+}
+
+impl App {
+    pub fn new(ctx: &Context, #[cfg(feature = "demo")] demo: crate::demo::Demo) -> App {
+        fonts::install(ctx);
+        fonts::more(ctx);
+        #[allow(unused_mut)]
+        let mut settings = crate::settings::load();
+        #[cfg(feature = "demo")]
+        demo.change(&mut settings);
+        let look = look(&settings);
+        dress(ctx, &look);
+        let pictures = Pictures::new();
+        #[cfg(feature = "demo")]
+        let real = demo.real;
+        #[cfg(not(feature = "demo"))]
+        let real = true;
+        let backend = Folders::usual().filter(|_| real).map(|f| {
+            let ctx = ctx.clone();
+            Backend::start(f, pictures.line(), move || ctx.request_repaint())
+        });
+        App {
+            look,
+            quit: false,
+            settings,
+            saver: Saver::start(),
+            page: Page::Home,
+            backend,
+            now: Arc::default(),
+            pictures,
+            light: None,
+            lit: None,
+            lights: 0,
+            room: Kept::default(),
+            pane: Kept::default(),
+            dark: look.dark,
+            wanted: String::new(),
+            #[cfg(feature = "demo")]
+            demo,
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn light(&mut self, l: Option<Arc<Light>>) {
+        self.light = l;
+        if let Some(lit) = &mut self.lit {
+            lit.stale = true;
+        }
+    }
+
+    pub fn change(&mut self, ctx: &Context, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.look = look(&self.settings);
+        dress(ctx, &self.look);
+        self.saver.save(&self.settings);
+    }
+
+    /// The glass that is drawn: none where the graphics card can't.
+    fn glass(&self) -> Glass {
+        if glass::works() { self.settings.glass } else { Glass::Off }
+    }
+
+    pub fn frame(&mut self, ui: &mut Ui) {
+        #[cfg(feature = "demo")]
+        crate::demo::Demo::frame(self, ui.ctx());
+        let ctx = ui.ctx().clone();
+        if let Some(b) = &self.backend {
+            self.now = b.now();
+        }
+        self.pictures.arrive(&ctx);
+        let all = ctx.content_rect();
+        ui.set_clip_rect(all);
+        edges(&ctx, all);
+        let inner = all.shrink(GAP);
+        let side = Rect::from_min_size(inner.min, vec2(SIDE, inner.height()));
+        let page = Rect::from_min_max(pos2(side.right() + GAP, inner.top()), inner.max);
+        self.panels(ui, all, side, page);
+        self.side(ui, side);
+        self.page(ui, page);
+        let bar = Rect::from_min_max(
+            pos2(page.left() + 26.0, all.bottom() - 26.0 - BAR),
+            pos2(page.right() - 20.0, all.bottom() - 26.0),
+        );
+        egui::Area::new(egui::Id::unique("bar"))
+            .order(Order::Middle)
+            .fixed_pos(bar.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(&ctx, |ui| {
+                ui.set_clip_rect(all);
+                // What lies under the bar does not feel the mouse through it.
+                ui.allocate_rect(bar, Sense::click());
+                self.bar(ui, all, bar);
+            });
+    }
+
+    /// Called with the finished picture, before it is shown.
+    pub fn painted(&mut self, painter: &egui_glow::Painter, size: [u32; 2], begun: Instant) {
+        #[cfg(feature = "demo")]
+        self.demo.painted(painter, size, begun);
+        #[cfg(not(feature = "demo"))]
+        let _ = (painter, size, begun);
+    }
+
+    fn rim(&self, extra: f32) -> Rim {
+        let g = self.glass().strength();
+        Rim { color: self.look.text, ring: 0.05 + 0.06 * g + extra, shine: (0.16 + 4.0 * extra) * g }
+    }
+
+    /// The background with the side and the page on it.
+    fn panels(&mut self, ui: &Ui, all: Rect, side: Rect, page: Rect) {
+        let g = self.glass();
+        let look = self.look;
+        let plate = |rect, panel| Plate { rect, radius: 20.0, color: look.panel_color(panel), cover: look.cover(panel, g) };
+        let (side, page) = (plate(side, Panel::Side), plate(page, Panel::Page));
+        if g == Glass::Off {
+            self.lit = None;
+            for p in [side, page] {
+                plain(ui, p, self.rim(0.0));
+            }
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let share = |l: &Lit| (((now - l.since) / FADE).clamp(0.0, 1.0)) as f32;
+        let stale = self.lit.as_ref().is_none_or(|l| l.look != look || l.glass != g || l.stale);
+        if stale {
+            let mut picture = |pixels: Vec<[f32; 3]>| {
+                self.lights += 1;
+                Baked { id: self.lights, pixels: Arc::new(pixels) }
+            };
+            let to = picture(Light::over(self.light.as_deref(), &look, g));
+            self.lit = Some(match self.lit.take() {
+                // The first picture is simply there.
+                None => Lit { look, glass: g, from: to.clone(), to, since: f64::MIN, stale: false },
+                // A change in the middle of a change goes on from what is on the screen.
+                Some(old) => {
+                    let t = share(&old);
+                    let from = if t >= 1.0 {
+                        old.to
+                    } else {
+                        picture(old.from.pixels.iter().zip(old.to.pixels.iter()).map(|(a, b)| toward(*a, *b, t)).collect())
+                    };
+                    Lit { look, glass: g, from, to, since: now, stale: false }
+                }
+            });
+        }
+        let Some(lit) = &self.lit else { return };
+        let at = share(lit);
+        if at < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let room = Room { from: lit.from.clone(), to: lit.to.clone(), at, side, page, rim: self.rim(0.0) };
+        ui.painter().add(self.room.shape(all, room, glass::room));
+    }
+
+    fn side(&mut self, ui: &mut Ui, side: Rect) {
+        let look = self.look;
+        // macOS puts its three buttons in this corner.
+        let top = side.top() + if cfg!(target_os = "macos") { 34.0 } else { 14.0 };
+        let grip = Rect::from_min_max(side.min, pos2(side.right(), top + 34.0));
+        let r = ui.interact(grip, ui.scope_id().with("grip"), Sense::click_and_drag());
+        if r.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if r.double_clicked() {
+            let big = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!big));
+        }
+        let p = ui.painter();
+        icons::logo(p, Rect::from_min_size(pos2(side.left() + 18.0, top), vec2(26.0, 26.0)), look.accent);
+        p.text(pos2(side.left() + 54.0, top + 13.0), Align2::LEFT_CENTER, "Lyrivo", fonts::bold(19.0), look.text);
+        let row = |y: f32| Rect::from_min_size(pos2(side.left() + 8.0, y), vec2(SIDE - 16.0, 40.0));
+        let places: [(Page, Icon, &str, f32); 4] = [
+            (Page::Home, icons::HOME, "Home", top + 40.0),
+            (Page::Search, icons::SEARCH, "Search", top + 80.0),
+            (Page::Concerts, icons::CONCERTS, "Concerts", top + 120.0),
+            (Page::Settings, icons::SETTINGS, "Settings", side.bottom() - 48.0),
+        ];
+        for (page, icon, name, y) in places {
+            if kit::nav(ui, &look, row(y), icon, name, self.page == page) {
+                self.page = page;
+            }
+        }
+        self.lists(ui, Rect::from_min_max(pos2(side.left() + 8.0, top + 160.0), pos2(side.right() - 8.0, side.bottom() - 54.0)));
+    }
+
+    /// The playlists, in the side.
+    fn lists(&mut self, ui: &mut Ui, area: Rect) {
+        const ROW: f32 = 50.0;
+        let look = self.look;
+        let lists = self.now.lists.clone();
+        let quiet = |ui: &Ui, y: f32, s: &str| {
+            kit::lines(ui.painter(), pos2(area.left() + 12.0, y), area.width() - 24.0, 4, s, &fonts::body(12.5), look.sub)
+        };
+        if self.now.who == Who::Nobody || (lists.is_empty() && self.now.reading == Reading::No) {
+            return;
+        }
+        ui.painter().text(pos2(area.left() + 12.0, area.top() + 26.0), Align2::LEFT_CENTER, "Playlists", fonts::semi(13.0), look.sub);
+        let rows = Rect::from_min_max(pos2(area.left(), area.top() + 42.0), area.max);
+        if lists.is_empty() {
+            match &self.now.reading {
+                Reading::Failed(why) => {
+                    let y = quiet(ui, rows.top(), why);
+                    let r = Rect::from_min_size(pos2(rows.left() + 12.0, y + 10.0), vec2(100.0, 36.0));
+                    if kit::button(ui, &look, r, "Try again", false) {
+                        self.ask(Command::Refresh);
+                    }
+                }
+                _ => _ = quiet(ui, rows.top(), "Reading your playlists"),
+            }
+            return;
+        }
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rows).id_salt("lists"));
+        ui.set_clip_rect(rows);
+        let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+        egui::ScrollArea::vertical().id_salt("lists").auto_shrink(false).scroll_bar_visibility(bar).show(&mut ui, |ui| {
+            let top = ui.max_rect().min;
+            ui.allocate_rect(Rect::from_min_size(top, vec2(rows.width(), lists.len() as f32 * ROW)), Sense::hover());
+            for (k, l) in lists.iter().enumerate() {
+                let r = Rect::from_min_size(top + vec2(0.0, k as f32 * ROW), vec2(rows.width(), ROW));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let page = Page::List(l.id.clone());
+                let here = self.page == page;
+                let press = kit::choose(ui, r, ("list", &l.id), &l.title, here);
+                let warm = kit::warmth(ui, &press);
+                let back = if here { look.accent.gamma_multiply(0.26) } else { look.veil(0.08 * warm) };
+                kit::fill(ui.painter(), r, 14.0, back);
+                let cover = Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(38.0, 38.0));
+                self.cover(ui, cover, 9.0, l.cover.as_deref());
+                let (x, w) = (cover.right() + 10.0, r.width() - 66.0);
+                kit::line(ui.painter(), pos2(x, r.top() + 17.0), w, &l.title, fonts::semi(14.0), look.text);
+                let read = self.now.songs.get(&l.id).filter(|s| s.reading == Reading::No).map(|s| s.tracks.len());
+                kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &about(&l.subtitle, read), fonts::body(12.5), look.sub);
+                kit::focus(ui, &look, &press, 14.0);
+                if press.clicked() {
+                    self.page = page;
+                    self.ask(Command::Open(l.id.clone()));
+                }
+            }
+        });
+    }
+
+    pub fn ask(&self, c: Command) {
+        if let Some(b) = &self.backend {
+            b.send(c);
+        }
+    }
+
+    /// A cover, or its empty place while it is on its way.
+    fn cover(&mut self, ui: &Ui, r: Rect, radius: f32, url: Option<&str>) {
+        let side = r.width() * ui.ctx().pixels_per_point();
+        match url.and_then(|u| self.pictures.get(ui.ctx(), u, side)) {
+            Some(t) => egui::Image::new(&t).corner_radius(radius).paint_at(ui, r),
+            None => kit::fill(ui.painter(), r, radius, self.look.veil(0.08)),
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui, page: Rect) {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page).id_salt("page"));
+        ui.set_clip_rect(page);
+        #[allow(unused_mut)]
+        let mut area = egui::ScrollArea::vertical().id_salt(&self.page).auto_shrink(false);
+        #[cfg(feature = "demo")]
+        if let Some(y) = self.demo.scroll() {
+            area = area.vertical_scroll_offset(y);
+        }
+        #[allow(unused)]
+        let shown = area.show(&mut ui, |ui| {
+            let at = ui.max_rect().min + vec2(28.0, 24.0);
+            let width = (page.width() - 56.0).min(1280.0 - 56.0);
+            let bottom = match self.page.clone() {
+                Page::Home => self.home(ui, at, width),
+                Page::List(id) => self.list_page(ui, at, width, &id),
+                Page::Search => title(ui, &self.look, at, "Search"),
+                Page::Concerts => title(ui, &self.look, at, "Concerts"),
+                Page::Settings => self.settings_page(ui, at, width),
+            };
+            // The last row can be scrolled clear of the bar.
+            ui.allocate_rect(Rect::from_min_max(at, pos2(at.x + width, bottom + 160.0)), Sense::hover());
+        });
+        #[cfg(feature = "demo")]
+        self.demo.scrolls(shown.content_size.y - page.height());
+    }
+
+    fn home(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
+        let look = self.look;
+        let y = title(ui, &look, at, "Home");
+        let line = |ui: &Ui, y: f32, s: &str| {
+            kit::lines(ui.painter(), pos2(at.x, y), width.min(560.0), 6, s, &fonts::body(15.0), look.sub)
+        };
+        match self.now.who {
+            Who::Nobody => {
+                let mut y = line(ui, y + 14.0, "Sign in with Google to see your playlists here. Lyrivo keeps the sign-in in your computer's keyring.");
+                if kit::button(ui, &look, Rect::from_min_size(pos2(at.x, y + 18.0), vec2(190.0, 44.0)), "Sign in with Google", true) {
+                    self.ask(Command::SignIn);
+                }
+                y += 62.0;
+                if let Reading::Failed(why) = &self.now.reading {
+                    y = line(ui, y + 14.0, why);
+                }
+                y
+            }
+            Who::SigningIn => line(ui, y + 14.0, "Google's page is open in its own window. Sign in there."),
+            _ => {
+                let Reading::Failed(why) = &self.now.reading else { return y };
+                let y = line(ui, y + 14.0, why);
+                if kit::button(ui, &look, Rect::from_min_size(pos2(at.x, y + 14.0), vec2(110.0, 38.0)), "Try again", false) {
+                    self.ask(Command::Refresh);
+                }
+                y + 52.0
+            }
+        }
+    }
+
+    fn list_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32, id: &str) -> f32 {
+        const ROW: f32 = 56.0;
+        const COVER: f32 = 140.0;
+        let look = self.look;
+        let list = self.now.lists.iter().find(|l| l.id == id).cloned();
+        let songs = self.now.songs.get(id).cloned().unwrap_or_default();
+        let name = if songs.title.is_empty() { list.as_ref().map_or("", |l| &l.title) } else { &songs.title };
+
+        self.cover(ui, Rect::from_min_size(at, vec2(COVER, COVER)), 16.0, list.as_ref().and_then(|l| l.cover.as_deref()));
+        let x = at.x + COVER + 22.0;
+        let room = width - COVER - 22.0;
+        let size = match name.chars().count() {
+            0..=34 => 30.0,
+            35..=70 => 23.0,
+            _ => 19.0,
+        };
+        // First only measured, to stand in the middle beside the cover.
+        let font = fonts::bold(size);
+        let unseen = ui.painter().with_clip_rect(Rect::NOTHING);
+        let height = kit::lines(&unseen, pos2(x, 0.0), room, 3, name, &font, look.text);
+        let y = at.y + (COVER - height - 24.0) / 2.0;
+        let under = kit::lines(ui.painter(), pos2(x, y), room, 3, name, &font, look.text) + 14.0;
+        let (here, total) = (songs.tracks.len(), songs.total.unwrap_or(songs.tracks.len()));
+        let count = match (&songs.reading, here) {
+            (Reading::Yes, 0) => "Reading the songs".to_owned(),
+            (Reading::Failed(_), 0) => about(list.as_ref().map_or("", |l| &l.subtitle), None),
+            _ if here < total => format!("{} of {} songs so far", kit::thousands(here), kit::thousands(total)),
+            _ if here == 1 => "1 song".to_owned(),
+            _ => format!("{} songs", kit::thousands(here)),
+        };
+        kit::line(ui.painter(), pos2(x, under), room, &count, fonts::body(14.0), look.sub);
+
+        let mut y = at.y + COVER + 22.0;
+        if let Reading::Failed(why) = &songs.reading {
+            let r = Rect::from_min_size(pos2(at.x + width - 110.0, y), vec2(110.0, 38.0));
+            let why = if here > 0 { format!("{why} These are the songs from last time.") } else { why.clone() };
+            let bottom = kit::lines(ui.painter(), pos2(at.x, y + 10.0), width - 126.0, 4, &why, &fonts::body(14.0), look.text);
+            if kit::button(ui, &look, r, "Try again", false) {
+                self.ask(Command::Open(id.to_owned()));
+            }
+            y = bottom.max(y + 38.0) + 14.0;
+        }
+
+        // Only the rows in sight are laid out, however long the list is.
+        let seen = ui.clip_rect();
+        let first = ((seen.top() - y) / ROW).floor().max(0.0) as usize;
+        let last = (((seen.bottom() - y) / ROW).ceil().max(0.0) as usize).min(here);
+        for k in first..last {
+            let r = Rect::from_min_size(pos2(at.x, y + k as f32 * ROW), vec2(width, ROW));
+            self.row(ui, r, &songs.tracks[k]);
+        }
+        y + here as f32 * ROW
+    }
+
+    fn row(&mut self, ui: &Ui, r: Rect, t: &model::Track) {
+        let look = self.look;
+        let cover = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(44.0, 44.0));
+        self.cover(ui, cover, 9.0, t.cover.as_deref());
+        let p = ui.painter();
+        let mid = r.center().y;
+        if let Some(s) = t.duration_s {
+            p.text(pos2(r.right() - 12.0, mid), Align2::RIGHT_CENTER, kit::clock(s), fonts::body(14.0), look.sub);
+        }
+        let x = cover.right() + 14.0;
+        let room = r.right() - 12.0 - 48.0 - 14.0 - x;
+        // The album has a column of its own where there is room for it.
+        let wide = room > 520.0;
+        let name = if wide { (room - 14.0) * 1.3 / 2.3 } else { room };
+        kit::line(p, pos2(x, mid - 10.0), name, &t.title, fonts::semi(14.0), look.text);
+        kit::line(p, pos2(x, mid + 10.0), name, &t.artist_names(), fonts::body(14.0), look.sub);
+        if let Some(a) = t.album.as_ref().filter(|_| wide) {
+            kit::line(p, pos2(x + name + 14.0, mid), room - name - 14.0, &a.name, fonts::body(14.0), look.sub);
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
+        let look = self.look;
+        let ctx = ui.ctx().clone();
+        let mut y = title(ui, &look, at, "Settings");
+        let heading = |ui: &Ui, y: f32, s: &str| {
+            ui.painter().text(pos2(at.x, y + 30.0), Align2::LEFT_TOP, s, fonts::semi(19.0), look.text);
+            y + 30.0 + 26.0 + 10.0
+        };
+        let option = |ui: &Ui, y: f32, name: &str, note: &str| {
+            kit::line(ui.painter(), pos2(at.x, y + 19.0), width, name, fonts::semi(14.0), look.text);
+            kit::line(ui.painter(), pos2(at.x, y + 38.0), width - 250.0, note, fonts::body(12.5), look.sub);
+        };
+
+        y = heading(ui, y, "Look");
+        let note = if glass::works() {
+            "Off is lightest for an old computer. Nothing else changes."
+        } else {
+            "This computer's graphics driver is too old for glass."
+        };
+        option(ui, y, "Glass", note);
+        let now = Glass::ALL.iter().position(|g| g.0 == self.glass()).unwrap_or(0);
+        let (_, picked) = kit::segments(ui, &look, "glass", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &Glass::ALL.map(|g| g.1), now);
+        if let Some(k) = picked {
+            self.change(&ctx, |s| s.glass = Glass::ALL[k].0);
+        }
+        y += 56.0;
+
+        let own = theme::find(&self.settings.theme).accent;
+        let names = std::iter::once(("", own)).chain(ACCENTS);
+        option(ui, y, "Color", if self.settings.accent.is_empty() { "The theme's own" } else { &self.settings.accent });
+        let mut picked = None;
+        // Beside the words, or in rows below them where the window is narrow.
+        let beside = width >= 15.0 * 36.0 + 120.0;
+        let in_row = if beside { 15 } else { ((width + 8.0) / 36.0).floor().clamp(1.0, 15.0) as usize };
+        let first = if beside { pos2(at.x + width - 14.0 - 14.0 * 36.0, y + 28.0) } else { pos2(at.x + 14.0, y + 72.0) };
+        for (k, (name, color)) in names.enumerate() {
+            let c = first + vec2((k % in_row) as f32, (k / in_row) as f32) * 36.0;
+            let spoken = if name.is_empty() { "The theme's own" } else { name };
+            let on = self.settings.accent == name;
+            let r = kit::choose(ui, Rect::from_center_size(c, vec2(34.0, 34.0)), ("accent", k), spoken, on);
+            ui.painter().circle_filled(c, 14.0, color);
+            if on {
+                ui.painter().circle_stroke(c, 17.0, egui::Stroke::new(2.0, look.text));
+            }
+            kit::focus(ui, &look, &r.clone().with_new_rect(Rect::from_center_size(c, vec2(28.0, 28.0))), 14.0);
+            if r.on_hover_text(spoken).clicked() {
+                picked = Some(name);
+            }
+        }
+        if let Some(name) = picked {
+            self.change(&ctx, |s| s.accent = name.into());
+        }
+        y += if beside { 56.0 } else { 60.0 + 15usize.div_ceil(in_row) as f32 * 36.0 };
+
+        if let Who::Someone(a) = &self.now.who {
+            y = heading(ui, y, "Account");
+            let plan = if a.premium { "YouTube Premium" } else { "Without Premium" };
+            option(ui, y, if a.name.is_empty() { "Signed in" } else { &a.name }, plan);
+            if kit::button(ui, &look, Rect::from_min_size(pos2(at.x + width - 104.0, y + 9.0), vec2(104.0, 38.0)), "Sign out", false) {
+                self.ask(Command::SignOut);
+                self.page = Page::Home;
+            }
+            y += 56.0;
+        }
+
+        y = heading(ui, y, "Theme");
+        let (r, picked) = kit::segments(ui, &look, "dark", (Align2::LEFT_TOP, pos2(at.x, y)), &["Dark", "Light"], !self.dark as usize);
+        if let Some(k) = picked {
+            self.dark = k == 0;
+        }
+        let find = Rect::from_min_size(pos2(r.right() + 10.0, y), vec2((width - r.width() - 10.0).min(320.0), 40.0));
+        kit::field(ui, &look, find, icons::SEARCH, "Find a theme", &mut self.wanted);
+        y += 52.0;
+
+        let wanted = self.wanted.trim().to_lowercase();
+        let list: Vec<_> =
+            ALL.iter().filter(|t| if wanted.is_empty() { t.dark == self.dark } else { t.name.to_lowercase().contains(&wanted) }).collect();
+        if list.is_empty() {
+            let text = format!("No theme has “{}” in its name.", self.wanted.trim());
+            return kit::line(ui.painter(), pos2(at.x, y + 14.0), width, &text, fonts::body(14.0), look.sub).bottom();
+        }
+        let columns = ((width + 10.0) / 178.0).floor().max(1.0);
+        let size = vec2((width - 10.0 * (columns - 1.0)) / columns, 112.0);
+        let mut picked = None;
+        for (k, t) in list.iter().enumerate() {
+            let (col, row) = (k % columns as usize, k / columns as usize);
+            let card = Rect::from_min_size(pos2(at.x + col as f32 * (size.x + 10.0), y + row as f32 * (size.y + 10.0)), size);
+            if ui.is_rect_visible(card) && theme_card(ui, &look, card, t, t.name == self.settings.theme) {
+                picked = Some(t.name);
+            }
+        }
+        if let Some(name) = picked {
+            self.change(&ctx, |s| s.theme = name.into());
+        }
+        y + (list.len() as f32 / columns).ceil() * (size.y + 10.0)
+    }
+
+    fn bar(&mut self, ui: &mut Ui, all: Rect, bar: Rect) {
+        let g = self.glass();
+        let look = self.look;
+        let plate = Plate { rect: bar, radius: 26.0, color: look.panel_color(Panel::Bar), cover: look.cover(Panel::Bar, g) };
+        let rim = self.rim(0.01);
+        if g == Glass::Off {
+            let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 34, spread: 0, color: Color32::from_black_alpha(0x3d) };
+            ui.painter().add(shadow.as_shape(bar, 26));
+            plain(ui, plate, rim);
+        } else {
+            let limit = look.limit(Panel::Bar, g);
+            let pane = Pane { slot: 0, plate, rim, blur: g.blur(), dark: look.dark, limit, shadow: 0.24 };
+            ui.painter().add(self.pane.shape(all, pane, glass::pane));
+        }
+        #[cfg(feature = "demo")]
+        if self.demo.on() {
+            return crate::demo::Demo::bar(self, ui, bar);
+        }
+        ui.painter().text(bar.center(), Align2::CENTER_CENTER, "Nothing playing", fonts::body(14.0), look.sub);
+    }
+}
+
+fn look(s: &Settings) -> Look {
+    Look::new(theme::find(&s.theme), theme::accent(&s.accent))
+}
+
+/// What egui draws by itself: the text field, tooltips and the scroll bar.
+fn dress(ctx: &Context, look: &Look) {
+    let mut v = if look.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.selection.bg_fill = look.accent.gamma_multiply(0.4);
+    v.selection.stroke.color = look.text;
+    v.window_fill = look.mantle;
+    v.window_corner_radius = 12.0.into();
+    v.menu_corner_radius = 12.0.into();
+    v.override_text_color = Some(look.text);
+    v.text_cursor.stroke.color = look.accent;
+    ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
+        // It would paint over the glass.
+        s.spacing.scroll.fade.strength = 0.0;
+        s.text_styles.insert(egui::TextStyle::Body, fonts::body(13.0));
+    });
+}
+
+/// What stands under a playlist's name: how many songs, where YouTube says it. It says
+/// "Somebody • 2,460 tracks"; the songs it can list are sometimes fewer, once they are `read`.
+fn about(subtitle: &str, read: Option<usize>) -> String {
+    let said = subtitle.rsplit('•').next().unwrap_or_default().trim();
+    let count = said.strip_suffix(" tracks").or_else(|| said.strip_suffix(" track")).or_else(|| said.strip_suffix(" songs")).or_else(|| said.strip_suffix(" song"));
+    match (read.map(kit::thousands).or_else(|| count.map(str::to_owned)), count) {
+        (Some(n), Some(_)) if n == "1" => "1 song".into(),
+        (Some(n), Some(_)) => format!("{n} songs"),
+        _ => subtitle.to_owned(),
+    }
+}
+
+/// A panel without glass.
+fn plain(ui: &Ui, p: Plate, rim: Rim) {
+    let line = egui::Stroke::new(1.0, theme::mix(p.color, rim.color, rim.ring));
+    ui.painter().rect(p.rect, p.radius, p.color, line, egui::StrokeKind::Inside);
+}
+
+fn title(ui: &Ui, look: &Look, at: egui::Pos2, text: &str) -> f32 {
+    ui.painter().text(at, Align2::LEFT_TOP, text, fonts::bold(30.0), look.text).bottom()
+}
+
+/// A theme as a small window of its colors.
+fn theme_card(ui: &Ui, look: &Look, card: Rect, t: &crate::themes::Palette, on: bool) -> bool {
+    let r = kit::choose(ui, card, ("theme", t.name), t.name, on);
+    let p = ui.painter();
+    kit::fill(p, card, 16.0, look.veil(0.12 + 0.08 * kit::warmth(ui, &r)));
+    let mini = Rect::from_min_size(card.min + vec2(10.0, 10.0), vec2(card.width() - 20.0, 62.0));
+    kit::fill(p, mini, 10.0, t.bg);
+    let split = mini.left() + 5.0 + (mini.width() - 14.0) * 0.3;
+    kit::fill(p, Rect::from_min_size(mini.min + vec2(11.0, 12.0), vec2((split - mini.left() - 5.0) * 0.6, 5.0)), 2.5, t.accent);
+    let page = Rect::from_min_max(pos2(split + 4.0, mini.top() + 5.0), mini.max - vec2(5.0, 5.0));
+    kit::fill(p, page, 6.0, t.panel);
+    kit::fill(p, Rect::from_min_size(page.min + vec2(6.0, 7.0), vec2(page.width() * 0.6, 5.0)), 2.5, t.text);
+    let bar = Rect::from_min_max(pos2(page.left() + 6.0, page.bottom() - 14.0), page.max - vec2(6.0, 6.0));
+    kit::fill(p, bar, 4.0, t.raised);
+    let y = card.bottom() - 20.0;
+    let room = card.width() - 20.0 - if on { 24.0 } else { 0.0 };
+    kit::line(p, pos2(card.left() + 10.0, y), room, t.name, fonts::semi(14.0), look.text);
+    if on {
+        kit::icon(p, icons::TICK, pos2(card.right() - 20.0, y), 20.0, look.text);
+        p.rect_stroke(card, 16.0, egui::Stroke::new(2.0, look.accent), egui::StrokeKind::Inside);
+    }
+    kit::focus(ui, look, &r, 16.0);
+    r.clicked()
+}
+
+/// A window without a frame is resized by its own edges.
+fn edges(ctx: &Context, all: Rect) {
+    use egui::viewport::ResizeDirection as D;
+    if cfg!(target_os = "macos") || ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)) {
+        return;
+    }
+    let Some(p) = ctx.pointer_hover_pos() else { return };
+    let near = |a: f32, b: f32| (a - b).abs() < 5.0;
+    let (l, r, t, b) = (near(p.x, all.left()), near(p.x, all.right()), near(p.y, all.top()), near(p.y, all.bottom()));
+    let (dir, cursor) = match (l, r, t, b) {
+        (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNorthWest),
+        (_, true, true, _) => (D::NorthEast, CursorIcon::ResizeNorthEast),
+        (true, _, _, true) => (D::SouthWest, CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeSouthEast),
+        (true, ..) => (D::West, CursorIcon::ResizeWest),
+        (_, true, ..) => (D::East, CursorIcon::ResizeEast),
+        (_, _, true, _) => (D::North, CursorIcon::ResizeNorth),
+        (.., true) => (D::South, CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::about;
+
+    #[test]
+    fn a_playlist_says_how_many_songs_it_has() {
+        assert_eq!(about("Me • 2,460 tracks", None), "2,460 songs");
+        assert_eq!(about("Me • 2,460 tracks", Some(2457)), "2,457 songs");
+        assert_eq!(about("Me • 1 track", None), "1 song");
+        assert_eq!(about("Auto playlist", Some(3)), "Auto playlist");
+    }
+}

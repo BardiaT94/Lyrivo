@@ -35,7 +35,15 @@ sudo apt install libwebkit2gtk-4.1-dev libasound2-dev libdbus-1-dev
 ```sh
 git clone https://github.com/BardiaT94/Lyrivo.git
 cd Lyrivo
-cargo run --release -p probe
+cargo build --release
+target/release/probe
+```
+
+The app itself, `target/release/lyrivo`, shows your playlists so far; it does not play yet. To look at the window
+without an account, with made-up songs in it:
+
+```sh
+cargo run --release -p lyrivo --features demo
 ```
 
 Your sign-in happens on Google's own page and is kept in your system's keyring.
@@ -44,9 +52,12 @@ Your sign-in happens on Google's own page and is kept in your system's keyring.
 
 | Folder | What it does |
 |---|---|
+| `crates/app` | the app: window, themes, glass, pages |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song |
-| `crates/login` | the sign-in window and the keyring |
+| `crates/store` | playlists and covers on disk |
+| `crates/login` | the keyring, and asking for the sign-in window |
+| `crates/sign-in` | the sign-in window, a program of its own |
 | `crates/model` | what the others pass to each other |
 | `crates/probe` | the terminal program |
 

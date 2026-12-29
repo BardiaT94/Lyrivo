@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use rules::{Client, Rules};
 pub use session::Session;
 use solver::Solver;
+pub use solver::{Prepare, prepare_player};
 
 const MUSIC: &str = "https://music.youtube.com";
 const YOUTUBE: &str = "https://www.youtube.com";
@@ -42,6 +43,14 @@ const WEB_FILE: &str = "visitor.json";
 /// After this long the page is read again, for the client version on it.
 const WEB_FOR: u64 = 7 * 24 * 3600;
 
+/// Some songs of a playlist.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub tracks: Vec<Track>,
+    /// For [`YouTube::playlist_next`]; `None` on the last page.
+    pub next: Option<String>,
+}
+
 pub struct YouTube {
     http: reqwest::Client,
     rules: Arc<Rules>,
@@ -52,6 +61,11 @@ pub struct YouTube {
     premium: tokio::sync::Mutex<Option<bool>>,
     /// A file has been cut off in this session, so segments are taken.
     files_cut: AtomicBool,
+}
+
+/// Whether an error only says that YouTube could not be reached.
+pub fn offline(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).any(|e| e.is_connect() || e.is_timeout())
 }
 
 fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
@@ -72,6 +86,11 @@ impl YouTube {
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20)).build()?;
         let cache: PathBuf = cache.to_owned();
         Ok(Self { http, solver: Solver::new(&cache, rules.clone()), rules, web: Default::default(), cache, session: RwLock::new(None), premium: Default::default(), files_cut: AtomicBool::new(false) })
+    }
+
+    /// Has the player script prepared by `f`, instead of here.
+    pub fn prepare_with(&mut self, f: Prepare) {
+        self.solver.prepare_with(f);
     }
 
     // ---- account
@@ -244,20 +263,30 @@ impl YouTube {
         Ok(all)
     }
 
+    /// A playlist's title, how many songs it says it has, and the first hundred or so.
+    pub async fn playlist_start(&self, id: &str) -> anyhow::Result<(String, Option<usize>, Page)> {
+        let first = self.call("browse", json!({"browseId": format!("VL{id}")}), false).await?;
+        let (title, (tracks, next)) = parse::playlist(&first).ok_or_else(|| anyhow::anyhow!("no such playlist, or it is private"))?;
+        Ok((title, parse::playlist_count(&first), Page { tracks, next }))
+    }
+
+    pub async fn playlist_next(&self, token: &str) -> anyhow::Result<Page> {
+        let v = self.call("browse", json!({"continuation": token}), false).await?;
+        // Taken for the end, a page of another shape would cut the list short.
+        let (tracks, next) = parse::playlist_more(&v).ok_or_else(|| anyhow::anyhow!("a playlist page without songs"))?;
+        // No songs and yet another page: it would go on forever.
+        let next = next.filter(|_| !tracks.is_empty());
+        Ok(Page { tracks, next })
+    }
+
     /// A playlist's title and all its songs.
     pub async fn playlist(&self, id: &str) -> anyhow::Result<(String, Vec<Track>)> {
-        let first = self.call("browse", json!({"browseId": format!("VL{id}")}), false).await?;
-        let (title, (mut tracks, mut next)) = parse::playlist(&first).ok_or_else(|| anyhow::anyhow!("no such playlist, or it is private"))?;
+        let (title, _, mut page) = self.playlist_start(id).await?;
+        let mut tracks = std::mem::take(&mut page.tracks);
         for _ in 0..PAGES_AT_MOST {
-            let Some(token) = next.take() else { break };
-            let v = self.call("browse", json!({"continuation": token}), false).await?;
-            // Taken for the end, a page of another shape would cut the list short.
-            let (more, after) = parse::playlist_more(&v).ok_or_else(|| anyhow::anyhow!("a playlist page without songs"))?;
-            if more.is_empty() {
-                break;
-            }
-            tracks.extend(more);
-            next = after;
+            let Some(token) = page.next.take() else { break };
+            page = self.playlist_next(&token).await?;
+            tracks.append(&mut page.tracks);
         }
         Ok((title, tracks))
     }
@@ -287,7 +316,28 @@ impl YouTube {
         self.edit("browse/edit_playlist", json!({"playlistId": playlist, "actions": [action]})).await.map(drop)
     }
 
+    /// A cover's file. Only from Google's own image servers.
+    pub async fn picture(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        const MOST: u64 = 8 << 20;
+        let url = reqwest::Url::parse(url)?;
+        let host = url.host_str().unwrap_or_default();
+        let theirs = ["googleusercontent.com", "ggpht.com", "ytimg.com", "gstatic.com"];
+        let known = theirs.iter().any(|h| host == *h || host.strip_suffix(h).is_some_and(|rest| rest.ends_with('.')));
+        anyhow::ensure!(url.scheme() == "https" && known, "not a cover's address");
+        let resp = self.http.get(url).header("User-Agent", &self.rules.browser_ua).send().await?.error_for_status()?;
+        anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MOST), "the cover is too large");
+        Ok(resp.bytes().await?.into())
+    }
+
     // ---- sound
+
+    /// Gets ready what the first song would otherwise wait for.
+    pub async fn warm(&self) -> anyhow::Result<()> {
+        if self.is_premium().await {
+            self.solver.player(&self.http).await?;
+        }
+        Ok(())
+    }
 
     /// The song's audio. Premium accounts ask as the web player, which has 256 kbps; the
     /// others, and Premium when that fails, as an app that needs no sign-in.

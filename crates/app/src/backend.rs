@@ -1,0 +1,499 @@
+//! Everything that waits: the network, the disk, the keyring. It runs on threads of its
+//! own. The window sends it commands and draws from the last [`Snapshot`] it published.
+//!
+//! What is on disk is shown first; what YouTube says replaces it when it comes.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command as Program, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use model::{Account, Playlist, Track};
+use store::{Covers, Kept, Store};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use ytm::YouTube;
+
+use crate::pictures::{self, Line};
+
+/// The argument that makes the program only prepare YouTube's player script: from its
+/// input, to its output. The folder of newer rules follows it.
+pub const PREPARE: &str = "--prepare-player";
+/// A list is read whole again after this long, even when its start and length are the same.
+const WHOLE_AGAIN: u64 = 24 * 3600;
+/// Looking at a list again within this time asks YouTube nothing.
+const FRESH: Duration = Duration::from_secs(60);
+const ACCOUNT: &str = "account";
+/// Covers on disk, in bytes together.
+const COVERS: u64 = 200 << 20;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    SignIn,
+    SignOut,
+    /// The library again, and what is open.
+    Refresh,
+    Open(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Who {
+    /// Not known yet: the keyring has not answered.
+    #[default]
+    Unknown,
+    Nobody,
+    /// Google's page is open.
+    SigningIn,
+    Someone(Account),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Reading {
+    #[default]
+    No,
+    Yes,
+    /// What went wrong, in words for the user.
+    Failed(String),
+}
+
+#[derive(Clone, Default)]
+pub struct Songs {
+    pub title: String,
+    pub tracks: Arc<Vec<Track>>,
+    /// How many there are, once YouTube has said so.
+    pub total: Option<usize>,
+    pub reading: Reading,
+}
+
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub who: Who,
+    pub lists: Arc<Vec<Playlist>>,
+    pub reading: Reading,
+    pub songs: HashMap<String, Songs>,
+}
+
+pub struct Backend {
+    to: UnboundedSender<Command>,
+    shown: Arc<Mutex<Arc<Snapshot>>>,
+}
+
+pub struct Folders {
+    pub cache: PathBuf,
+    pub data: PathBuf,
+    pub config: PathBuf,
+}
+
+impl Folders {
+    pub fn usual() -> Option<Folders> {
+        let d = directories::ProjectDirs::from("", "", "lyrivo")?;
+        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into() })
+    }
+
+    fn rules(&self) -> PathBuf {
+        self.config.join("rules")
+    }
+}
+
+/// The program as its own helper: `lyrivo --prepare-player RULES`.
+pub fn prepare(rules: &Path) -> anyhow::Result<()> {
+    let base = std::io::read_to_string(std::io::stdin())?;
+    std::io::stdout().write_all(ytm::prepare_player(rules, &base)?.as_bytes())?;
+    Ok(())
+}
+
+/// Runs that helper. Preparing takes 260 MB for a few seconds; when a process ends, all
+/// of it goes back.
+fn prepare_elsewhere(rules: &Path, base: &str) -> anyhow::Result<String> {
+    let mut child = Program::new(std::env::current_exe()?)
+        .arg(PREPARE)
+        .arg(rules)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // It reads all of its input before it writes.
+    let wrote = child.stdin.take().map(|mut i| i.write_all(base.as_bytes()));
+    let out = child.wait_with_output()?;
+    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    wrote.transpose()?;
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+impl Backend {
+    /// `wake` asks the window for a new picture.
+    pub fn start(folders: Folders, line: Arc<Line>, wake: impl Fn() + Send + Sync + 'static) -> Backend {
+        let (to, from) = unbounded_channel();
+        let shown = Arc::new(Mutex::new(Arc::default()));
+        let show = shown.clone();
+        let work = move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("backend").enable_all().build();
+            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), Arc::new(wake))?)));
+            match ready {
+                Ok((r, w)) => r.block_on(Arc::new(w).run(from, line)),
+                Err(e) => {
+                    log::error!("the backend did not start: {e:#}");
+                    let reading = Reading::Failed(format!("Lyrivo could not start its engine: {e:#}"));
+                    *lock(&show) = Arc::new(Snapshot { who: Who::Nobody, reading, ..Default::default() });
+                }
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("backend".into()).spawn(work) {
+            log::error!("the backend did not start: {e}");
+        }
+        Backend { to, shown }
+    }
+
+    pub fn send(&self, c: Command) {
+        let _ = self.to.send(c);
+    }
+
+    pub fn now(&self) -> Arc<Snapshot> {
+        lock(&self.shown).clone()
+    }
+}
+
+/// A thread that died while holding it left whole values behind.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Worker {
+    yt: Arc<YouTube>,
+    store: Mutex<Store>,
+    shown: Arc<Mutex<Arc<Snapshot>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    covers: Arc<Covers>,
+    /// The session as the keyring has it.
+    saved: Mutex<Option<ytm::Session>>,
+    /// The lists being read now, and when each was read last.
+    busy: Mutex<HashSet<String>>,
+    read: Mutex<HashMap<String, std::time::Instant>>,
+    /// Goes up with every sign-in and sign-out: an answer for the account before is dropped.
+    turn: std::sync::atomic::AtomicU64,
+}
+
+impl Worker {
+    fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Worker> {
+        let store = Store::open(&folders.data.join("library.db")).or_else(|e| {
+            log::warn!("nothing is kept this time: {e:#}");
+            Store::in_memory()
+        })?;
+        let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
+        let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
+        let rules = folders.rules();
+        yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, wake, covers, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
+    }
+
+    async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>) {
+        self.show_kept();
+        tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.wake.clone()));
+        let me = self.clone();
+        tokio::spawn(async move { me.begin().await });
+        while let Some(c) = from.recv().await {
+            let me = self.clone();
+            tokio::spawn(async move {
+                match c {
+                    Command::SignIn => me.sign_in().await,
+                    Command::SignOut => me.sign_out().await,
+                    Command::Refresh => me.refresh().await,
+                    Command::Open(id) => me.open(&id).await,
+                }
+                me.keep_session().await;
+            });
+        }
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Snapshot)) {
+        f(Arc::make_mut(&mut lock(&self.shown)));
+        (self.wake)();
+    }
+
+    fn turn(&self) -> u64 {
+        self.turn.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    // ---- the account
+
+    /// What was there when Lyrivo was closed, before anything is asked.
+    fn show_kept(&self) {
+        let store = lock(&self.store);
+        let lists = store.playlists().unwrap_or_else(|e| {
+            log::warn!("playlists not read from disk: {e:#}");
+            vec![]
+        });
+        let who = store.note(ACCOUNT).ok().flatten().map_or(Who::Unknown, Who::Someone);
+        drop(store);
+        self.change(|s| (s.lists, s.who) = (lists.into(), who));
+    }
+
+    async fn begin(&self) {
+        // The keyring can ask the user for a password first: that waits on a thread for waiting.
+        let session = tokio::task::spawn_blocking(login::load).await.map_err(anyhow::Error::from).flatten();
+        let trouble = session.as_ref().err().map(|e| format!("{e:#}"));
+        let session = session.ok().flatten();
+        if session.is_none() {
+            self.change(|s| {
+                s.who = Who::Nobody;
+                s.reading = trouble.map_or(Reading::No, |t| Reading::Failed(format!("Your sign-in could not be read: {t}.")));
+            });
+            return;
+        }
+        *lock(&self.saved) = session.clone();
+        self.yt.set_session(session).await;
+        self.arrive().await;
+        self.keep_session().await;
+    }
+
+    /// Signed in: the account, its library, and what the first song will need.
+    async fn arrive(&self) {
+        let turn = self.turn();
+        let account = async {
+            match self.yt.account().await {
+                Ok(a) if turn == self.turn() => {
+                    if let Err(e) = lock(&self.store).set_note(ACCOUNT, &a) {
+                        log::warn!("the account is not kept: {e:#}");
+                    }
+                    self.change(|s| s.who = Who::Someone(a));
+                    if let Err(e) = self.yt.warm().await {
+                        log::warn!("the player script is not ready: {e:#}");
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("the account was not read: {e:#}"),
+            }
+        };
+        futures_util::future::join(account, self.library()).await;
+    }
+
+    async fn sign_in(&self) {
+        let before = self.shown_who();
+        if before == Who::SigningIn {
+            return;
+        }
+        self.change(|s| (s.who, s.reading) = (Who::SigningIn, Reading::No));
+        let profile = std::env::temp_dir().join(format!("lyrivo-{}", std::process::id()));
+        let asked = tokio::task::spawn_blocking(move || login::ask(&profile)).await.map_err(anyhow::Error::from).flatten();
+        let result = match asked {
+            Ok(Some(cookie)) => self.yt.sign_in(&cookie).await.map(|()| true),
+            Ok(None) => Ok(false),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(true) => {
+                self.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), ..Default::default() });
+                self.arrive().await;
+            }
+            Ok(false) => self.change(|s| s.who = before),
+            Err(e) => self.change(|s| (s.who, s.reading) = (before, Reading::Failed(format!("The sign-in did not work: {}", words(&e))))),
+        }
+    }
+
+    async fn sign_out(&self) {
+        self.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.yt.set_session(None).await;
+        *lock(&self.saved) = None;
+        if let Err(e) = tokio::task::spawn_blocking(login::delete).await.map_err(anyhow::Error::from).flatten() {
+            log::warn!("the session is still in the keyring: {e:#}");
+        }
+        if let Err(e) = lock(&self.store).forget_account() {
+            log::warn!("the library is still on disk: {e:#}");
+        }
+        lock(&self.read).clear();
+        self.change(|s| *s = Snapshot { who: Who::Nobody, ..Default::default() });
+    }
+
+    fn shown_who(&self) -> Who {
+        lock(&self.shown).who.clone()
+    }
+
+    /// Google replaces cookies now and then, and wants the new ones next time.
+    async fn keep_session(&self) {
+        let Some(now) = self.yt.session() else { return };
+        {
+            let mut saved = lock(&self.saved);
+            if saved.as_ref() == Some(&now) {
+                return;
+            }
+            *saved = Some(now.clone());
+        }
+        if let Err(e) = tokio::task::spawn_blocking(move || login::save(&now)).await.map_err(anyhow::Error::from).flatten() {
+            log::warn!("the session is not kept: {e:#}");
+        }
+    }
+
+    // ---- playlists
+
+    async fn refresh(&self) {
+        lock(&self.read).clear();
+        let open: Vec<String> = lock(&self.shown).songs.keys().cloned().collect();
+        self.library().await;
+        for id in open {
+            self.open(&id).await;
+        }
+    }
+
+    async fn library(&self) {
+        let turn = self.turn();
+        self.change(|s| s.reading = Reading::Yes);
+        let asked = std::time::Instant::now();
+        let answer = self.yt.library_playlists().await;
+        log::info!("the library after {:?}", asked.elapsed());
+        match answer {
+            _ if turn != self.turn() => {}
+            Ok(lists) => {
+                if let Err(e) = lock(&self.store).set_playlists(&lists) {
+                    log::warn!("the playlists are not kept: {e:#}");
+                }
+                self.change(|s| (s.lists, s.reading) = (lists.into(), Reading::No));
+            }
+            Err(e) => {
+                log::warn!("the playlists were not read: {e:#}");
+                self.change(|s| s.reading = Reading::Failed(words(&e)));
+            }
+        }
+    }
+
+    async fn open(&self, id: &str) {
+        if !lock(&self.busy).insert(id.to_owned()) {
+            return;
+        }
+        self.songs(id).await;
+        lock(&self.busy).remove(id);
+    }
+
+    async fn songs(&self, id: &str) {
+        let turn = self.turn();
+        if lock(&self.read).get(id).is_some_and(|at| at.elapsed() < FRESH) {
+            return;
+        }
+        // From disk first.
+        let kept = lock(&self.store).playlist(id).unwrap_or_else(|e| {
+            log::warn!("playlist not read from disk: {e:#}");
+            None
+        });
+        let tracks = kept.as_ref().map(|k| Arc::new(k.tracks.clone()));
+        let start = match (&kept, tracks) {
+            (Some(k), Some(tracks)) => Songs { title: k.title.clone(), total: Some(tracks.len()), tracks, reading: Reading::Yes },
+            _ => Songs { title: self.title(id), reading: Reading::Yes, ..Default::default() },
+        };
+        self.change(|s| drop(s.songs.insert(id.to_owned(), start)));
+
+        let result = self.read_songs(id, kept.as_ref(), turn).await;
+        if turn != self.turn() {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                lock(&self.read).insert(id.to_owned(), std::time::Instant::now());
+                self.change(|s| s.songs.entry(id.to_owned()).or_default().reading = Reading::No);
+            }
+            Err(e) => {
+                log::warn!("a playlist was not read: {e:#}");
+                self.change(|s| s.songs.entry(id.to_owned()).or_default().reading = Reading::Failed(words(&e)));
+            }
+        }
+    }
+
+    fn title(&self, id: &str) -> String {
+        lock(&self.shown).lists.iter().find(|p| p.id == id).map(|p| p.title.clone()).unwrap_or_default()
+    }
+
+    /// Reads a list from YouTube, a hundred songs at a time. The first ones are shown at
+    /// once. Where a kept list is on the screen already, it stays until the new one is whole.
+    async fn read_songs(&self, id: &str, kept: Option<&Kept>, turn: u64) -> anyhow::Result<()> {
+        let asked = std::time::Instant::now();
+        let (title, total, mut page) = self.yt.playlist_start(id).await?;
+        log::info!("the first songs after {:?}", asked.elapsed());
+        let mut all = std::mem::take(&mut page.tracks);
+        if let Some(kept) = kept
+            && same_list(kept, &all, total, page.next.is_some())
+            && now().saturating_sub(kept.read_at) < WHOLE_AGAIN
+        {
+            log::info!("the list on disk is still right");
+            self.change(|s| s.songs.entry(id.to_owned()).or_default().title = title);
+            return Ok(());
+        }
+        let show = |all: &Vec<Track>, whole: bool| {
+            if turn != self.turn() || kept.is_some() && !whole {
+                return;
+            }
+            let songs = Songs {
+                title: title.clone(),
+                tracks: Arc::new(all.clone()),
+                total: if whole { Some(all.len()) } else { total },
+                reading: if whole { Reading::No } else { Reading::Yes },
+            };
+            self.change(|s| drop(s.songs.insert(id.to_owned(), songs)));
+        };
+        show(&all, false);
+        while let Some(token) = page.next.take() {
+            page = self.yt.playlist_next(&token).await?;
+            anyhow::ensure!(turn == self.turn(), "somebody else signed in");
+            all.append(&mut page.tracks);
+            show(&all, false);
+        }
+        log::info!("all {} songs after {:?}", all.len(), asked.elapsed());
+        show(&all, true);
+        lock(&self.store).set_playlist(id, &Kept { title, tracks: all, read_at: now(), said: total })
+    }
+}
+
+/// Whether a kept list is still what YouTube has, as far as its first page tells. A song
+/// moved further down is only seen when the list is read whole.
+fn same_list(kept: &Kept, first: &[Track], said: Option<usize>, more: bool) -> bool {
+    let entry = |t: &Track| (t.id.clone(), t.set_id.clone());
+    let length = if more { said.is_some() && said == kept.said } else { first.len() == kept.tracks.len() };
+    length && kept.tracks.len() >= first.len() && kept.tracks.iter().zip(first).all(|(a, b)| entry(a) == entry(b))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// An error in words that help.
+fn words(e: &anyhow::Error) -> String {
+    if ytm::offline(e) {
+        return "There is no connection to YouTube Music. Check the internet, then try again.".into();
+    }
+    let mut s = format!("{e:#}");
+    if let Some(first) = s.get(..1) {
+        s = first.to_uppercase() + &s[1..];
+    }
+    if !s.ends_with('.') {
+        s.push('.');
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn songs(ids: &[&str]) -> Vec<Track> {
+        ids.iter().map(|id| Track { id: (*id).into(), set_id: Some(format!("s-{id}")), ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn a_list_is_read_again_only_when_it_changed() {
+        // YouTube counts five, and lists four of them.
+        let kept = |ids| Kept { title: String::new(), tracks: songs(ids), read_at: 0, said: Some(5) };
+        let four = kept(&["a", "b", "c", "d"]);
+        assert!(same_list(&four, &songs(&["a", "b"]), Some(5), true));
+        assert!(!same_list(&four, &songs(&["a", "b"]), Some(6), true), "one came at the end");
+        assert!(!same_list(&four, &songs(&["x", "a"]), Some(5), true), "one came at the start");
+        assert!(!same_list(&four, &songs(&["a", "b"]), None, true), "YouTube does not say how many");
+        assert!(same_list(&four, &four.tracks, None, false));
+        assert!(!same_list(&four, &songs(&["a", "b", "c"]), Some(5), false));
+        assert!(same_list(&kept(&[]), &[], Some(0), false));
+    }
+
+    #[test]
+    fn errors_are_sentences() {
+        assert_eq!(words(&anyhow::anyhow!("no such playlist")), "No such playlist.");
+        assert_eq!(words(&anyhow::anyhow!("نشد")), "نشد.");
+    }
+}

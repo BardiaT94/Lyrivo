@@ -142,15 +142,25 @@ pub(crate) fn mix(v: &Value) -> Vec<Track> {
     arr(&panel["contents"]).iter().filter_map(panel_row).collect()
 }
 
+fn playlist_header(v: &Value) -> &Value {
+    let top = &v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
+    let own = &top["musicEditablePlaylistDetailHeaderRenderer"]["header"]["musicResponsiveHeaderRenderer"];
+    if own.is_null() { &top["musicResponsiveHeaderRenderer"] } else { own }
+}
+
 /// A playlist's title and first page. `None` when the answer has no playlist in it.
 pub(crate) fn playlist(v: &Value) -> Option<(String, Page)> {
-    let two = &v["contents"]["twoColumnBrowseResultsRenderer"];
-    let top = &two["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
-    let own = &top["musicEditablePlaylistDetailHeaderRenderer"]["header"]["musicResponsiveHeaderRenderer"];
-    let header = if own.is_null() { &top["musicResponsiveHeaderRenderer"] } else { own };
-    let list = &two["secondaryContents"]["sectionListRenderer"]["contents"][0];
+    let list = &v["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]["contents"][0];
     let list = if list["musicPlaylistShelfRenderer"].is_null() { &list["musicShelfRenderer"] } else { &list["musicPlaylistShelfRenderer"] };
-    Some((text(&header["title"])?, shelf(list)))
+    Some((text(&playlist_header(v)["title"])?, shelf(list)))
+}
+
+/// The "2,457 songs" (or "tracks") under the title. We always ask in English.
+pub(crate) fn playlist_count(v: &Value) -> Option<usize> {
+    arr(&playlist_header(v)["secondSubtitle"]["runs"]).iter().find_map(|r| {
+        let (number, what) = r["text"].as_str()?.trim().split_once(' ')?;
+        ["song", "songs", "track", "tracks"].contains(&what).then(|| number.replace(',', "").parse().ok())?
+    })
 }
 
 pub(crate) fn playlist_more(v: &Value) -> Option<Page> {
@@ -263,10 +273,12 @@ mod tests {
         let next = json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT"}}}});
         let v = json!({"contents": {"twoColumnBrowseResultsRenderer": {
             "tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"musicEditablePlaylistDetailHeaderRenderer": {
-                "header": {"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": "Mine"}]}}}}}]}}}}],
+                "header": {"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": "Mine"}]},
+                "secondSubtitle": {"runs": [{"text": "12 views"}, {"text": " • "}, {"text": "2,457 songs"}, {"text": " • "}, {"text": "150+ hours"}]}}}}}]}}}}],
             "secondaryContents": {"sectionListRenderer": {"contents": [{"musicPlaylistShelfRenderer": {"contents": [song_row(), next]}}]}}}}});
         let (title, (tracks, token)) = playlist(&v).unwrap();
         assert_eq!((title.as_str(), tracks.len(), token.as_deref()), ("Mine", 1, Some("NEXT")));
+        assert_eq!(playlist_count(&v), Some(2457));
         let more = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [song_row(), song_row()]}}]});
         let (tracks, token) = playlist_more(&more).unwrap();
         assert_eq!((tracks.len(), token), (2, None));

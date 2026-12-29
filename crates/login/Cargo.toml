@@ -8,8 +8,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
-tao = "0.37.1"
-wry = "0.57.0"
 ytm.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
