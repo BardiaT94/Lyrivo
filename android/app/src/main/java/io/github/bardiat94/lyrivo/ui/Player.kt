@@ -51,6 +51,8 @@ import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Track
 import kotlinx.coroutines.launch
 
+const val NO_LYRICS = "No lyrics for this one. Hum along!"
+
 /** The large player, which is the page of the lyrics. */
 @Composable
 fun Player(deck: Deck, height: Int) {
@@ -134,7 +136,13 @@ private fun Named(song: Track, cover: Dp) = Row(Modifier.fillMaxWidth().padding(
         }
     }
     val liked = Now.ratings[song.id] == "like"
-    Round(if (liked) Icons.Liked else Icons.Like, if (liked) "Liked. Take it back" else "Like", color = if (liked) look.accentText else look.sub) { Ask.rate(song, if (liked) "none" else "like") }
+    Row {
+        Round(if (liked) Icons.Liked else Icons.Like, if (liked) "Liked. Take it back" else "Like", color = if (liked) look.accentText else look.sub) { Ask.rate(song, if (liked) "none" else "like") }
+        if (!ui.nextTab && !Now.lyrics?.lines.isNullOrEmpty()) {
+            val on = Now.translation != null
+            Round(Icons.Language, "Translate the words", Modifier.padding(start = 2.dp), if (on) look.accentText else look.sub, if (on) look.chosen else androidx.compose.ui.graphics.Color.Transparent) { ui.sheet = Sheet.Language }
+        }
+    }
 }
 
 @Composable
@@ -147,7 +155,7 @@ private fun Middle(deck: Deck, song: Track, modifier: Modifier, cover: Dp) {
         if (deck.lyricsRead) {
             // The cover takes their place.
             if (cover > 90.dp) Cover(song.cover, minOf(cover, 420.dp), 30.dp, Modifier.padding(top = 10.dp))
-            Note("There are no words for this song yet.", Modifier.padding(top = 4.dp))
+            Words(NO_LYRICS, semi(18f), modifier = Modifier.padding(top = 20.dp, bottom = 14.dp))
             Spacer(Modifier.weight(1f))
             if (cover > 0.dp) Named(song, 0.dp)
         } else {

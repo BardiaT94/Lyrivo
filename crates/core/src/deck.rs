@@ -1,23 +1,27 @@
 //! What plays: the queue, the song that is on, and the next one, fetched ahead. It runs
 //! beside the backend and needs no window: the window only shows it.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use model::{Address, Lyrics, Stream, Track};
+use model::{Lyrics, Track, Translation};
 use player::queue::{Queue, Repeat};
-use player::{Media, OnChange, Player, Source, State};
+use player::{OnChange, Player, State};
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::backend::{Worker, lock, now, words};
+use crate::keeping;
 use crate::light::Light;
+use crate::translation::Translating;
 
 /// Previous goes to the start of a song that has played for longer than this.
 const START_OVER_MS: u64 = 3000;
 /// The next song is fetched once nobody has changed anything for this long.
 const SETTLED: Duration = Duration::from_secs(3);
+/// While data is saved, the next song comes this long before the end of the one that is on.
+const NEAR_END: Duration = Duration::from_secs(45);
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// An address lasts about six hours; one fetched ahead is not used after this.
 const ADDRESS_FOR: Duration = Duration::from_secs(3 * 3600);
 /// A song heard for this long, or half of it, counts as played.
@@ -131,10 +135,24 @@ pub struct Deck {
     pub lyrics: Option<Arc<Lyrics>>,
     /// They were looked for: without any, there are none.
     pub lyrics_read: bool,
+    /// The lyrics in the language somebody asked for, a line for each line.
+    pub translation: Option<Arc<Translation>>,
+    pub translating: Translating,
     /// The songs after this one, the first of them.
     pub next: Arc<Vec<Track>>,
     pub light: Option<Arc<Light>>,
     pub stops: Option<Stops>,
+}
+
+impl Deck {
+    /// The words are those of one song, and so is their translation: the next song begins
+    /// without either. The light stays until the next song's is there.
+    fn dressed_for(&mut self, song: Option<&Track>) {
+        if self.song.as_ref().map(|s| &s.id) != song.map(|s| &s.id) {
+            (self.lyrics, self.lyrics_read) = (None, false);
+            (self.translation, self.translating) = (None, Translating::No);
+        }
+    }
 }
 
 /// What reaches the deck: from the window, and from its own songs.
@@ -240,7 +258,8 @@ pub(crate) async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut eve
     loop {
         // It sleeps for as long as nothing plays and nothing is to be fetched.
         let wait = if d.next_is_missing() {
-            Some(SETTLED.saturating_sub(d.changed.elapsed()).max(Duration::from_millis(50)))
+            // Somebody may jump to the end, which the player only knows a moment later.
+            Some(d.until_next().clamp(Duration::from_millis(50), LOOK_AGAIN))
         } else {
             (d.going == Going::Yes).then_some(KEEP_EVERY)
         };
@@ -274,7 +293,7 @@ pub(crate) async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut eve
             Ok(None) => return,
             Err(_) => {}
         }
-        if d.next_is_missing() && d.changed.elapsed() >= SETTLED {
+        if d.next_is_missing() && d.until_next().is_zero() {
             d.fetch_next();
         }
         d.count();
@@ -283,6 +302,8 @@ pub(crate) async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut eve
         if kept.elapsed() >= KEEP_EVERY && d.going == Going::Yes {
             kept = Instant::now();
             d.keep_place();
+            let w = d.worker.clone();
+            tokio::spawn(async move { w.show_room().await });
         }
     }
 }
@@ -297,10 +318,7 @@ impl Desk {
         let length = on.map(|l| l.length_ms).or(song.as_ref().and_then(|s| Some(s.duration_s? as u64 * 1000))).unwrap_or(0);
         self.worker.change(|s| {
             let d = &mut s.deck;
-            if d.song.as_ref().map(|s| &s.id) != song.as_ref().map(|s| &s.id) {
-                // The light stays until the next song's is there.
-                (d.lyrics, d.lyrics_read) = (None, false);
-            }
+            d.dressed_for(song.as_deref());
             (d.song, d.clock, d.length_ms, d.going) = (song, clock, length, self.going);
             d.stops = self.stops;
             (d.shuffled, d.repeat, d.volume, d.list) = (self.queue.shuffled(), self.queue.repeat, self.volume, self.list.clone());
@@ -662,10 +680,7 @@ impl Desk {
             let tell = me.clone();
             let load = async {
                 let asked = Instant::now();
-                let stream = worker.yt.stream(&song.id).await?;
-                log::info!("an address after {:?}: itag {}, {} kbps, {}", asked.elapsed(), stream.itag, stream.bitrate / 1000, stream.client);
-                let length_ms = if stream.duration_ms > 0 { stream.duration_ms } else { song.duration_s.unwrap_or(0) as u64 * 1000 };
-                let source = source(&worker, &song.id, stream);
+                let (source, length_ms) = keeping::source(&worker, &song).await?;
                 let tell: OnChange = Arc::new(move |s| drop(tell.send(Event::Player(turn, s))));
                 let player = Arc::new(Player::prepare(source, volume, from_ms, tell)?);
                 Ok(Loaded { song, turn, player, length_ms, since: asked })
@@ -713,6 +728,11 @@ impl Desk {
             && self.next.is_none()
             && self.next_coming.is_none()
             && self.queue.following().is_some_and(|n| self.queue.now().is_none_or(|s| s.id != n.id))
+    }
+
+    fn until_next(&self) -> Duration {
+        let left = self.on.as_ref().map_or(0, |l| l.length_ms.saturating_sub(l.player.position_ms()));
+        until_next(self.changed, left, self.worker.saver())
     }
 
     fn fetch_next(&mut self) {
@@ -812,7 +832,11 @@ impl Desk {
             let words = async {
                 let found = w.lyrics(&song).await.map(Arc::new);
                 set(&|d| {
-                    d.lyrics.clone_from(&found);
+                    // The same words again leave what was made of them.
+                    if d.lyrics != found {
+                        d.lyrics.clone_from(&found);
+                        (d.translation, d.translating) = (None, Translating::No);
+                    }
                     d.lyrics_read = true;
                 });
             };
@@ -837,81 +861,35 @@ fn seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
 }
 
-/// A stream as the player reads it, on its own threads. An address that is refused in the
-/// middle of a song is replaced by a new one, once for all of its threads.
-fn source(worker: &Arc<Worker>, song: &str, stream: Stream) -> Source {
-    let (opus, loudness_db) = (stream.opus, stream.loudness_db);
-    let handle = Handle::current();
-    let from = Arc::new(Renewed { worker: Arc::downgrade(worker), song: song.to_owned(), now: Mutex::new((0, Arc::new(stream))), again: tokio::sync::Mutex::new(()) });
-    let first = lock(&from.now).1.clone();
-    let media = match &first.address {
-        Address::File { size, .. } => {
-            let size = *size;
-            Media::File { size, opus, fetch: Arc::new(move |a, b| handle.block_on(from.read(Part::Bytes(a, b)))) }
-        }
-        Address::Segments(all) => {
-            let starts = all.iter().map(|(at, _)| *at).collect();
-            Media::Segments { starts, fetch: Arc::new(move |i| handle.block_on(from.read(Part::Segment(i)))) }
-        }
-    };
-    Source { media, loudness_db }
+/// How long until the next song is fetched: once nobody has changed anything for a while,
+/// and while data is saved, not before this one is almost over.
+fn until_next(changed: Instant, left_ms: u64, saver: bool) -> Duration {
+    let settled = (changed + SETTLED).saturating_duration_since(Instant::now());
+    if saver { settled.max(Duration::from_millis(left_ms).saturating_sub(NEAR_END)) } else { settled }
 }
 
-#[derive(Clone, Copy)]
-enum Part {
-    Bytes(u64, u64),
-    Segment(usize),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-struct Renewed {
-    /// Weak: a song that is still being fetched does not hold up the end of the program.
-    worker: Weak<Worker>,
-    song: String,
-    /// The stream, and how many came before it.
-    now: Mutex<(u32, Arc<Stream>)>,
-    again: tokio::sync::Mutex<()>,
-}
-
-impl Renewed {
-    async fn read(&self, part: Part) -> Result<Vec<u8>, String> {
-        let worker = self.worker.upgrade().ok_or("Lyrivo is closing")?;
-        let get = async |s: &Stream| match part {
-            Part::Bytes(a, b) => worker.yt.bytes(s, a, b).await,
-            Part::Segment(i) => worker.yt.segment(s, i).await,
-        };
-        let (n, stream) = lock(&self.now).clone();
-        let first = match get(&stream).await {
-            Ok(b) => return Ok(b),
-            Err(e) => e,
-        };
-        // A lost connection comes back; the address is not to blame.
-        if ytm::offline(&first) {
-            return Err(words(&first));
-        }
-        let _one = self.again.lock().await;
-        let (count, mut stream) = lock(&self.now).clone();
-        if count == n {
-            if n >= 3 {
-                return Err(format!("{first:#}"));
-            }
-            let new = worker.yt.stream(&self.song).await.map_err(|e| format!("{e:#}"))?;
-            if !same_file(&stream, &new) {
-                return Err(format!("{first:#}"));
-            }
-            log::info!("a new address in the middle of a song");
-            stream = Arc::new(new);
-            *lock(&self.now) = (n + 1, stream.clone());
-        }
-        get(&stream).await.map_err(|e| format!("{e:#}"))
+    #[test]
+    fn a_translation_is_for_one_song_only() {
+        let song = |id: &str| Track { id: id.into(), ..Default::default() };
+        let t = Translation { lang: "fa".into(), from: "en".into(), lines: vec![] };
+        let mut d = Deck { song: Some(song("a").into()), translation: Some(t.into()), translating: Translating::Yes("es".into()), lyrics_read: true, ..Default::default() };
+        d.dressed_for(Some(&song("a")));
+        assert!(d.translation.is_some() && d.lyrics_read);
+        d.dressed_for(Some(&song("b")));
+        assert!(d.translation.is_none() && !d.lyrics_read);
+        assert_eq!(d.translating, Translating::No);
     }
-}
 
-/// Whether the parts of one can go on from the parts of the other.
-fn same_file(a: &Stream, b: &Stream) -> bool {
-    a.itag == b.itag
-        && match (&a.address, &b.address) {
-            (Address::File { size: a, .. }, Address::File { size: b, .. }) => a == b,
-            (Address::Segments(a), Address::Segments(b)) => a.len() == b.len(),
-            _ => false,
-        }
+    #[test]
+    fn the_next_song_waits_while_data_is_saved() {
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        assert_eq!(until_next(long_ago, 200_000, false), Duration::ZERO);
+        assert_eq!(until_next(long_ago, 200_000, true), Duration::from_secs(155));
+        assert_eq!(until_next(long_ago, 30_000, true), Duration::ZERO);
+        assert!(until_next(Instant::now(), 0, true) > Duration::from_secs(2), "somebody is still choosing");
+    }
 }

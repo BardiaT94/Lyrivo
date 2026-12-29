@@ -68,6 +68,8 @@ data class Deck(
     val repeat: String = "off",
     val volume: Float = 1f,
     val lyricsRead: Boolean = false,
+    val translating: String? = null,
+    val untranslated: String? = null,
     val stopsAfterSong: Boolean = false,
     val stopsIn: Long? = null,
 ) {
@@ -77,10 +79,21 @@ data class Deck(
 
 @Serializable data class Line(val startMs: Int, val endMs: Int, val text: String, val verse: Boolean = false)
 @Serializable data class Lyrics(val lines: List<Line>, val timed: Boolean, val from: String)
+
+/** The lyrics in another language, a line for each line. */
+@Serializable data class Translation(val lang: String, val from: String, val lines: List<String>)
 @Serializable data class AddList(val id: String, val title: String, val songs: Set<String>)
 @Serializable data class Holding(val song: String, val lists: Set<String>)
 @Serializable data class Said(val number: Long, val text: String, val undo: Boolean)
 @Serializable data class Home(val loved: List<Mix> = listOf(), val recent: List<Track> = listOf(), val albums: List<Card> = listOf(), val shelves: List<Shelf> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+
+/** The songs that stay on the device, how many there may be, and what may be chosen: MB and its name. */
+@Serializable
+data class Room(val mostMb: Int, val saver: Boolean, val some: Boolean, val used: String, val choices: List<Choice>) {
+    @Serializable data class Choice(val mb: Int, val name: String)
+    val now get() = choices.find { it.mb == mostMb }?.name ?: "$mostMb MB"
+}
+
 @Serializable data class Country(val code: String, val name: String)
 @Serializable data class Charts(val country: String, val countries: List<Country>, val lists: List<Card>, val albums: List<Card>, val artists: List<Card>)
 @Serializable data class Found(val best: Card? = null, val songs: List<Track> = listOf(), val videos: List<Track> = listOf(), val artists: List<Card> = listOf(), val albums: List<Card> = listOf(), val playlists: List<Card> = listOf())
@@ -107,6 +120,7 @@ data class Artist(
 
 /** Stand for "nothing new about this", where null says that it is gone. */
 private val OLD_LYRICS = Lyrics(listOf(), false, "")
+private val OLD_TRANSLATION = Translation("", "", listOf())
 private val OLD_ADD_LIST = AddList("", "", setOf())
 private val OLD_HOLDING = Holding("", setOf())
 private val OLD_SAID = Said(0, "", false)
@@ -117,12 +131,14 @@ private data class News(
     val library: Library? = null,
     val deck: Deck? = null,
     val lyrics: Lyrics? = OLD_LYRICS,
+    val translation: Translation? = OLD_TRANSLATION,
     val next: List<Track>? = null,
     val light: Boolean = false,
     val ratings: Map<String, String>? = null,
     val addList: AddList? = OLD_ADD_LIST,
     val holding: Holding? = OLD_HOLDING,
     val said: Said? = OLD_SAID,
+    val room: Room? = null,
     val home: Home? = null,
     val charts: Paper<Charts>? = null,
     val look: Look? = null,
@@ -141,6 +157,8 @@ object Now {
         private set
     var lyrics by mutableStateOf<Lyrics?>(null)
         private set
+    var translation by mutableStateOf<Translation?>(null)
+        private set
     var next by mutableStateOf(listOf<Track>())
         private set
 
@@ -154,6 +172,8 @@ object Now {
     var holding by mutableStateOf<Holding?>(null)
         private set
     var said by mutableStateOf<Said?>(null)
+        private set
+    var room by mutableStateOf<Room?>(null)
         private set
     var home by mutableStateOf(Home())
         private set
@@ -197,12 +217,14 @@ object Now {
         n.library?.let { library = it }
         n.deck?.let { deck = it }
         if (n.lyrics !== OLD_LYRICS) lyrics = n.lyrics
+        if (n.translation !== OLD_TRANSLATION) translation = n.translation
         n.next?.let { next = it }
         if (n.light) light++
         n.ratings?.let { ratings = it }
         if (n.addList !== OLD_ADD_LIST) addList = n.addList
         if (n.holding !== OLD_HOLDING) holding = n.holding
         if (n.said !== OLD_SAID) said = n.said
+        n.room?.let { room = it }
         n.home?.let { home = it }
         n.charts?.let { charts = it }
         n.look?.let { look = it }
@@ -261,6 +283,13 @@ object Ask {
     fun sleepIn(minutes: Int) = send("sleep_in") { put("minutes", minutes) }
     fun sleepAfterSong() = send("sleep_after_song")
     fun sleepNever() = send("sleep_never")
+
+    fun keepSongs(mb: Int) = send("keep_songs") { put("mb", mb) }
+    fun forgetSongs() = send("forget_songs")
+    fun saveData(on: Boolean) = send("save_data") { put("on", on) }
+
+    /** The lyrics of the song that is on in this language; without one, as they are sung. */
+    fun translate(to: String?) = send("translate") { to?.let { put("to", it) } }
 
     /** Into the playlist for one tap, or into `list`. */
     fun add(t: Track, list: String? = null) = send("add") { song(t); list?.let { put("list", it) } }

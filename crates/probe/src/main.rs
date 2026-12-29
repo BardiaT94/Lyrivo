@@ -10,9 +10,10 @@ use ytm::YouTube;
 const HELP: &str = "\
 probe login | logout | account | playlists   (the first account of the app)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
-probe rating SONG
+probe rating SONG | lyrics SONG...
 probe stream SONG...                    the audio on offer, with times
-(--segments: as where YouTube cuts files off; --anonymous: without your account)
+(--segments: as where YouTube cuts files off; --anonymous: without your account;
+--little: to save data)
 probe play SONG [--volume 0.3] [--seconds N] [--seek S]
 probe file PATH...                       plays a .webm or .m4a, or .aac segments of 5 s
 probe solver                            does the solver work on today's player script
@@ -101,6 +102,11 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             println!("{} songs in {:?}", tracks.len(), t.elapsed());
         }
         ["rating", song] => println!("{:?}", yt.rating(song).await?),
+        ["lyrics", songs @ ..] if !songs.is_empty() => for song in songs {
+            let t = Instant::now();
+            let found = yt.lyrics(song).await?.map(|l| (l.lines.len(), l.timed));
+            println!("{song}: {found:?} (lines, timed) in {:?}", t.elapsed());
+        }
         ["solver"] => {
             for _ in 0..2 {
                 let t = Instant::now();
@@ -110,7 +116,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
         }
         ["stream", songs @ ..] if !songs.is_empty() => for song in songs {
             let t = Instant::now();
-            let s = yt.stream(song).await?;
+            let s = yt.stream(song, args.iter().any(|a| a == "--little")).await?;
             println!("address in {:?}", t.elapsed());
             println!("{} itag {} | {} kbps | {} s | loudness {:?} dB", s.client, s.itag, s.bitrate / 1000, s.duration_ms / 1000, s.loudness_db);
             match &s.address {
@@ -140,7 +146,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
                 let file = files.into_iter().next().unwrap_or_default();
                 Media::File { size: file.len() as u64, opus: paths[0].ends_with(".webm"), fetch: Arc::new(move |a, b| Ok(file[a as usize..=b as usize].to_vec())) }
             };
-            listen(Source { media, loudness_db: None }, args, start, start).await?;
+            listen(Source { media, loudness_db: None, ahead_ms: None, length_ms: 0 }, args, start, start).await?;
         }
         ["new-playlist", name @ ..] if !name.is_empty() => {
             consent()?;
@@ -167,7 +173,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
 
 async fn play(yt: &Arc<YouTube>, song: &str, args: &[String], start: Instant) -> anyhow::Result<()> {
     let asked = Instant::now();
-    let stream = yt.stream(song).await?;
+    let stream = yt.stream(song, args.iter().any(|a| a == "--little")).await?;
     println!("{} itag {} | {} kbps | address after {:?}", stream.client, stream.itag, stream.bitrate / 1000, asked.elapsed());
     let (opus, loudness_db) = (stream.opus, stream.loudness_db);
     let (yt, handle) = (yt.clone(), tokio::runtime::Handle::current());
@@ -186,7 +192,7 @@ async fn play(yt: &Arc<YouTube>, song: &str, args: &[String], start: Instant) ->
             Media::Segments { starts, fetch: Arc::new(move |i| handle.block_on(yt.segment(&stream, i)).map_err(|e| format!("{e:#}"))) }
         }
     };
-    listen(Source { media, loudness_db }, args, asked, start).await
+    listen(Source { media, loudness_db, ahead_ms: None, length_ms: 0 }, args, asked, start).await
 }
 
 async fn listen(source: Source, args: &[String], asked: Instant, start: Instant) -> anyhow::Result<()> {

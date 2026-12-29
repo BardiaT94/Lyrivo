@@ -24,10 +24,12 @@ class Demo : BroadcastReceiver() {
         val television = intent.getIntExtra("television", 0)
         if (television != 0) return relay(context.applicationContext, television)
         if (intent.getBooleanExtra("prepare", false)) return prepare(context.applicationContext)
+        val file = File(context.getExternalFilesDir(null), "demo.json")
+        if (!file.exists()) return
         Ask.engine = {}
         covers()
         thread {
-            Now.tell(File(context.getExternalFilesDir(null), "demo.json").readBytes())
+            Now.tell(file.readBytes())
             val (deck, since) = Now.deck to SystemClock.elapsedRealtime()
             Now.clock = { deck.ms + if (deck.on) SystemClock.elapsedRealtime() - since else 0 }
         }

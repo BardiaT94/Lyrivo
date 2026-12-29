@@ -38,6 +38,15 @@ sealed interface Sheet {
     data class Details(val song: Track) : Sheet
     data object Sleep : Sheet
 
+    /** How many songs stay on the device. */
+    data object Keep : Sheet
+
+    /** Whether they are really to go. */
+    data object Forget : Sheet
+
+    /** The language of the lyrics. */
+    data object Language : Sheet
+
     /** Which playlist gets songs with one tap. */
     data object AddList : Sheet
     data object Countries : Sheet

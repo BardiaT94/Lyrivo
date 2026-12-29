@@ -21,6 +21,7 @@ object Engine {
     @JvmStatic external fun light(theme: String, accent: String, glass: Int): ByteArray
     @JvmStatic external fun colors(theme: String, accent: String): String
     @JvmStatic external fun themes(): String
+    @JvmStatic external fun languages(): String
 
     // Signing in on a television through the phone: `crates/mobile/src/pair.rs`.
     @JvmStatic external fun tvOpen(): String

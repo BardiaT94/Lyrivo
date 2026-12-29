@@ -8,7 +8,10 @@ own account, its engine is written in Rust, and it is no web page in a window.
 ![Lyrivo's window: playlists on the left, the song from last time and mixes in the middle, and the player bar below](assets/home.png)
 
 - **Lyrics at the center.** The seek bar is made of the song's own lines, so you see its verses and jump to
-  any of them. On the lyrics page the words light up as they are sung.
+  any of them. On the lyrics page the words light up as they are sung, and one press shows them in another
+  language beside the original.
+- **Easy on your data.** Songs you have heard stay on the device, up to a size you choose, and play again without
+  the internet. "Save data" fetches a smaller version, and no more of a song than you listen to.
 - **Start a mix from any song** with one large button.
 - **Add with one click** to the playlist you always use, and take a song out the same way.
 - **Home, search, artists and albums**, with the charts of 70 countries. A search takes a mood as well as a name.
@@ -80,6 +83,7 @@ cd android && ./gradlew :app:assembleDebug
 ```
 
 Your sign-in happens on Google's own page and is kept in your system's keyring, on Android sealed by its Keystore.
+When you translate a song, its words go to Google Translate; nothing is sent there before you ask for it.
 
 ## How it is laid out
 
@@ -91,8 +95,8 @@ Your sign-in happens on Google's own page and is kept in your system's keyring, 
 | `android` | the app for phones and televisions, in Kotlin with Compose |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song; the queue |
-| `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones |
-| `crates/store` | playlists, lyrics and covers on disk |
+| `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones, and their translation |
+| `crates/store` | playlists, lyrics, covers and the songs heard on disk |
 | `crates/login` | the keyring, and asking for the sign-in window |
 | `crates/sign-in` | the sign-in window, a program of its own |
 | `crates/model` | what the others pass to each other |

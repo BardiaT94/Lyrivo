@@ -30,7 +30,7 @@ mod window;
 
 #[cfg(feature = "demo")]
 use lyrivo_core::accounts;
-use lyrivo_core::{backend, deck, edits, pages};
+use lyrivo_core::{backend, deck, edits, keeping, pages, translation};
 
 const HELP: &str = "Lyrivo, a music player for YouTube Music
 

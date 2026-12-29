@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, ColorImage, Context, Rect, vec2};
 use lyrivo_core::light::Light;
 use lyrivo_core::pictures::RgbImage;
-use model::{Added, Album, Artist, Card, Charts, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track};
+use model::{Added, Album, Artist, Card, Charts, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track, Translation};
 use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
@@ -32,6 +32,7 @@ use crate::settings::Settings;
 use crate::sheet::Tab;
 use crate::system::Place;
 use crate::theme::{Glass, mix};
+use crate::translation::Translating;
 
 /// Title, artist, album, seconds, color, shape. As in the design.
 const SONGS: [(&str, &str, &str, u32, u32, usize); 6] = [
@@ -65,6 +66,42 @@ const LINES: [(u32, &str, u32); 20] = [
     (170, "What the water wants to keep", 6),
     (176, "Was never mine to hold", 11),
 ];
+/// The first song's in Persian and in Spanish, as Google gives them.
+const TRANSLATED: [(&str, [&str; 16]); 2] = [("fa", [
+    "اخبار صبح را جمع کردم",
+    "و آن را روی جریان قرار دهید",
+    "قایق کوچک دیروز",
+    "برای حمل نیمی از رویا",
+    "رودخانه هرگز نام من را نپرسید",
+    "فقط آهسته طول کشید",
+    "از هر چراغی که گذاشتم روشن گذشت",
+    "و هر جایی که می‌شناسم",
+    "پس بگذارید قایق‌های کاغذی بروند",
+    "بگذارید آنها رانده شوند، بگذارید تا شوند",
+    "چیزی که آب می‌خواهد نگه دارد",
+    "هرگز مال من نبود که نگه دارم",
+    "امروز یکی را در نیزارها پیدا کردم",
+    "جوهر همه آبی شده بود",
+    "اما من توانستم کلمه پایانی را بخوانم",
+    "هنوز مال تو بود",
+]), ("es", [
+    "Doblé las noticias de la mañana",
+    "Y ponlo en la transmisión",
+    "Un barquito de ayer",
+    "Para llevar medio sueño",
+    "El río nunca preguntó mi nombre",
+    "Sólo fue lento",
+    "Más allá de cada luz que dejé encendida",
+    "Y cada lugar que conozco",
+    "Así que deja ir los barcos de papel.",
+    "Déjalos ir, déjalos plegarse",
+    "Lo que el agua quiere conservar",
+    "Nunca fue mío para sostener",
+    "Encontré uno en los juncos hoy",
+    "Toda la tinta se había vuelto azul.",
+    "Pero pude leer la última palabra.",
+    "todavía te pertenecía",
+])];
 /// The third song's, which run from the right.
 const PERSIAN: [(u32, &str, u32); 8] = [
     (10, "باران که می‌زند به کوچه", 6),
@@ -122,6 +159,9 @@ pub struct Demo {
     playing: bool,
     /// Pressed since the last picture.
     orders: RefCell<Vec<Order>>,
+    /// The words in another language were asked for: "" for the original.
+    language: RefCell<Option<String>>,
+    original_large: bool,
     /// In a build with the network: the song of the open list to play, and how loud.
     start: Option<usize>,
     volume: Option<f32>,
@@ -217,6 +257,7 @@ impl Demo {
                             Some("previous") => Command::Play(Order::Previous),
                             Some("toggle") => Command::Play(Order::Toggle),
                             Some("sleep") => Command::Play(Order::Sleep(Some(Sleep::In(Duration::from_secs(n.unwrap_or(600)))))),
+                            Some("translate") => Command::Translate(n.and_then(|n: u64| TRANSLATED.get(n as usize)).map(|t| t.0.to_owned())),
                             Some("shuffle") => Command::Play(Order::Shuffle(true)),
                             Some("seek") => Command::Play(Order::Seek(n.unwrap_or(0) * 1000)),
                             _ => continue,
@@ -224,6 +265,8 @@ impl Demo {
                         d.then.extend(at.map(|t| (t, order)));
                     }
                 }
+                "--translate" => d.language = Some(next()).into(),
+                "--original-large" => d.original_large = true,
                 "--menu" => d.menu = next(),
                 "--sheet" => d.sheet = Some(if next() == "next" { Tab::Next } else { Tab::Words }),
                 "--free" => d.free = next().parse().ok(),
@@ -259,6 +302,7 @@ impl Demo {
         if self.buttons {
             s.buttons = Some(true);
         }
+        s.original_large |= self.original_large;
     }
 
     pub fn place(&self, usual: Option<Place>) -> Option<Place> {
@@ -273,6 +317,24 @@ impl Demo {
 
     pub fn order(&self, o: &Order) {
         self.orders.borrow_mut().push(o.clone());
+    }
+
+    pub fn translate(&self, to: Option<&str>) {
+        *self.language.borrow_mut() = Some(to.unwrap_or_default().to_owned());
+    }
+
+    /// Only what is made up here can be had; any other language does not come.
+    fn turn(app: &mut App) {
+        let Some(to) = app.demo.language.take().filter(|_| !app.demo.real) else { return };
+        let mut deck = app.now.deck.clone();
+        let count = deck.lyrics.as_ref().map_or(0, |l| l.lines.len());
+        let found = TRANSLATED.iter().find(|t| t.0 == to && count == LINES.len());
+        let line = |k: usize, all: &[&str; 16]| all[if k > 15 { k - 8 } else { k }].to_owned();
+        deck.translating = if to.is_empty() || found.is_some() { Translating::No } else { Translating::Failed(to.clone()) };
+        if deck.translating == Translating::No {
+            deck.translation = found.map(|(lang, all)| Arc::new(Translation { lang: (*lang).into(), from: "en".into(), lines: (0..count).map(|k| line(k, all)).collect() }));
+        }
+        app.now = Arc::new(Snapshot { deck, ..(*app.now).clone() });
     }
 
     /// The deck as the backend would show it, with one of the made-up songs.
@@ -398,6 +460,7 @@ impl Demo {
                     .into(),
             },
             lists: vec![list("ours", "Ours"), list("quiet", "Quiet")].into(),
+            room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000 }),
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
             ratings: Arc::new([("0".to_owned(), Rating::Like)].into()),
@@ -546,12 +609,16 @@ impl Demo {
                 "countries" => Menu::Countries,
                 "sleep" => Menu::Sleep,
                 "addlist" => Menu::AddList,
+                "language" => Menu::Language,
+                "keep" => Menu::Keep,
+                "forget" => Menu::Forget,
                 _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()), bar: true },
             };
             let corner = ctx.content_rect().right_bottom();
             app.open_menu(what, Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0)));
         }
         Self::obey(app);
+        Self::turn(app);
         // The Nth song of the page, as soon as it is there.
         if let (Page::List(id), Some(n)) = (&app.page, app.demo.start)
             && let Some(songs) = app.now.songs.get(id).filter(|s| s.tracks.len() > n)

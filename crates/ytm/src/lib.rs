@@ -474,16 +474,17 @@ impl YouTube {
     }
 
     /// The song's audio. Premium accounts ask as the web player, which has 256 kbps; the
-    /// others, and Premium when that fails, as an app that needs no sign-in.
-    pub async fn stream(&self, song: &str) -> anyhow::Result<Stream> {
+    /// others, and Premium when that fails, as an app that needs no sign-in. `little`: with
+    /// less data and a little less to hear, where YouTube has that.
+    pub async fn stream(&self, song: &str, little: bool) -> anyhow::Result<Stream> {
         let mut tried = Vec::new();
         if self.is_premium().await {
-            match self.premium_stream(song).await {
+            match self.premium_stream(song, little).await {
                 Ok(s) => return Ok(s),
                 Err(e) => tried.push(format!("web player: {e:#}")),
             }
         }
-        match self.plain_stream(song).await {
+        match self.plain_stream(song, little).await {
             Ok(s) => {
                 tried.iter().for_each(|t| log::warn!("{t}"));
                 Ok(s)
@@ -497,7 +498,16 @@ impl YouTube {
         }
     }
 
-    async fn premium_stream(&self, song: &str) -> anyhow::Result<Stream> {
+    fn itags(&self, little: bool) -> &[u64] {
+        if little { &self.rules.little_itags } else { &self.rules.itags }
+    }
+
+    /// Whether the account has Premium, as far as that is known without asking anybody.
+    pub fn premium_known(&self) -> Option<bool> {
+        if self.session().is_none() { Some(false) } else { self.premium.try_lock().ok().and_then(|p| *p) }
+    }
+
+    async fn premium_stream(&self, song: &str, little: bool) -> anyhow::Result<Stream> {
         let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
         let player = self.solver.player(&self.http).await?;
         let music = &self.rules.music;
@@ -507,11 +517,11 @@ impl YouTube {
             "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
         });
         let resp = self.post_signed(&session, MUSIC, "player", music, &body).await?;
-        let (stream, cipher) = stream::choose(&resp, &self.rules.itags, &self.rules.browser_ua, "web player")?;
+        let (stream, cipher) = stream::choose(&resp, self.itags(little), &self.rules.browser_ua, WEB_PLAYER)?;
         stream::solved(&self.solver, &player, stream, cipher).await
     }
 
-    async fn plain_stream(&self, song: &str) -> anyhow::Result<Stream> {
+    async fn plain_stream(&self, song: &str, little: bool) -> anyhow::Result<Stream> {
         let visitor = &self.web().await?.visitor;
         let d = &self.rules.visionos;
         let body = json!({
@@ -528,7 +538,7 @@ impl YouTube {
             .header("X-YouTube-Client-Version", &d.client.version)
             .header("X-Goog-Visitor-Id", visitor);
         let resp: Value = req.json(&body).send().await?.error_for_status()?.json().await?;
-        let (stream, cipher) = stream::choose(&resp, &self.rules.itags, &d.ua, "visionOS")?;
+        let (stream, cipher) = stream::choose(&resp, self.itags(little), &d.ua, "visionOS")?;
         anyhow::ensure!(cipher.is_none(), "the address has a challenge, which this client never had");
         // In some sessions YouTube refuses files after the first MiB, but not the same song
         // in segments. Which sessions, it does not say.
@@ -593,6 +603,9 @@ impl YouTube {
         Ok(n)
     }
 }
+
+/// The client that gives Premium's quality.
+pub const WEB_PLAYER: &str = "web player";
 
 fn set_cookies(resp: &reqwest::Response) -> Vec<String> {
     resp.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok().map(str::to_owned)).collect()

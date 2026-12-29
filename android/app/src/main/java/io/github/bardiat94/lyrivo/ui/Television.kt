@@ -10,6 +10,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -38,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -79,6 +82,7 @@ import io.github.bardiat94.lyrivo.Deck
 import io.github.bardiat94.lyrivo.From
 import io.github.bardiat94.lyrivo.Mix
 import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Settings
 import io.github.bardiat94.lyrivo.Track
 import kotlinx.coroutines.delay
 
@@ -517,15 +521,21 @@ private fun TvWords(deck: Deck, song: Track) {
     val ui = LocalUi.current
     val lyrics = Now.lyrics?.takeIf { it.lines.isNotEmpty() }
     var controls by remember { mutableStateOf(false) }
+    var languages by remember { mutableStateOf(false) }
+    // The controls come back to the button that opened them.
+    var chose by remember { mutableStateOf(false) }
     var pressed by remember { mutableIntStateOf(0) }
     val whole = remember { FocusRequester() }
-    LaunchedEffect(controls) { if (!controls) runCatching { whole.requestFocus() } }
+    LaunchedEffect(controls, languages) { if (!controls && !languages) runCatching { whole.requestFocus() } }
     LaunchedEffect(controls, pressed) {
         if (!controls) return@LaunchedEffect
         delay(6000)
         controls = false
     }
     BackHandler(controls) { controls = false }
+    BackHandler(languages) { languages = false; chose = true; controls = true }
+    // The next song may have no words to translate.
+    LaunchedEffect(lyrics == null) { if (lyrics == null) languages = false }
     val ms = position(250)
     // Somebody reads along: no screen saver over it.
     val view = LocalView.current
@@ -535,7 +545,7 @@ private fun TvWords(deck: Deck, song: Track) {
     }
     val keys = Modifier.onPreviewKeyEvent { e ->
         pressed++
-        if (controls || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        if (controls || languages || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         fun step(by: Int) {
             val at = Now.clock()
             val timed = lyrics?.takeIf { it.timed }?.lines
@@ -548,7 +558,7 @@ private fun TvWords(deck: Deck, song: Track) {
         when (e.key) {
             Key.DirectionLeft -> step(-1)
             Key.DirectionRight -> step(1)
-            Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.DirectionUp, Key.DirectionDown -> controls = true
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.DirectionUp, Key.DirectionDown -> { chose = false; controls = true }
             else -> return@onPreviewKeyEvent false
         }
         true
@@ -559,25 +569,89 @@ private fun TvWords(deck: Deck, song: Track) {
                 Cover(song.cover, 300.dp, 32.dp)
                 Words(song.title, bold(if (song.title.length > 30) 21f else 27f), modifier = Modifier.padding(top = 14.dp), lines = 2)
                 Words(song.by, body(19f), look.sub, lines = 1)
+                if (lyrics == null && deck.lyricsRead) Words(NO_LYRICS, body(19f), modifier = Modifier.padding(top = 18.dp))
             }
             if (lyrics != null) LyricsView(lyrics, Modifier.weight(1f).fillMaxHeight(), 38f, 0.34f, false)
             else if (!deck.lyricsRead) Words("Looking for the words", body(22f), look.sub, Modifier.weight(1f))
         }
-        AnimatedVisibility(controls, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) { TvControls(deck, song) }
+        AnimatedVisibility(controls, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) { TvControls(deck, song, chose, if (lyrics == null) null else ({ controls = false; languages = true })) }
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = EDGE, vertical = 18.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Words(clock(ms.longValue / 1000), body(17f), look.sub, lines = 1)
             VerseLine(ms, 14.dp, 26.dp, Modifier.weight(1f), seek = false)
             Words(if (deck.lengthMs > 0) clock(deck.lengthMs / 1000) else "", body(17f), look.sub, lines = 1)
         }
+        AnimatedVisibility(languages, Modifier.align(Alignment.CenterStart), slideInHorizontally { -it }, slideOutHorizontally { -it }) { TvLanguages(deck) { languages } }
     }
 }
 
+/** Over the picture, never over the words: they change while one chooses. While it is `open`, the remote stays in it. */
 @Composable
-private fun TvControls(deck: Deck, song: Track) {
+private fun TvLanguages(deck: Deck, open: () -> Boolean) {
+    val look = look
+    val now = Now.translation
+    val all = remember { languages() }
+    val here = remember { FocusRequester() }
+    val start = remember { all.indexOfFirst { it.code == now?.lang } }
+    val list = rememberLazyListState(if (start < 3) 0 else start)
+    LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { here.requestFocus() }
+    }
+    @Composable
+    fun row(name: String, on: Boolean, first: Boolean, click: () -> Unit) = Row(
+        (if (first) Modifier.focusRequester(here) else Modifier).fillMaxWidth().heightIn(min = 54.dp).press(CircleShape, deep = false, role = Role.RadioButton, click = click).semantics { selected = on }.padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Name(name, body(19f), modifier = Modifier.weight(1f))
+        if (on) Drawn(Icons.Tick, look.accentText)
+    }
+    LazyColumn(
+        Modifier.width(372.dp).fillMaxHeight().background(look.base).focusProperties { onExit = { if (open()) cancelFocusChange() } }.focusGroup(), list,
+        PaddingValues(start = 34.dp, end = 18.dp, top = TOP, bottom = TOP), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        item {
+            Row(
+                (if (start < 0) Modifier.focusRequester(here) else Modifier).fillMaxWidth().heightIn(min = 70.dp).press(RoundedCornerShape(24.dp), deep = false, role = Role.RadioButton) { Ask.translate(null) }.background(look.chosen).padding(horizontal = 18.dp),
+                Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+            ) {
+                Drawn(Icons.Words, look.accentText)
+                Column(Modifier.weight(1f)) {
+                    Words("Original words", semi(19f), lines = 1)
+                    Words(sungIn(now), body(16f), lines = 1)
+                }
+                if (now == null) Drawn(Icons.Tick, look.accentText)
+            }
+        }
+        if (now != null) item {
+            Words("Large text", semi(20f), modifier = Modifier.padding(start = 18.dp, top = 14.dp, bottom = 6.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                listOf("Translation", "Original").forEachIndexed { k, n ->
+                    val on = (k == 1) == Settings.originalLarge
+                    Box(Modifier.weight(1f).heightIn(min = 50.dp).press(CircleShape, role = Role.RadioButton) { Settings.originalLarge(k == 1) }.semantics { selected = on }.background(if (on) look.chosen else look.veil(0.09f)), Alignment.Center) {
+                        Words(n, semi(17f), if (on) look.text else look.sub, lines = 1)
+                    }
+                }
+            }
+        }
+        item {
+            Column(Modifier.padding(start = 18.dp, top = 14.dp, bottom = 8.dp)) {
+                Words("Translate this song to", semi(20f))
+                val state = if (deck.translating != null) "Translating" else if (deck.untranslated != null) "Google did not answer. Choose it again." else "Its words go to Google Translate."
+                Words(state, body(16f), if (deck.untranslated != null) look.text else look.sub)
+            }
+        }
+        itemsIndexed(all, key = { _, l -> l.code }) { k, l -> row(l.name, l.code == now?.lang, k == start) { translate(l) } }
+    }
+}
+
+/** `chose`: the languages were open just now. `words`: opens them; null without lyrics. */
+@Composable
+private fun TvControls(deck: Deck, song: Track, chose: Boolean, words: (() -> Unit)?) {
     val ui = LocalUi.current
     val look = look
     val play = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { play.requestFocus() } }
+    val language = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { (if (chose && words != null) language else play).requestFocus() } }
     val quiet = look.veil(0.12f)
     Row(
         Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to look.crust)).padding(start = EDGE, end = EDGE, top = 96.dp, bottom = 66.dp).focusGroup(),
@@ -595,7 +669,11 @@ private fun TvControls(deck: Deck, song: Track) {
         Pill(Icons.Mix, "Start mix", filled = true) { Ask.mix(song) }
         val list = Now.addList
         val has = list?.songs?.contains(song.id) == true
-        Pill(if (has) Icons.Added else Icons.Add, if (list == null) "Add" else if (has) "In ${list.title}" else "Add to ${list.title}", on = has) { ui.add(song) }
+        Pill(if (has) Icons.Added else Icons.Add, if (list == null) "Add" else if (has) "In ${list.title}" else "Add to ${list.title}", Modifier.weight(1f, false), on = has) { ui.add(song) }
+        if (words != null) {
+            val on = Now.translation != null
+            Round(Icons.Language, "Translate the words", Modifier.focusRequester(language), if (on) look.accentText else look.text, if (on) look.chosen else quiet, 54.dp, click = words)
+        }
         val liked = Now.ratings[song.id] == "like"
         Round(if (liked) Icons.Liked else Icons.Like, if (liked) "Liked. Take it back" else "Like", color = if (liked) look.accentText else look.text, back = quiet, size = 54.dp) { Ask.rate(song, if (liked) "none" else "like") }
     }
@@ -620,9 +698,16 @@ private fun TvSheet(sheet: Sheet) {
             Triple("In 15 minutes", false) { Ask.sleepIn(15) }, Triple("In 30 minutes", false) { Ask.sleepIn(30) }, Triple("In an hour", false) { Ask.sleepIn(60) },
             Triple("After this song", Now.deck.stopsAfterSong) { Ask.sleepAfterSong() }, Triple("Never", stopsIn(Now.deck) == null) { Ask.sleepNever() },
         )
+        Sheet.Keep -> {
+            val room = Now.room
+            "Keep at most" to room?.choices.orEmpty().map { c -> Triple(c.name, c.mb == room?.mostMb) { Ask.keepSongs(c.mb) } }
+        }
+        Sheet.Forget -> "Delete all songs kept here?" to listOf(Triple("Leave them here", false) {}, Triple("Delete them", false) { Ask.forgetSongs() })
         // The others belong to a finger.
         else -> return LaunchedEffect(sheet) { ui.sheet = null }
     }
+    // Not on "Nothing", which would delete all songs with one press too many.
+    val start = if (sheet == Sheet.Keep) choices.indexOfFirst { it.second }.coerceAtLeast(0) else 0
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), Alignment.CenterEnd) {
         Column(Modifier.width(400.dp).fillMaxHeight().background(look.base).padding(start = 26.dp, end = EDGE, top = TOP)) {
             Words(title, bold(28f), modifier = Modifier.padding(bottom = 12.dp))
@@ -630,7 +715,7 @@ private fun TvSheet(sheet: Sheet) {
             LazyColumn(Modifier.focusProperties { onExit = { cancelFocusChange() } }.focusGroup(), contentPadding = PaddingValues(vertical = 8.dp)) {
                 itemsIndexed(choices) { k, (name, on, press) ->
                     Row(
-                        (if (k == 0) Modifier.focusRequester(first) else Modifier).fillMaxWidth().heightIn(min = 56.dp).press(RoundedCornerShape(18.dp), deep = false, role = Role.RadioButton) { press(); ui.sheet = null }.semantics { selected = on }.padding(horizontal = 16.dp),
+                        (if (k == start) Modifier.focusRequester(first) else Modifier).fillMaxWidth().heightIn(min = 56.dp).press(RoundedCornerShape(18.dp), deep = false, role = Role.RadioButton) { press(); ui.sheet = null }.semantics { selected = on }.padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Name(name, body(19f), modifier = Modifier.weight(1f))

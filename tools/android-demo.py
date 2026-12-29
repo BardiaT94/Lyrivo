@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Made-up songs for the debug build of the Android app, to look at screens without an account.
 
-    tools/android-demo.py [playing] [bench] [nolyrics] [ms=59000] [song=2] [--serial emulator-5580]
+    tools/android-demo.py [playing] [bench] [nolyrics] [ms=59000] [song=2] [translate=fa] [--serial emulator-5580]
 
 The songs, their covers and their words are invented; covers are drawn here and served from
 files of the app itself.
@@ -21,6 +21,11 @@ SONGS = [
     ("The Night We Drove All the Way to the Sea and Never Once Turned the Radio Down", "The Northern Lighthouse Keepers' Evening Orchestra & Choir", "Songs for People Who Cannot Sleep: Deluxe Edition", 412),
 ]
 LINES = [(14, "I folded up the morning news", 5), (19, "And set it on the stream", 5), (24, "A little boat of yesterdays", 6), (30, "To carry half a dream", 7), (46, "The river never asked my name", 6), (52, "It only took it slow", 5), (57, "Past every light I left turned on", 6), (63, "And every place I know", 8), (78, "So let the paper boats go", 7), (85, "Let them drift, let them fold", 7), (92, "What the water wants to keep", 6), (98, "Was never mine to hold", 9), (121, "I found one in the reeds today", 6), (127, "The ink had all run blue", 6), (133, "But I could read the final word", 6), (139, "It still belonged to you", 9)]
+# The first song in Persian and in Spanish, as Google gives them.
+TRANSLATED = {
+    "fa": ["اخبار صبح را جمع کردم", "و آن را روی جریان قرار دهید", "قایق کوچک دیروز", "برای حمل نیمی از رویا", "رودخانه هرگز نام من را نپرسید", "فقط آهسته طول کشید", "از هر چراغی که گذاشتم روشن گذشت", "و هر جایی که می‌شناسم", "پس بگذارید قایق‌های کاغذی بروند", "بگذارید آنها رانده شوند، بگذارید تا شوند", "چیزی که آب می‌خواهد نگه دارد", "هرگز مال من نبود که نگه دارم", "امروز یکی را در نیزارها پیدا کردم", "جوهر همه آبی شده بود", "اما من توانستم کلمه پایانی را بخوانم", "هنوز مال تو بود"],
+    "es": ["Doblé las noticias de la mañana", "Y ponlo en la transmisión", "Un barquito de ayer", "Para llevar medio sueño", "El río nunca preguntó mi nombre", "Sólo fue lento", "Más allá de cada luz que dejé encendida", "Y cada lugar que conozco", "Así que deja ir los barcos de papel.", "Déjalos ir, déjalos plegarse", "Lo que el agua quiere conservar", "Nunca fue mío para sostener", "Encontré uno en los juncos hoy", "Toda la tinta se había vuelto azul.", "Pero pude leer la última palabra.", "todavía te pertenecía"],
+}
 PERSIAN = [(10, "باران که می‌زند به کوچه", 6), (17, "نام تو را صدا می‌کنم", 6), (24, "چراغ خانه روشن است", 6), (31, "و من هنوز در راهم", 7), (46, "بگو که شب تمام می‌شود", 7), (54, "بگو که صبح نزدیک است و پنجره‌ها دوباره باز می‌شوند", 9), (64, "بگو که راه خانه را", 6), (71, "هنوز یادم هست", 8)]
 
 
@@ -50,11 +55,13 @@ def demo(args):
     return {
         "who": {"state": "someone", "account": account, "accounts": {"now": "", "all": [{"id": "", "account": account}, {"id": "2", "account": {"name": "Robin", "premium": False}}]}, "adding": False},
         "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": True} for k, (i, t, n) in enumerate(lists)], "reading": False},
-        "deck": {"song": track(song), "list": "L0", "going": "yes" if "playing" in args else "not", "ms": ms, "length_ms": SONGS[song][3] * 1000, "shuffled": False, "repeat": "off", "volume": 1.0, "lyrics_read": True},
+        "deck": {"song": track(song), "list": "L0", "going": "yes" if "playing" in args else "not", "ms": ms, "length_ms": SONGS[song][3] * 1000, "shuffled": False, "repeat": "off", "volume": 1.0, "lyrics_read": True, "translating": "de" if "translating" in args else None, "untranslated": "de" if "untranslated" in args else None},
         "lyrics": None if "nolyrics" in args else {"timed": True, "from": "youtube", "lines": [{"start_ms": a * 1000, "end_ms": (a + d) * 1000, "text": t, "verse": k % 4 == 0} for k, (a, t, d) in enumerate(lines)]},
+        "translation": {"lang": opts["translate"], "from": "en", "lines": TRANSLATED[opts["translate"]]} if opts.get("translate") in TRANSLATED else None,
         "next": [track(k) for k in range(1, 9)],
         "ratings": {"song0": "like"},
         "add_list": {"id": "L0", "title": "Ours", "songs": ["song1", "song4"]},
+        "room": {"most_mb": 1000, "saver": False, "some": True, "used": "84 songs, 512 MB", "choices": [{"mb": m, "name": n} for m, n in ((0, "Nothing"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB"), (5000, "5 GB"), (10000, "10 GB"))]},
         "home": {"loved": [{"song": track(k), "songs": [track(k), track(k + 2), track(k + 5), track(k + 3)]} for k in (3, 2, 8)], "recent": [track(k) for k in (0, 9, 2, 1, 4, 5, 7)], "albums": [card("album", k) for k in range(6)], "shelves": [{"title": "Mixed for you", "cards": [card("playlist", k) for k in range(6)]}, {"title": "Artists like these", "cards": [card("artist", k) for k in range(6)]}], "reading": False},
         "songs": {"L0": {"title": "Ours", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}},
         "artists": {"UCNora Vale": {"it": {"name": "Nora Vale", "known_by": "503K listeners each month", "picture": cover(0), "songs": [track(0), track(6)], "all_songs": "L9", "mix": "RDEM", "shelves": [{"title": "Albums", "cards": [card("album", 0), card("album", 3)]}], "about": "Nora Vale writes songs about water. " * 20, "from_wikipedia": True, "channel": "UC", "followed": False}, "reading": False}},
@@ -71,5 +78,8 @@ if __name__ == "__main__":
         del args[k : k + 2]
     app = "io.github.bardiat94.lyrivo." + ("bench" if "bench" in args else "debug")
     adb = ["adb", "-s", serial, "shell"]
+    tell = adb + [f"am broadcast -n {app}/io.github.bardiat94.lyrivo.Demo"]
+    # The first time only makes the app's own folder, which nobody else can make for it.
+    subprocess.run(tell, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(adb + [f"cat > /sdcard/Android/data/{app}/files/demo.json"], input=json.dumps(demo(args), ensure_ascii=False).encode(), check=True)
-    subprocess.run(adb + [f"am broadcast -n {app}/io.github.bardiat94.lyrivo.Demo"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(tell, check=True, stdout=subprocess.DEVNULL)

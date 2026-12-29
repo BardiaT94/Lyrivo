@@ -6,9 +6,13 @@ pub mod accounts;
 pub mod backend;
 pub mod deck;
 pub mod edits;
+pub mod keeping;
 pub mod light;
 pub mod pages;
 pub mod pictures;
 pub mod system;
 pub mod theme;
 pub mod themes;
+pub mod translation;
+
+pub use lyrics::translate::{LANGUAGES, name as language};

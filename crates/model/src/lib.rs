@@ -197,6 +197,16 @@ pub struct Lyrics {
     pub from: LyricsFrom,
 }
 
+/// The words of a song in another language.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Translation {
+    /// The language it is in, and the one it was made from, as Google's codes.
+    pub lang: String,
+    pub from: String,
+    /// One for each line of the lyrics; an empty one was not translated.
+    pub lines: Vec<String>,
+}
+
 /// Lyrics without times. An empty line comes between two verses.
 pub fn plain_lines(text: &str) -> Vec<Line> {
     let mut verse = true;

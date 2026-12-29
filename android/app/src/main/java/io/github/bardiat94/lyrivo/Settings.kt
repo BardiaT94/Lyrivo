@@ -30,6 +30,14 @@ object Settings {
     var moving by mutableStateOf(true)
         private set
 
+    /** With a translation on, the original is the large text. */
+    var originalLarge by mutableStateOf(false)
+        private set
+
+    /** The language somebody last read lyrics in. */
+    var language by mutableStateOf("")
+        private set
+
     fun open(app: Context, television: Boolean) {
         file = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         dark = file.getString("dark", dark)!!
@@ -39,6 +47,8 @@ object Settings {
         accent = file.getString("accent", accent)!!
         glass = file.getInt("glass", glass)
         moving = file.getBoolean("moving", moving)
+        originalLarge = file.getBoolean("original_large", originalLarge)
+        language = file.getString("language", language)!!
     }
 
     private fun keep(f: SharedPreferences.Editor.() -> Unit) = file.edit().apply(f).apply()
@@ -51,5 +61,7 @@ object Settings {
     fun mode(m: String) { mode = m; keep { putString("mode", m) } }
     fun accent(name: String) { accent = name; keep { putString("accent", name) } }
     fun glass(n: Int) { glass = n; keep { putInt("glass", n) } }
+    fun originalLarge(on: Boolean) { originalLarge = on; keep { putBoolean("original_large", on) } }
+    fun language(code: String) { language = code; keep { putString("language", code) } }
     fun moving(on: Boolean) { moving = on; keep { putBoolean("moving", on) } }
 }

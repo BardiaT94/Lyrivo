@@ -36,6 +36,10 @@ pub const REPEAT: Icon =
 pub const VOLUME: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11", "");
 pub const MUTED: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5", "");
 
+pub const DELETE: Icon = Icon("M5 7h14M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7M10.3 11v5M13.7 11v5", "");
+pub const KEEP: Icon = Icon("M12 4v10M8 10.5l4 4 4-4M5 19h14", "");
+pub const LANGUAGE: Icon = Icon("M4 6h9M8.5 4v2M11 6c-.8 4-3.5 6.5-7 8M6 9c1 2.5 3 4.2 5.5 5M13 20l4-9 4 9M14.5 17h5", "");
+
 /// One song, and where it leads.
 pub const MIX: Icon = Icon("M8 12c5 0 4-7 9-7h3M8 12h12M8 12c5 0 4 7 9 7h3", "M2.2 12a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0z");
 pub const ADD: Icon = Icon("M4 6h15M4 11h9M4 16h6M17 12.5v8M13 16.5h8", "");
@@ -140,7 +144,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [MAXIMIZE, CLOSE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

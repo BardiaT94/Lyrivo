@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use model::{Account, Album, Artist, Card, Charts, Lyrics, Playlist, Rating, Track};
+use store::sounds::Sounds;
 use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
@@ -17,6 +18,7 @@ use ytm::YouTube;
 use crate::accounts::Accounts;
 use crate::deck::{self, Deck, Event, Order};
 use crate::edits::{AddList, Edit, Going, News};
+use crate::keeping::{Keeping, Room};
 use crate::pages::{Home, Look, More, Sheet};
 use crate::pictures::{self, Line};
 use crate::system::System;
@@ -62,6 +64,14 @@ pub enum Command {
     MixNamed(String, String),
     /// Follows an artist by the id of their page, or stops it.
     Follow(String, bool),
+    /// How many MB of songs that were heard may stay here.
+    KeepSongs(u32),
+    /// Those that are here now go.
+    ForgetSongs,
+    /// Less data for a little less to hear.
+    SaveData(bool),
+    /// The words of the song that is on in this language, or as they are sung.
+    Translate(Option<String>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,6 +126,8 @@ pub struct Snapshot {
     pub artists: HashMap<String, Sheet<Artist>>,
     pub albums: HashMap<String, Sheet<Album>>,
     pub look: Look,
+    /// The songs that play without the internet, and how many there may be.
+    pub room: Option<Room>,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -214,7 +226,10 @@ pub(crate) struct Worker {
     numbers: AtomicU64,
     pub system: Arc<dyn System>,
     pub covers: Arc<Covers>,
+    pub sounds: Arc<Sounds>,
+    pub(crate) keeping: Mutex<Keeping>,
     lrclib: lyrics::Lrclib,
+    pub google: lyrics::translate::Google,
     /// The session as the system keeps it.
     pub saved: Mutex<Option<ytm::Session>>,
     /// The lists being read now, and when each was read last.
@@ -237,15 +252,19 @@ impl Worker {
         Arc::make_mut(&mut lock(&shown)).accounts = accounts;
         let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
+        let keeping = Keeping::read(&folders.data);
+        let sounds = Arc::new(Sounds::new(&folders.cache.join("songs"), keeping.bytes()));
         let (rules, elsewhere) = (folders.rules(), system.clone());
         yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
         self.show_kept();
         tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.system.clone()));
         tokio::spawn(deck::run(self.clone(), deck.0, deck.1));
+        let me = self.clone();
+        tokio::spawn(async move { me.show_room().await });
         let me = self.clone();
         tokio::spawn(async move { me.begin().await });
         while let Some(c) = from.recv().await {
@@ -261,6 +280,10 @@ impl Worker {
                     Command::Edit(e) => me.edit(e).await,
                     Command::Mix(song) => me.mix(song).await,
                     Command::MixList(id) => me.mix_list(&id).await,
+                    Command::KeepSongs(mb) => me.choose(|k| k.most_mb = mb).await,
+                    Command::SaveData(on) => me.choose(|k| k.saver = on).await,
+                    Command::ForgetSongs => me.forget_songs().await,
+                    Command::Translate(to) => me.translate(to).await,
                     c => me.page(c).await,
                 }
                 me.keep_session().await;
@@ -272,10 +295,11 @@ impl Worker {
         {
             let mut shown = lock(&self.shown);
             let s = Arc::make_mut(&mut shown);
-            let tray = s.tray;
+            let (tray, room) = (s.tray, s.room);
             f(s);
-            // An account that goes takes everything with it but this.
+            // An account that goes takes everything with it but these.
             s.tray = tray;
+            s.room = s.room.or(room);
         }
         self.system.changed();
     }

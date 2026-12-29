@@ -17,8 +17,11 @@ rquickjs = "0.15"
 sha1 = "0.10"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 
+# It has no finished bindings for Android and iOS, so they are made while building.
+[target.'cfg(target_os = "ios")'.dependencies]
+rquickjs = { version = "0.15", features = ["bindgen"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
-# It has no finished bindings for Android, so they are made while building.
 rquickjs = { version = "0.15", features = ["bindgen"] }
 # reqwest would ask Android for its certificates through a Java library; these are Mozilla's.
 webpki-root-certs = "1"

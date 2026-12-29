@@ -5,13 +5,14 @@
 //! be opened is therefore put aside and a new one begun.
 
 mod covers;
+pub mod sounds;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use model::{Added, Lyrics, Person, Playlist, Rating, Track};
+use model::{Added, Lyrics, Person, Playlist, Rating, Track, Translation};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -19,7 +20,7 @@ use serde::de::DeserializeOwned;
 pub use covers::Covers;
 
 /// One step for each version, in order. Never change one that was released: add another.
-const STEPS: [&str; 4] = ["
+const STEPS: [&str; 5] = ["
 CREATE TABLE song (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL, album TEXT, seconds INTEGER, cover TEXT
 ) WITHOUT ROWID;
@@ -53,6 +54,9 @@ ALTER TABLE playlist ADD COLUMN own INTEGER NOT NULL DEFAULT 0;
 -- 1 is a like, -1 a dislike, 0 neither; a song that is not here was never asked about
 CREATE TABLE rating (song TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 UPDATE playlist SET read_at = 0 WHERE read_at IS NOT NULL;
+", "
+-- `words` stands for the lyrics it was made from: with others it is of no use
+CREATE TABLE translation (song TEXT NOT NULL, lang TEXT NOT NULL, words INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (song, lang)) WITHOUT ROWID;
 "];
 
 pub struct Store {
@@ -284,6 +288,19 @@ impl Store {
         Ok(())
     }
 
+    /// These lyrics of a song in another language, if they were ever translated.
+    pub fn translation(&self, song: &str, lang: &str, lyrics: &Lyrics) -> anyhow::Result<Option<Translation>> {
+        let mut q = self.db.prepare_cached("SELECT value FROM translation WHERE song = ? AND lang = ? AND words = ?")?;
+        let text: Option<String> = q.query_row(params![song, lang, stands_for(lyrics)], |r| r.get(0)).optional()?;
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+    }
+
+    pub fn set_translation(&self, song: &str, lyrics: &Lyrics, t: &Translation) -> anyhow::Result<()> {
+        let value = params![song, t.lang, stands_for(lyrics), serde_json::to_string(t)?];
+        self.db.execute("INSERT OR REPLACE INTO translation VALUES (?, ?, ?, ?)", value)?;
+        Ok(())
+    }
+
     /// Everything that belongs to one account. Called when somebody signs out.
     pub fn forget_account(&mut self) -> anyhow::Result<()> {
         let t = self.db.transaction()?;
@@ -308,6 +325,14 @@ impl Store {
         q.execute(params![name, serde_json::to_string(value)?])?;
         Ok(())
     }
+}
+
+/// A number for the words of these lyrics.
+fn stands_for(l: &Lyrics) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    l.lines.iter().for_each(|l| l.text.hash(&mut h));
+    h.finish() as i64
 }
 
 fn put_song(db: &Connection, s: &Track) -> anyhow::Result<()> {
@@ -403,6 +428,18 @@ mod tests {
         assert_eq!((s.lyrics("a").unwrap(), s.lyrics("b").unwrap()), (Some((Some(words), 100)), Some((None, 120))));
         s.set_lyrics("c", None, 160, 50).unwrap();
         assert_eq!(s.lyrics("a").unwrap(), None);
+    }
+
+    #[test]
+    fn a_translation_belongs_to_the_words_it_was_made_from() {
+        let s = Store::in_memory().unwrap();
+        let words = |t: &str| Lyrics { lines: model::plain_lines(t), timed: false, from: model::LyricsFrom::Lrclib };
+        let t = Translation { lang: "fa".into(), from: "en".into(), lines: vec!["یک".into()] };
+        s.set_translation("a", &words("one"), &t).unwrap();
+        s.set_translation("a", &words("one"), &t).unwrap();
+        assert_eq!(s.translation("a", "fa", &words("one")).unwrap(), Some(t));
+        assert_eq!(s.translation("a", "fa", &words("two")).unwrap(), None);
+        assert_eq!(s.translation("a", "es", &words("one")).unwrap(), None);
     }
 
     #[test]

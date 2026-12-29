@@ -11,6 +11,7 @@ use crate::backend::Command;
 use crate::deck::{Order, Sleep, Stops};
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
+use crate::keeping::{CHOICES, used};
 use crate::theme::Panel;
 use crate::{fonts, kit};
 
@@ -19,6 +20,10 @@ const ITEM: f32 = 40.0;
 const RULE: f32 = 13.0;
 const TRIO: f32 = 62.0;
 const LIST: f32 = 44.0;
+/// The parts of the menu for the language of the lyrics.
+const ORIGINAL: f32 = 58.0;
+const LARGE: f32 = 50.0;
+const TRANSLATE: f32 = 66.0;
 
 #[derive(Clone)]
 pub enum Menu {
@@ -33,6 +38,12 @@ pub enum Menu {
     Sleep,
     /// Which playlist gets songs with one click.
     AddList,
+    /// The language of the lyrics.
+    Language,
+    /// How many songs stay here.
+    Keep,
+    /// Whether they are really to go.
+    Forget,
 }
 
 pub struct Open {
@@ -123,7 +134,13 @@ impl App {
                 TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
             }
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
+            Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
+            Menu::Forget => 56.0 + 2.0 * ITEM,
             Menu::AddList => 56.0 + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
+            Menu::Language => {
+                let large = if self.now.deck.translation.is_some() { LARGE } else { 0.0 };
+                return vec2(318.0, ORIGINAL + large + TRANSLATE + (all.height() * 0.5).min(ITEM * 8.5) + 2.0 * PAD);
+            }
             Menu::Countries => 48.0 + 8.0 + (all.height() * 0.6).min(420.0),
             Menu::Pick(_) => {
                 let most = all.height() * 0.72 - 130.0;
@@ -159,7 +176,10 @@ impl App {
                 Menu::Details(song) => self.details_menu(ui, r, &song),
                 Menu::Countries => self.countries_menu(ui, r),
                 Menu::Sleep => self.sleep_menu(ui, r),
+                Menu::Keep => self.keep_menu(ui, r),
+                Menu::Forget => self.forget_menu(ui, r),
                 Menu::AddList => self.add_list_menu(ui, r),
+                Menu::Language => self.language_menu(ui, r),
             };
         });
         let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && !anchor.contains(p)));
@@ -368,25 +388,59 @@ impl App {
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.center().y), head.width() - 24.0, "Stop the music", fonts::semi(15.0), look.text);
         let now = self.now.deck.stops;
         for (name, sleep) in SLEEPS {
-            let r = c.take(ITEM);
             let on = match (now, sleep) {
                 (None, None) => true,
                 (Some(Stops::AfterSong), s) => s == Some(Sleep::AfterSong),
                 _ => false,
             };
-            let press = kit::choose(ui, r, name, name, on);
-            kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
-            kit::line(ui.painter(), pos2(r.left() + 12.0, r.center().y), r.width() - 50.0, name, fonts::body(14.0), look.text);
-            if on {
-                kit::icon(ui.painter(), icons::TICK, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
-            }
-            kit::focus(ui, &look, &press, 13.0);
-            if press.clicked() {
+            if self.one_of(ui, c.take(ITEM), name, on) {
                 self.ask(Command::Play(Order::Sleep(sleep)));
                 return false;
             }
         }
         true
+    }
+
+    /// One of a few choices, with a tick at the one that is on.
+    fn one_of(&self, ui: &Ui, r: Rect, name: &str, on: bool) -> bool {
+        let look = self.look;
+        let press = kit::choose(ui, r, name, name, on);
+        kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+        kit::line(ui.painter(), pos2(r.left() + 12.0, r.center().y), r.width() - 50.0, name, fonts::body(14.0), look.text);
+        if on {
+            kit::icon(ui.painter(), icons::TICK, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+        }
+        kit::focus(ui, &look, &press, 13.0);
+        press.clicked()
+    }
+
+    fn keep_menu(&mut self, ui: &Ui, r: Rect) -> bool {
+        let look = self.look;
+        let Some(room) = self.now.room else { return false };
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(40.0);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.center().y), head.width() - 24.0, "Keep at most", fonts::semi(15.0), look.text);
+        for (mb, name) in CHOICES {
+            if self.one_of(ui, c.take(ITEM), name, mb == room.most_mb) {
+                self.ask(Command::KeepSongs(mb));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn forget_menu(&mut self, ui: &Ui, r: Rect) -> bool {
+        let look = self.look;
+        let Some(room) = self.now.room else { return false };
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(56.0);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Delete all songs kept here?", fonts::semi(15.0), look.text);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, &used(&room), fonts::body(13.0), look.sub);
+        if self.item(ui, c.take(ITEM), icons::TICK, "Delete them") {
+            self.ask(Command::ForgetSongs);
+            return false;
+        }
+        !self.item(ui, c.take(ITEM), icons::CLOSE, "Leave them here")
     }
 
     fn add_list_menu(&mut self, ui: &mut Ui, r: Rect) -> bool {
@@ -426,6 +480,76 @@ impl App {
             }
         });
         keep
+    }
+
+    fn language_menu(&mut self, ui: &mut Ui, r: Rect) -> bool {
+        let look = self.look;
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let mut keep = true;
+        let now = self.now.deck.translation.clone();
+        // The words as they are sung stand out: the way back is found at once.
+        let row = c.take(ORIGINAL).with_max_y(r.top() + PAD + ORIGINAL - 6.0);
+        let press = kit::choose(ui, row, "original", "Original words", now.is_none());
+        kit::fill(ui.painter(), row, 13.0, look.accent.gamma_multiply(0.26 + 0.08 * kit::warmth(ui, &press)));
+        kit::icon(ui.painter(), icons::WORDS, pos2(row.left() + 22.0, row.center().y), 20.0, look.accent_text);
+        kit::line(ui.painter(), pos2(row.left() + 44.0, row.top() + 17.0), row.width() - 80.0, "Original words", fonts::semi(14.0), look.text);
+        let sung = now.as_ref().and_then(|t| lyrivo_core::LANGUAGES.iter().find(|l| l.0 == t.from));
+        let sung = sung.map_or("As they are sung".to_owned(), |l| format!("{}, as they are sung", l.2));
+        kit::line(ui.painter(), pos2(row.left() + 44.0, row.top() + 36.0), row.width() - 80.0, &sung, fonts::body(12.5), look.text.gamma_multiply(0.82));
+        if now.is_none() {
+            kit::icon(ui.painter(), icons::TICK, pos2(row.right() - 20.0, row.center().y), 20.0, look.accent_text);
+        }
+        kit::focus(ui, &look, &press, 13.0);
+        if press.clicked() {
+            self.ask(Command::Translate(None));
+            keep = false;
+        }
+        if now.is_some() {
+            let row = c.take(LARGE);
+            kit::line(ui.painter(), pos2(row.left() + 12.0, row.center().y - 2.0), 90.0, "Large text", fonts::semi(14.0), look.text);
+            let at = (Align2::RIGHT_CENTER, pos2(row.right(), row.center().y - 2.0));
+            if let Some(k) = kit::segments(ui, &look, "large text", at, &["Translation", "Original"], self.settings.original_large as usize).1 {
+                let ctx = self.ctx.clone();
+                self.change(&ctx, |s| s.original_large = k == 1);
+            }
+        }
+        let head = c.take(TRANSLATE);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 14.0), head.width() - 24.0, "Translate this song to", fonts::semi(15.0), look.text);
+        let note = "Its words go to Google Translate for that.";
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
+        let mut all = lyrivo_core::LANGUAGES;
+        // The one read last stands first.
+        all.sort_by_key(|l| l.0 != self.settings.language);
+        let rows = Rect::from_min_max(c.at, r.max - vec2(PAD, PAD));
+        let mut picked = None;
+        let mut inner = kit::part(ui, rows, "languages");
+        inner.set_clip_rect(rows.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+            let top = ui.max_rect().min;
+            ui.allocate_rect(Rect::from_min_size(top, vec2(rows.width(), all.len() as f32 * ITEM)), Sense::hover());
+            for (k, (code, name, _)) in all.into_iter().enumerate() {
+                let r = Rect::from_min_size(top + vec2(0.0, k as f32 * ITEM), vec2(rows.width() - 10.0, ITEM));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let on = now.as_ref().is_some_and(|t| t.lang == code);
+                let press = kit::choose(ui, r, code, name, on);
+                kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+                kit::line(ui.painter(), pos2(r.left() + 12.0, r.center().y), r.width() - 52.0, name, fonts::body(14.0), look.text);
+                if on {
+                    kit::icon(ui.painter(), icons::TICK, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                }
+                kit::focus(ui, &look, &press, 13.0);
+                if press.clicked() {
+                    picked = Some(code);
+                }
+            }
+        });
+        let Some(code) = picked else { return keep };
+        let ctx = self.ctx.clone();
+        self.change(&ctx, |s| s.language = code.into());
+        self.ask(Command::Translate(Some(code.into())));
+        false
     }
 
     fn countries_menu(&mut self, ui: &mut Ui, r: Rect) -> bool {

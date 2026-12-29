@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{Color32, Key, Modifiers, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
-use model::{Lyrics, LyricsFrom, Rating, Track};
+use model::{Lyrics, LyricsFrom, Rating, Track, Translation};
 
-use crate::app::App;
+use crate::app::{self, App};
 use crate::backend::Command;
 use crate::deck::{Going, Order};
 use crate::edits::Edit;
+use crate::menus::Menu;
 use crate::rows::Rows;
 use crate::theme::Look;
+use crate::translation::Translating;
 use crate::{fonts, icons, kit};
 
 /// How long the sheet takes to come up, in seconds.
@@ -25,6 +27,12 @@ const STAND: f32 = 0.30;
 const GROWN: f32 = 1.07;
 /// The words are out before the line's time is: singers hold the last one.
 const SUNG: f32 = 0.86;
+/// The second text of a line, beside the first one's size.
+const SECOND: f32 = 0.6;
+/// A line's two texts take this long to change places, and start this much after the ones nearer
+/// to the line that is sung.
+const TURN: f64 = 0.46;
+const TURN_AFTER: f64 = 0.028;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -45,6 +53,20 @@ pub struct Sheet {
     since: f64,
     way: Vec<f32>,
     broken: Option<Broken>,
+    turned: Option<Turned>,
+    /// Where its tabs stand.
+    middle: f32,
+}
+
+/// The words had another look before `since`: a translation came, went, or changed places
+/// with the original, which goes from where it was to its new place.
+struct Turned {
+    since: f64,
+    /// For each line, how far up or down it was, in points.
+    by: Vec<f32>,
+    /// It was as large as this, and stood on the right.
+    size: Vec<f32>,
+    right: Vec<bool>,
 }
 
 impl Sheet {
@@ -55,7 +77,7 @@ impl Sheet {
 
     /// Its times are those of a window.
     pub fn no_window(&mut self) {
-        (self.free, self.song, self.broken) = (None, String::new(), None);
+        (self.free, self.song, self.broken, self.turned) = (None, String::new(), None, None);
     }
 }
 
@@ -69,18 +91,54 @@ impl Sheet {
 
 /// The words broken into rows for one width.
 struct Broken {
-    /// What it was made from.
-    from: (usize, u32, u32),
+    from: From,
     lines: Vec<Block>,
-    size: f32,
+}
+
+/// What the rows were made from.
+#[derive(Clone, Copy, PartialEq)]
+struct From {
+    lyrics: usize,
+    width: u32,
+    /// All letters side by side.
+    letters: u32,
+    translation: Option<usize>,
+    original_large: bool,
 }
 
 struct Block {
-    rows: Vec<String>,
+    original: Piece,
+    translated: Option<Piece>,
     /// From the top of the first line.
     top: f32,
     height: f32,
+    /// It stands on the right, as its large text runs from there.
     right: bool,
+}
+
+/// One text of a line.
+struct Piece {
+    rows: Vec<String>,
+    size: f32,
+    /// From the top of its line.
+    top: f32,
+    height: f32,
+    wide: f32,
+    rtl: bool,
+    /// The smaller one of two.
+    second: bool,
+}
+
+/// Where a text still is on its way, and how much of it is there.
+#[derive(Clone, Copy)]
+struct Way {
+    scale: f32,
+    by: egui::Vec2,
+    seen: f32,
+}
+
+impl Way {
+    const THERE: Way = Way { scale: 1.0, by: egui::Vec2::ZERO, seen: 1.0 };
 }
 
 /// How one line is drawn.
@@ -124,14 +182,23 @@ impl App {
         let look = self.look;
         // What lies under it does not feel the mouse.
         ui.interact(r, ui.scope_id().with("back"), Sense::click());
+        if self.has_buttons() {
+            app::grip(ui, r.with_max_y(r.top() + 40.0), "strip of the sheet");
+        }
         if kit::round(ui, &look, pos2(r.left() + 33.0, r.top() + 31.0), icons::DOWN, "close", "Back (Esc)", false, look.text).clicked() {
             self.sheet.toggle();
         }
+        // In a narrow window the window's buttons and the one for the language push them aside.
+        let corner = if self.has_buttons() { app::BUTTONS + 150.0 } else { 0.0 };
+        self.sheet.middle = r.center().x.min(r.right() - corner);
         let tabs = [Tab::Words, Tab::Next];
         let chosen = tabs.iter().position(|t| *t == self.sheet.tab).unwrap_or(0);
-        let at = (egui::Align2::CENTER_TOP, pos2(r.center().x, r.top() + 12.0));
+        let at = (egui::Align2::CENTER_TOP, pos2(self.sheet.middle, r.top() + 12.0));
         if let Some(k) = kit::segments(ui, &look, "tabs", at, &["Lyrics", "Up next"], chosen).1 {
             self.sheet.tab = tabs[k];
+        }
+        if self.sheet.tab == Tab::Words && self.now.deck.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty()) {
+            self.translate_button(ui, r);
         }
 
         let body = Rect::from_min_max(r.min + vec2(40.0, 64.0), pos2(r.right() - 40.0, r.bottom()));
@@ -144,6 +211,32 @@ impl App {
         match self.sheet.tab {
             Tab::Words => self.words(ui, words, song),
             Tab::Next => self.up_next(ui, words),
+        }
+    }
+
+    /// In the corner: the language the words are in now, or "Translate".
+    fn translate_button(&mut self, ui: &Ui, r: Rect) {
+        let look = self.look;
+        let deck = &self.now.deck;
+        let on = deck.translation.is_some();
+        let name = match (&deck.translating, &deck.translation) {
+            (Translating::Yes(_), _) => "Translating",
+            (_, Some(t)) => lyrivo_core::language(&t.lang),
+            _ => "Translate",
+        }
+        .to_owned();
+        let wide = kit::icon_button_width(ui, &name);
+        // Beside the window's buttons, and not under the tabs in the middle.
+        let r = if self.has_buttons() { r.with_max_x(r.right() - app::BUTTONS) } else { r };
+        let middle = self.sheet.middle;
+        let (anchor, pressed) = if r.right() - middle > wide + 130.0 {
+            kit::icon_button(ui, &look, pos2(r.right() - 14.0 - wide, r.top() + 10.0), icons::LANGUAGE, &name, false)
+        } else {
+            let at = pos2(r.right() - 33.0, r.top() + 31.0);
+            (Rect::from_center_size(at, vec2(38.0, 38.0)), kit::round(ui, &look, at, icons::LANGUAGE, "translate", &name, on, look.text).clicked())
+        };
+        if pressed {
+            self.open_menu(Menu::Language, anchor);
         }
     }
 
@@ -214,12 +307,13 @@ impl App {
         let look = self.look;
         let deck = self.now.deck.clone();
         let Some(lyrics) = deck.lyrics.filter(|l| !l.lines.is_empty()) else {
-            let text = if deck.lyrics_read { "Nobody has written down the words of this song yet." } else { "Looking for the words" };
+            let text = if deck.lyrics_read { "No lyrics for this one. Hum along!" } else { "Looking for the words" };
             kit::lines(ui.painter(), pos2(view.left(), view.top() + view.height() * STAND), view.width(), 3, text, &fonts::semi(22.0), look.sub);
             return;
         };
         let now = ui.input(|i| i.time);
-        self.break_up(ui, &lyrics, view.width());
+        let translation = deck.translation.clone().filter(|t| t.lines.len() == lyrics.lines.len());
+        let before = self.break_up(ui, &lyrics, translation.as_ref(), view.width());
         let Some(broken) = self.sheet.broken.take() else { return };
         let ms = deck.clock.ms() as u32;
         let moving = self.settings.moving && lyrics.timed;
@@ -239,6 +333,9 @@ impl App {
             s.way = vec![0.0; broken.lines.len()];
         }
         s.way.resize(broken.lines.len(), 0.0);
+        if let Some(old) = before {
+            s.turn(now, &old, &broken, n, self.settings.moving);
+        }
         if wheel != 0.0 {
             let from = stands(s, s.line);
             s.free = Some((from - wheel).clamp(0.0, last));
@@ -250,7 +347,10 @@ impl App {
         s.line = n;
         let scroll = stands(s, n);
         let settled = now - s.since > MOVE + AFTER * 14.0 || s.way.iter().all(|w| *w == 0.0);
-        if !settled {
+        if s.turned.as_ref().is_some_and(|t| now - t.since > TURN + TURN_AFTER * 9.0) {
+            s.turned = None;
+        }
+        if !settled || s.turned.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -260,8 +360,9 @@ impl App {
         for (k, b) in broken.lines.iter().enumerate() {
             let y = origin + b.top + self.sheet.shift(k, now);
             let place = Rect::from_min_size(pos2(view.left(), y), vec2(view.width(), b.height));
+            let (way, new) = self.sheet.ways(k, n, now, b, view);
             // A line that is all behind the bar is not worth a letter.
-            if place.bottom() < view.top() || place.top() > view.top() + view.height() * Mask::GONE {
+            if place.bottom().max(place.bottom() + way.by.y) < view.top() || place.top().min(place.top() + way.by.y) > view.top() + view.height() * Mask::GONE {
                 continue;
             }
             let id = ui.scope_id().with(("line", &song.id, k));
@@ -285,8 +386,13 @@ impl App {
             let ink = Ink { grown: if moving { lit } else { 0.0 }, lit: if !lyrics.timed || over { lit.max(0.8) } else { lit }, sung, soft };
             // The one that is sung is cut out by itself: its light then draws nothing else again.
             let seen = view.expand2(vec2(40.0, 0.0)).intersect(ui.clip_rect());
-            let p = ui.painter().with_clip_rect(if on { place.expand2(vec2(40.0, 6.0)).intersect(seen) } else { seen });
-            draw(&p, &look, b, place, broken.size, &ink, &mask);
+            let alone = on && self.sheet.turned.is_none();
+            let p = ui.painter().with_clip_rect(if alone { place.expand2(vec2(40.0, 6.0)).intersect(seen) } else { seen });
+            draw(&p, &look, (&b.original, b.right), place, &ink, &mask, way);
+            if let Some(t) = &b.translated {
+                // Nobody sings it word by word: it lights up as a whole.
+                draw(&p, &look, (t, b.right), place, &Ink { sung: None, ..ink }, &mask, new);
+            }
         }
         let from = match (lyrics.from, lyrics.timed) {
             (LyricsFrom::YouTube, true) => "Lyrics from YouTube Music",
@@ -294,16 +400,23 @@ impl App {
             (LyricsFrom::YouTube, false) => "Lyrics from YouTube Music, without the times they are sung at",
             (LyricsFrom::Lrclib, false) => "Lyrics from LRCLIB, without the times they are sung at",
         };
+        let from = if translation.is_some() { format!("{from}. Translated by Google") } else { from.to_owned() };
         let end = origin + broken.lines.last().map_or(0.0, |b| b.top + b.height) + 34.0;
         if end < view.top() + view.height() * 0.8 {
-            kit::line(ui.painter(), pos2(view.left(), end), view.width(), from, fonts::body(12.5), look.sub);
+            kit::line(ui.painter(), pos2(view.left(), end), view.width(), &from, fonts::body(12.5), look.sub);
         }
 
         if let Some(ms) = seek {
             self.ask(Command::Play(Order::Seek(ms as u64)));
             self.follow_again(now, &broken, n, view.height(), moving);
         }
-        if lyrics.timed && self.sheet.free.is_some() {
+        if let Translating::Failed(lang) = &deck.translating {
+            let again = "Google did not answer. Try again";
+            let wide = kit::icon_button_width(ui, again);
+            if kit::icon_button(ui, &look, pos2(view.right() - wide, view.bottom() - 188.0), icons::LANGUAGE, again, true).1 {
+                self.ask(Command::Translate(Some(lang.clone())));
+            }
+        } else if lyrics.timed && self.sheet.free.is_some() {
             let wide = kit::icon_button_width(ui, "Back to the song");
             if kit::icon_button(ui, &look, pos2(view.right() - wide, view.bottom() - 188.0), icons::WORDS, "Back to the song", true).1 {
                 self.follow_again(now, &broken, n, view.height(), moving);
@@ -328,33 +441,52 @@ impl App {
         }
     }
 
-    /// Breaks the words into rows, once for each song and width.
-    fn break_up(&mut self, ui: &Ui, lyrics: &Arc<Lyrics>, width: f32) {
+    /// Breaks the words into rows, once for each song, width and language. It gives what was
+    /// there before when only the language is new.
+    fn break_up(&mut self, ui: &Ui, lyrics: &Arc<Lyrics>, translation: Option<&Arc<Translation>>, width: f32) -> Option<Broken> {
         let size = if !lyrics.timed { 21.0 } else if width < 420.0 { 24.0 } else { 30.0 };
-        let font = fonts::semi(size);
         // Grown, the longest row still has to fit.
         let room = width / GROWN;
-        let measure = |s: &str| ui.painter().layout_no_wrap(kit::visual(s).into_owned(), font.clone(), Color32::WHITE).size();
+        let measure = |s: &str, size: f32| ui.painter().layout_no_wrap(kit::visual(s).into_owned(), fonts::semi(size), Color32::WHITE).size();
         // The system's fonts come a moment after the start, and with them other widths.
-        let all: f32 = lyrics.lines.iter().map(|l| measure(&l.text).x).sum();
-        let from = (Arc::as_ptr(lyrics) as usize, width as u32, all as u32);
+        let letters: f32 = lyrics.lines.iter().map(|l| &l.text).chain(translation.iter().flat_map(|t| &t.lines)).map(|l| measure(l, size).x).sum();
+        let original_large = self.settings.original_large && translation.is_some();
+        let from = From { lyrics: Arc::as_ptr(lyrics) as usize, width: width as u32, letters: letters as u32, translation: translation.map(|t| Arc::as_ptr(t) as usize), original_large };
         if self.sheet.broken.as_ref().is_some_and(|b| b.from == from) {
-            return;
+            return None;
         }
-        let row = measure("X").y;
+        let old = self.sheet.broken.take();
+        let piece = |text: &str, top: f32, second: bool| {
+            let size = if second { (size * SECOND).round() } else { size };
+            let row = measure("X", size).y;
+            let rows = balanced_rows(text, room, |s| measure(s, size).x);
+            let wide = rows.iter().map(|r| measure(r, size).x).fold(0.0, f32::max);
+            Piece { height: rows.len() as f32 * row, rows, size, top, wide, rtl: kit::from_right(text), second }
+        };
         let (pad, verse) = if lyrics.timed { (9.0, 28.0) } else { (3.0, 20.0) };
         let mut top = 0.0;
         let mut lines = vec![];
         for (k, l) in lyrics.lines.iter().enumerate() {
-            let rows = broken_rows(&l.text, |s| measure(s).x <= room);
             if l.verse && k > 0 {
                 top += verse;
             }
-            let height = rows.len() as f32 * row + 2.0 * pad;
-            lines.push(Block { rows, top, height, right: kit::from_right(&l.text) });
+            let other = translation.map(|t| t.lines[k].as_str()).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&l.text));
+            let large = if original_large { &l.text } else { other.unwrap_or(&l.text) };
+            let first = piece(large, pad, false);
+            let second = other.map(|o| piece(if original_large { o } else { &l.text }, first.top + first.height + 3.0, true));
+            // Pairs stand a little further apart than lines alone.
+            let height = second.as_ref().map_or(first.top + first.height, |s| s.top + s.height + 3.0) + pad;
+            let right = first.rtl;
+            let (original, translated) = match second {
+                Some(s) if original_large => (first, Some(s)),
+                Some(s) => (s, Some(first)),
+                None => (first, None),
+            };
+            lines.push(Block { original, translated, top, height, right });
             top += height;
         }
-        self.sheet.broken = Some(Broken { from, lines, size });
+        self.sheet.broken = Some(Broken { from, lines });
+        old.filter(|b| (b.from.lyrics, b.from.width) == (from.lyrics, from.width) && (b.from.translation, b.from.original_large) != (from.translation, from.original_large))
     }
 }
 
@@ -368,6 +500,49 @@ impl Sheet {
             *way = if moving { left + by } else { 0.0 };
         }
         (self.since, self.line) = (now, n);
+    }
+
+    /// The words have another look now. The line that is sung stays where it is, or, where
+    /// somebody scrolled, the one at that height.
+    fn turn(&mut self, now: f64, old: &Broken, new: &Broken, n: usize, moving: bool) {
+        self.way.fill(0.0);
+        let from = self.free.unwrap_or(old.lines[n].top);
+        let to = match self.free {
+            None => new.lines[n].top,
+            Some(at) => {
+                let k = old.lines.partition_point(|b| b.top <= at).saturating_sub(1);
+                let (a, b) = (&old.lines[k], &new.lines[k]);
+                let to = b.top + (at - a.top) / a.height.max(1.0) * b.height;
+                self.free = Some(to);
+                to
+            }
+        };
+        let by = old.lines.iter().zip(&new.lines).map(|(a, b)| (a.top + a.original.top - from) - (b.top + b.original.top - to)).collect();
+        self.turned = moving.then(|| Turned {
+            since: now,
+            by,
+            size: old.lines.iter().map(|b| b.original.size).collect(),
+            right: old.lines.iter().map(|b| b.right).collect(),
+        });
+    }
+
+    /// Where line `k`'s original still is on its way to its place, and its translation.
+    fn ways(&self, k: usize, n: usize, now: f64, b: &Block, view: Rect) -> (Way, Way) {
+        let Some(t) = &self.turned else { return (Way::THERE, Way::THERE) };
+        let gone = now - t.since - k.abs_diff(n).min(8) as f64 * TURN_AFTER;
+        let e = spring((gone / TURN).clamp(0.0, 1.0) as f32);
+        let was = t.size[k] / b.original.size;
+        // From one side to the other: its near edge goes there.
+        let across = match (t.right[k], b.right) {
+            (false, true) => b.original.wide * was - view.width(),
+            (true, false) => view.width() - b.original.wide * was,
+            _ => 0.0,
+        };
+        let new = egui::emath::easing::cubic_out(((gone - 0.09) / 0.38).clamp(0.0, 1.0) as f32);
+        (
+            Way { scale: was + (1.0 - was) * e, by: vec2(across, t.by[k]) * (1.0 - e), seen: 1.0 },
+            Way { scale: 1.0, by: vec2(0.0, 12.0 * (1.0 - new)), seen: new },
+        )
     }
 
     /// How far line `k` still is from its place.
@@ -419,6 +594,26 @@ fn broken_rows(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     rows
 }
 
+/// The same number of rows, about as long as each other: no word stands alone in the last one.
+fn balanced_rows(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
+    let mut rows = broken_rows(text, |s| wide(s) <= room);
+    if rows.len() < 2 {
+        return rows;
+    }
+    let (mut low, mut high) = (0.0, room);
+    for _ in 0..6 {
+        let mid = (low + high) / 2.0;
+        let tried = broken_rows(text, |s| wide(s) <= mid);
+        // One long word may be wider than that.
+        if tried.len() == rows.len() && tried.iter().all(|r| wide(r) <= mid) {
+            (rows, high) = (tried, mid);
+        } else {
+            low = mid;
+        }
+    }
+    rows
+}
+
 /// The words fade out at the top, and before they reach the bar.
 struct Mask {
     view: Rect,
@@ -438,27 +633,30 @@ fn smooth(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// One line of the song, letter by letter: lit up to where it is sung, the word being sung
+/// One text of a line, letter by letter: lit up to where it is sung, the word being sung
 /// a little higher, and everything of it faded by the mask.
-fn draw(p: &Painter, look: &Look, b: &Block, place: Rect, size: f32, ink: &Ink, mask: &Mask) {
+fn draw(p: &Painter, look: &Look, (b, right): (&Piece, bool), line: Rect, ink: &Ink, mask: &Mask, way: Way) {
     const EDGE: f32 = 14.0;
-    const LIFT: f32 = 3.0;
+    let lift_by = b.size * 0.1;
     let grown = 1.0 + (GROWN - 1.0) * smooth(0.0, 1.0, ink.grown);
-    let anchor = if b.right { place.right_center() } else { place.left_center() };
-    let waiting = 0.58;
+    let anchor = if right { line.right_center() } else { line.left_center() };
+    let place = Rect::from_min_size(pos2(line.left(), line.top() + b.top), vec2(line.width(), b.height));
+    let corner = if right { place.right_top() } else { place.left_top() };
+    // Small letters need more light to be read.
+    let waiting = if b.second { 0.66 } else { 0.58 };
     let bright = |lit: f32| waiting + (1.0 - waiting) * lit;
     let letters: usize = b.rows.iter().map(|r| r.chars().count()).sum();
     let height = place.height() / b.rows.len().max(1) as f32;
     let mut before = 0;
     for (k, row) in b.rows.iter().enumerate() {
-        let g = p.layout_no_wrap(kit::visual(row).into_owned(), fonts::semi(size), Color32::WHITE);
+        let g = p.layout_no_wrap(kit::visual(row).into_owned(), fonts::semi(b.size), Color32::WHITE);
         let wide = g.size().x;
         let count = row.chars().count();
         // How far into this row the voice is, in points from where it starts.
         let front = ink.sung.map(|s| ((s * letters as f32 - before as f32) / count.max(1) as f32).clamp(0.0, 1.05) * (wide + EDGE));
         before += count;
         let y = place.top() + (k as f32 + 0.5) * height - g.size().y / 2.0;
-        let left = if b.right { place.right() - wide } else { place.left() };
+        let left = if right { place.right() - wide } else { place.left() };
         let words = word_spans(&g);
         let mut out = Arc::unwrap_or_clone(g);
         for r in &mut out.rows {
@@ -466,7 +664,7 @@ fn draw(p: &Painter, look: &Look, b: &Block, place: Rect, size: f32, ink: &Ink, 
             let row = Arc::make_mut(&mut r.row);
             for v in &mut row.visuals.mesh.vertices {
                 let x = shift.x + v.pos.x;
-                let along = |x: f32| if b.right { wide - x } else { x };
+                let along = |x: f32| if b.rtl { wide - x } else { x };
                 let mut lit = ink.lit;
                 let mut lift = 0.0;
                 if let Some(front) = front {
@@ -474,17 +672,18 @@ fn draw(p: &Painter, look: &Look, b: &Block, place: Rect, size: f32, ink: &Ink, 
                     let sung = ((front - along(x)) / EDGE).clamp(0.0, 1.0);
                     lit = sung * ink.lit - (1.0 - sung) * 0.48 * ink.lit;
                     if let Some((a, z)) = words.iter().find(|w| x >= w.0 - 1.0 && x <= w.1 + 1.0) {
-                        let (from, to) = if b.right { (wide - z, wide - a) } else { (*a, *z) };
+                        let (from, to) = if b.rtl { (wide - z, wide - a) } else { (*a, *z) };
                         let part = (front - from) / (to - from).max(1.0);
-                        lift = LIFT * smooth(0.0, 0.3, part) * (1.0 - smooth(1.0, 1.7, part));
+                        lift = lift_by * smooth(0.0, 0.3, part) * (1.0 - smooth(1.0, 1.7, part));
                     }
                 }
                 let at = pos2(left + x, y + shift.y + v.pos.y - lift);
                 let at = anchor + (at - anchor) * grown;
+                let at = corner + (at - corner) * way.scale + way.by;
                 v.pos = pos2(at.x - left - shift.x, at.y - y - shift.y);
-                v.color = v.color.gamma_multiply((bright(lit) * mask.at(at.y)).clamp(0.0, 1.0));
+                v.color = v.color.gamma_multiply((bright(lit) * mask.at(at.y) * way.seen).clamp(0.0, 1.0));
             }
-            row.visuals.mesh_bounds = row.visuals.mesh_bounds.expand2(vec2(wide * 0.1 + 4.0, 12.0));
+            row.visuals.mesh_bounds = row.visuals.mesh_bounds.expand2(vec2(wide * 0.1 + 4.0 + way.by.x.abs(), 12.0 + way.by.y.abs()));
         }
         paint(p, pos2(left, y), out, look.text, ink.soft);
     }
@@ -561,6 +760,33 @@ mod tests {
         assert_eq!(broken_rows("one two  three four", |s| s.len() <= 9), ["one two", "three", "four"]);
         assert_eq!(broken_rows("unbreakable", |_| false), ["unbreakable"]);
         assert!(broken_rows("  ", |_| true).is_empty());
+        let wide = |s: &str| s.len() as f32;
+        assert_eq!(balanced_rows("one two three four five", 20.0, wide), ["one two three", "four five"]);
+        assert_eq!(balanced_rows("a unbreakable", 11.0, wide), ["a", "unbreakable"]);
+        assert_eq!(balanced_rows("one", 20.0, wide), ["one"]);
+    }
+
+    #[test]
+    fn a_line_keeps_its_height_when_the_language_changes() {
+        let piece = |top: f32, size: f32| Piece { rows: vec![], size, top, height: size, wide: 50.0, rtl: false, second: size < 30.0 };
+        let block = |k: usize, high: f32, at: f32, right: bool| Block { original: piece(at, if at > 9.0 { 18.0 } else { 30.0 }), translated: None, top: k as f32 * high, height: high, right };
+        let from = From { lyrics: 1, width: 300, letters: 0, translation: None, original_large: false };
+        let old = Broken { from, lines: (0..5).map(|k| block(k, 50.0, 9.0, false)).collect() };
+        let new = Broken { from, lines: (0..5).map(|k| block(k, 80.0, 45.0, true)).collect() };
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0));
+        let mut s = Sheet { way: vec![7.0; 5], ..Default::default() };
+        s.turn(1.0, &old, &new, 2, true);
+        assert_eq!(s.turned.as_ref().unwrap().by, [24.0, -6.0, -36.0, -66.0, -96.0]);
+        let (way, translated) = s.ways(2, 2, 1.0, &new.lines[2], view);
+        // Its left edge begins where it was: at the left, as large as before.
+        assert_eq!((way.scale, translated.seen), (30.0 / 18.0, 0.0));
+        assert!((300.0 - 50.0 * way.scale + way.by.x).abs() < 0.01);
+        let (way, translated) = s.ways(2, 2, 3.0, &new.lines[2], view);
+        assert_eq!((way.scale, way.by, translated.seen), (1.0, vec2(0.0, 0.0), 1.0));
+        // Scrolled to the middle of a line: it stays in the middle of that line.
+        s.free = Some(125.0);
+        s.turn(5.0, &old, &new, 0, false);
+        assert_eq!((s.free, s.turned.is_none()), (Some(200.0), true));
     }
 
     #[test]

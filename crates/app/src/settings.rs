@@ -22,11 +22,15 @@ pub struct Settings {
     pub stay: bool,
     /// Our own buttons to close and size the window. `None`: where the desktop has none.
     pub buttons: Option<bool>,
+    /// The language somebody last read lyrics in, which then stands first.
+    pub language: String,
+    /// With a translation on, the original is the large text.
+    pub original_large: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "Catppuccin Mocha".into(), accent: "Peach".into(), glass: Glass::default(), moving: true, stay: true, buttons: None }
+        Settings { theme: "Catppuccin Mocha".into(), accent: "Peach".into(), glass: Glass::default(), moving: true, stay: true, buttons: None, language: String::new(), original_large: false }
     }
 }
 

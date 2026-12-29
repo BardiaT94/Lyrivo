@@ -20,13 +20,14 @@ use crate::rows::Rows;
 use crate::pictures::Pictures;
 use crate::settings::{Saver, Settings};
 use crate::theme::{self, GLASSES, Glass, Look, Panel, color};
-use crate::{fonts, system};
+use crate::{fonts, keeping, system};
 
 const GAP: f32 = 10.0;
 const SIDE: f32 = 240.0;
 const BAR: f32 = 103.0;
-/// The line above the page with the window's buttons.
-const STRIP: f32 = 30.0;
+/// The line at the top of the page with the window's buttons, and the room they take there.
+const STRIP: f32 = 40.0;
+pub const BUTTONS: f32 = 122.0;
 /// From one song's light to the next, in seconds.
 const FADE: f64 = 0.5;
 
@@ -222,15 +223,14 @@ impl App {
         edges(&ctx, all);
         let inner = all.shrink(GAP);
         let side = Rect::from_min_size(inner.min, vec2(SIDE, inner.height()));
-        // Where the desktop gives the window no buttons, ours stand above the page.
-        let strip = if self.settings.buttons.unwrap_or(self.bare) { STRIP } else { 0.0 };
-        let page = Rect::from_min_max(pos2(side.right() + GAP, inner.top() + strip), inner.max);
+        let page = Rect::from_min_max(pos2(side.right() + GAP, inner.top()), inner.max);
         self.panels(ui, all, side, page);
         self.side(ui, side);
-        if strip > 0.0 {
-            self.window_buttons(ui, Rect::from_min_max(pos2(page.left(), all.top()), pos2(all.right(), page.top())));
-        }
         self.page(ui, page);
+        if self.has_buttons() {
+            // Over the lyrics too: they are the window's.
+            self.window_buttons(ui, page);
+        }
         let bar = Rect::from_min_max(
             pos2(page.left() + 26.0, all.bottom() - 26.0 - BAR),
             pos2(page.right() - 20.0, all.bottom() - 26.0),
@@ -309,15 +309,18 @@ impl App {
         ui.painter().add(self.room.shape(all, room, glass::room));
     }
 
-    /// Minimize, maximize and close, with room beside them to move the window by.
-    fn window_buttons(&mut self, ui: &Ui, r: Rect) {
+    /// Where the desktop gives the window no buttons, ours stand in the corner of the page.
+    pub fn has_buttons(&self) -> bool {
+        self.settings.buttons.unwrap_or(self.bare)
+    }
+
+    /// Minimize, maximize and close.
+    fn window_buttons(&mut self, ui: &Ui, page: Rect) {
         let look = self.look;
-        grip(ui, r, "strip");
-        let mid = r.center().y + 2.0;
         for (k, (icon, name)) in [(icons::CLOSE, "Close"), (icons::MAXIMIZE, "Maximize"), (icons::MINIMIZE, "Minimize")].into_iter().enumerate() {
-            let b = Rect::from_center_size(pos2(r.right() - 26.0 - k as f32 * 36.0, mid), vec2(34.0, 28.0));
+            let b = Rect::from_center_size(pos2(page.right() - 26.0 - k as f32 * 36.0, page.top() + 24.0), vec2(34.0, 30.0));
             let press = kit::press(ui, b, name, name);
-            kit::fill(ui.painter(), b, 14.0, look.veil(0.14 * kit::warmth(ui, &press)));
+            kit::fill(ui.painter(), b, 15.0, look.veil(0.14 * kit::warmth(ui, &press)));
             kit::icon(ui.painter(), icon, b.center(), 18.0, if press.hovered() { look.text } else { look.sub });
             kit::focus(ui, &look, &press, 14.0);
             if press.clicked() {
@@ -480,6 +483,10 @@ impl App {
         if let Command::Play(o) = &c {
             self.demo.order(o);
         }
+        #[cfg(feature = "demo")]
+        if let Command::Translate(to) = &c {
+            self.demo.translate(to.as_deref());
+        }
         if let Some(b) = &self.backend {
             b.send(c);
         }
@@ -500,17 +507,24 @@ impl App {
         if seen.height() < 1.0 {
             return;
         }
+        // The songs pass under the line with the window's buttons, not through it.
+        let strip = if self.has_buttons() { STRIP } else { 0.0 };
+        let whole = page;
+        let page = page.with_min_y(page.top() + strip);
+        if strip > 0.0 {
+            grip(ui, whole.with_max_y(page.top()).intersect(seen), "strip");
+        }
+        let line = ui.painter().with_clip_rect(seen);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page).id_salt("page"));
-        ui.set_clip_rect(seen);
+        ui.set_clip_rect(seen.intersect(page));
         #[allow(unused_mut)]
         let mut area = egui::ScrollArea::vertical().id_salt(&self.page).auto_shrink(false);
         #[cfg(feature = "demo")]
         if let Some(y) = self.demo.scroll() {
             area = area.vertical_scroll_offset(y);
         }
-        #[allow(unused)]
         let shown = area.show(&mut ui, |ui| {
-            let mut at = ui.max_rect().min + vec2(28.0, 24.0);
+            let mut at = ui.max_rect().min + vec2(28.0, if strip > 0.0 { 6.0 } else { 24.0 });
             let width = (page.width() - 56.0).min(1280.0 - 56.0);
             if !self.back.is_empty() && !self.page.main() {
                 let look = self.look;
@@ -532,6 +546,9 @@ impl App {
             // The last row can be scrolled clear of the bar.
             ui.allocate_rect(Rect::from_min_max(at, pos2(at.x + width, bottom + 160.0)), Sense::hover());
         });
+        if strip > 0.0 && shown.state.clamped_offset().y > 1.0 {
+            line.hline(page.left() + 1.0..=page.right() - 1.0, page.top(), egui::Stroke::new(1.0, self.look.veil(0.10)));
+        }
         #[cfg(feature = "demo")]
         self.demo.scrolls(shown.content_size.y - page.height());
     }
@@ -592,13 +609,15 @@ impl App {
         self.rows(ui, pos2(at.x, y), width, "songs", &songs.tracks, Rows { list: Some(id), shared, ..Default::default() })
     }
 
-    /// What a setting is now, at the right end of its line; a click opens the choices.
-    fn chosen(&mut self, ui: &Ui, right_top: egui::Pos2, icon: Icon, name: &str, menu: Menu) {
+    /// What a setting is now, at the right end of its line; a click opens the choices. It
+    /// says how wide that is.
+    fn chosen(&mut self, ui: &Ui, right_top: egui::Pos2, icon: Icon, name: &str, menu: Menu) -> f32 {
         let wide = kit::chip_size(ui, name).x + 24.0;
         let (r, clicked) = kit::chip(ui, &self.look, right_top - vec2(wide, 0.0), Some(icon), name);
         if clicked {
             self.open_menu(menu, r);
         }
+        wide
     }
 
     /// Who is signed in here, one of them on; how to change to another, and how to leave.
@@ -660,9 +679,16 @@ impl App {
             ui.painter().text(pos2(at.x, y + 30.0), Align2::LEFT_TOP, s, fonts::semi(19.0), look.text);
             y + 30.0 + 26.0 + 10.0
         };
-        let option = |ui: &Ui, y: f32, name: &str, note: &str| {
+        // The line under a name goes on in more rows where what stands beside it leaves little
+        // room. It says how high all of it is.
+        let option = |ui: &Ui, y: f32, name: &str, note: &str, beside: f32| {
             kit::line(ui.painter(), pos2(at.x, y + 19.0), width, name, fonts::semi(14.0), look.text);
-            kit::line(ui.painter(), pos2(at.x, y + 38.0), width - 250.0, note, fonts::body(12.5), look.sub);
+            let bottom = kit::lines(ui.painter(), pos2(at.x, y + 30.0), width - beside - 16.0, 4, note, &fonts::body(12.5), look.sub);
+            (bottom - y + 10.0).max(56.0)
+        };
+        let choice = |ui: &Ui, y: f32, id: &str, name: &str, note: &str, names: &[&str], now: usize| {
+            let (r, picked) = kit::segments(ui, &look, id, (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), names, now);
+            (picked, option(ui, y, name, note, r.width()))
         };
 
         y = heading(ui, y, "Look");
@@ -671,24 +697,22 @@ impl App {
         } else {
             "This computer's graphics driver is too old for glass."
         };
-        option(ui, y, "Glass", note);
         let now = GLASSES.iter().position(|g| g.0 == self.glass()).unwrap_or(0);
-        let (_, picked) = kit::segments(ui, &look, "glass", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &GLASSES.map(|g| g.1), now);
+        let (picked, high) = choice(ui, y, "glass", "Glass", note, &GLASSES.map(|g| g.1), now);
         if let Some(k) = picked {
             self.change(&ctx, |s| s.glass = GLASSES[k].0);
         }
-        y += 56.0;
+        y += high;
 
-        option(ui, y, "Moving lyrics", "Words light up as they are sung");
-        let (_, picked) = kit::segments(ui, &look, "moving", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["On", "Off"], !self.settings.moving as usize);
+        let (picked, high) = choice(ui, y, "moving", "Moving lyrics", "Words light up as they are sung", &["On", "Off"], !self.settings.moving as usize);
         if let Some(k) = picked {
             self.change(&ctx, |s| s.moving = k == 0);
         }
-        y += 56.0;
+        y += high;
 
         let own = color(theme::find(&self.settings.theme).accent);
         let names = std::iter::once(("", own)).chain(ACCENTS.map(|(name, c)| (name, color(c))));
-        option(ui, y, "Color", if self.settings.accent.is_empty() { "The theme's own" } else { &self.settings.accent });
+        option(ui, y, "Color", if self.settings.accent.is_empty() { "The theme's own" } else { &self.settings.accent }, 0.0);
         let mut picked = None;
         // Beside the words, or in rows below them where the window is narrow.
         let beside = width >= 15.0 * 36.0 + 120.0;
@@ -714,31 +738,48 @@ impl App {
         y += if beside { 56.0 } else { 60.0 + 15usize.div_ceil(in_row) as f32 * 36.0 };
 
         y = heading(ui, y, "Playing");
-        option(ui, y, "Add list", "Where one click on Add puts a song");
         let name = self.now.add_list.as_ref().map_or("Choose one".to_owned(), |a| a.title.clone());
-        self.chosen(ui, pos2(at.x + width, y + 9.0), icons::PIN, &name, Menu::AddList);
-        y += 56.0;
-        option(ui, y, "Sleep timer", "The music fades out and stops");
+        let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::PIN, &name, Menu::AddList);
+        y += option(ui, y, "Add list", "Where one click on Add puts a song", wide);
         let name = self.stops_in().map_or("Off".to_owned(), |s| format!("Stops {s}"));
-        self.chosen(ui, pos2(at.x + width, y + 9.0), icons::MOON, &name, Menu::Sleep);
-        y += 56.0;
+        let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::MOON, &name, Menu::Sleep);
+        y += option(ui, y, "Sleep timer", "The music fades out and stops", wide);
+
+        if let Some(room) = self.now.room {
+            y = heading(ui, y, "Data");
+            let name = keeping::CHOICES.iter().find(|c| c.0 == room.most_mb).map_or("", |c| c.1);
+            let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::KEEP, name, Menu::Keep);
+            let note = if room.most_mb == 0 {
+                "Every song comes from the internet each time".to_owned()
+            } else {
+                format!("What you have heard plays again without the internet. Now: {}", keeping::used(&room))
+            };
+            y += option(ui, y, "Songs kept here", &note, wide);
+            if room.bytes > 0 {
+                let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::DELETE, "Delete all", Menu::Forget);
+                y += option(ui, y, "Free the space", "The songs come from the internet again when you play them", wide);
+            }
+            let (picked, high) = choice(ui, y, "saver", "Save data", "Lower quality, and no more of a song than you hear", &["On", "Off"], !room.saver as usize);
+            if let Some(k) = picked {
+                self.ask(Command::SaveData(k == 0));
+            }
+            y += high;
+        }
 
         y = heading(ui, y, "Window");
         let note = if self.now.tray { "An icon in the tray brings the window back" } else { "This desktop has no tray: closing the window stops the music" };
-        option(ui, y, "When you close it", note);
-        let (_, picked) = kit::segments(ui, &look, "stay", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["Keep playing", "Quit"], !self.settings.stay as usize);
+        let (picked, high) = choice(ui, y, "stay", "When you close it", note, &["Keep playing", "Quit"], !self.settings.stay as usize);
         if let Some(k) = picked {
             self.change(&ctx, |s| s.stay = k == 0);
         }
-        y += 56.0;
+        y += high;
         if !cfg!(target_os = "macos") {
-            option(ui, y, "Window buttons", "Close, maximize and minimize, above the page");
-            let hidden = !self.settings.buttons.unwrap_or(self.bare) as usize;
-            let (_, picked) = kit::segments(ui, &look, "buttons", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["Show", "Hide"], hidden);
+            let hidden = !self.has_buttons() as usize;
+            let (picked, high) = choice(ui, y, "buttons", "Window buttons", "Close, maximize and minimize, in the corner", &["Show", "Hide"], hidden);
             if let Some(k) = picked {
                 self.change(&ctx, |s| s.buttons = Some(k == 0));
             }
-            y += 56.0;
+            y += high;
         }
 
         y = heading(ui, y, "Account");
@@ -778,7 +819,7 @@ impl App {
 }
 
 /// A place to move the window by; a double click makes it as large as the screen.
-fn grip(ui: &Ui, r: Rect, name: &str) {
+pub fn grip(ui: &Ui, r: Rect, name: &str) {
     let r = ui.interact(r, ui.scope_id().with(name), Sense::click_and_drag());
     if r.drag_started() {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);

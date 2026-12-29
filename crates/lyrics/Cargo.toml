@@ -9,4 +9,12 @@ publish.workspace = true
 model.workspace = true
 anyhow.workspace = true
 serde.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip", "http2", "query"] }
+serde_json.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip", "http2", "query", "form"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# reqwest would ask Android for its certificates through a Java library; these are Mozilla's.
+webpki-root-certs = "1"

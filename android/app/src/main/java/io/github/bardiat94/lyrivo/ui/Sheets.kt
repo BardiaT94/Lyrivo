@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import io.github.bardiat94.lyrivo.Ask
 import io.github.bardiat94.lyrivo.Deck
 import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Settings
 import io.github.bardiat94.lyrivo.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -114,6 +116,9 @@ fun Sheets(under: GraphicsLayer) {
                 is Sheet.Pick -> PickSheet(sheet.song)
                 is Sheet.Details -> DetailsSheet(sheet.song)
                 Sheet.Sleep -> SleepSheet()
+                Sheet.Language -> LanguageSheet()
+                Sheet.Keep -> KeepSheet()
+                Sheet.Forget -> ForgetSheet()
                 Sheet.AddList -> AddListSheet()
                 Sheet.Countries -> CountriesSheet()
                 Sheet.NewList -> Column { SheetTitle("New playlist"); NewList(null) }
@@ -246,6 +251,60 @@ private fun SleepSheet() = Column {
     SheetTitle("Stop the music", stopsIn(deck)?.let { "It stops $it." } ?: "It fades out and stops.")
     val all = listOf("In 15 minutes" to { Ask.sleepIn(15) }, "In 30 minutes" to { Ask.sleepIn(30) }, "In an hour" to { Ask.sleepIn(60) }, "After this song" to { Ask.sleepAfterSong() }, "Never" to { Ask.sleepNever() })
     all.forEachIndexed { k, (name, press) -> Item(null, name, on = k == 3 && deck.stopsAfterSong || k == 4 && stopsIn(deck) == null) { press(); ui.sheet = null } }
+}
+
+@Composable
+private fun KeepSheet() = Column(Modifier.verticalScroll(rememberScrollState())) {
+    val ui = LocalUi.current
+    val room = Now.room ?: return@Column
+    SheetTitle("Keep at most", "Now: ${room.used}. The songs heard longest ago go first.")
+    room.choices.forEach { c -> Item(null, c.name, on = c.mb == room.mostMb) { Ask.keepSongs(c.mb); ui.sheet = null } }
+}
+
+@Composable
+private fun ForgetSheet() = Column {
+    val ui = LocalUi.current
+    SheetTitle("Delete all songs kept here?", Now.room?.used)
+    Item(Icons.Tick, "Delete them") { Ask.forgetSongs(); ui.sheet = null }
+    Item(Icons.Close, "Leave them here") { ui.sheet = null }
+}
+
+@Composable
+private fun LanguageSheet() {
+    val ui = LocalUi.current
+    val look = look
+    val now = Now.translation
+    // They keep their places while the sheet is open.
+    val all = remember { languages() }
+    LazyColumn(Modifier.fillMaxHeight(0.72f)) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp).press(RoundedCornerShape(18.dp), deep = false) { Ask.translate(null); ui.sheet = null }.background(look.chosen).padding(horizontal = 12.dp, vertical = 8.dp),
+                Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+            ) {
+                Drawn(Icons.Words, look.accentText)
+                Column(Modifier.weight(1f)) {
+                    Words("Original words", semi(16f))
+                    Words(sungIn(now), body(13f))
+                }
+                if (now == null) Drawn(Icons.Tick, look.accentText, 22.dp)
+            }
+        }
+        if (now != null) item {
+            // With large letters the choice goes under its name.
+            FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp), Arrangement.SpaceBetween, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Words("Large text", semi(16f), lines = 1)
+                Choice(listOf("Translation", "Original"), if (Settings.originalLarge) 1 else 0) { Settings.originalLarge(it == 1) }
+            }
+        }
+        item {
+            Column(Modifier.padding(horizontal = 12.dp).padding(top = 16.dp, bottom = 8.dp)) {
+                Words("Translate this song to", semi(19f))
+                Words("Its words go to Google Translate for that.", body(14f), look.sub)
+            }
+        }
+        items(all, key = { it.code }) { l -> Item(null, l.name, on = l.code == now?.lang) { translate(l); ui.sheet = null } }
+    }
 }
 
 @Composable

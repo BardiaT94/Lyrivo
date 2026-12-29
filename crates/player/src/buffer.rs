@@ -31,6 +31,8 @@ struct State {
 }
 
 struct Shared {
+    /// Blocks further than this from the one being read are left for later.
+    ahead: Option<usize>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -53,7 +55,19 @@ impl Shared {
                 }
                 let missing = |b: &Block| matches!(b, Block::Missing);
                 let from = s.wanted.min(s.blocks.len());
-                let Some(i) = s.blocks[from..].iter().position(missing).map(|i| i + from).or_else(|| s.blocks.iter().position(missing)) else { return };
+                let next = s.blocks[from..].iter().position(missing).map(|i| i + from);
+                let next = match self.ahead {
+                    None => next.or_else(|| s.blocks.iter().position(missing)),
+                    Some(most) => next.filter(|i| *i <= from + most),
+                };
+                let Some(i) = next else {
+                    if self.ahead.is_none() || !s.blocks.iter().any(missing) {
+                        return;
+                    }
+                    // Until somebody has listened further.
+                    drop(self.changed.wait(s).unwrap());
+                    continue;
+                };
                 s.blocks[i] = Block::Coming;
                 i
             };
@@ -85,9 +99,9 @@ impl Shared {
 pub(crate) struct Blocks(Arc<Shared>);
 
 impl Blocks {
-    pub fn new(count: usize, fetch: FetchBlock) -> io::Result<Self> {
+    pub fn new(count: usize, fetch: FetchBlock, ahead: Option<usize>) -> io::Result<Self> {
         let state = State { blocks: (0..count).map(|_| Block::Missing).collect(), wanted: 0, error: None, closed: false };
-        let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new() });
+        let shared = Arc::new(Shared { ahead, state: Mutex::new(state), changed: Condvar::new() });
         for _ in 0..WORKERS.min(count) {
             let (shared, fetch) = (shared.clone(), fetch.clone());
             std::thread::Builder::new().name("fetch".into()).spawn(move || shared.work(&fetch))?;
@@ -98,7 +112,10 @@ impl Blocks {
     /// Block `i`, once it is here.
     pub fn get(&self, i: usize) -> io::Result<Arc<[u8]>> {
         let mut s = self.0.state.lock().unwrap();
-        s.wanted = i;
+        if s.wanted != i {
+            s.wanted = i;
+            self.0.changed.notify_all();
+        }
         loop {
             if let Block::Here(data) = &s.blocks[i] {
                 return Ok(data.clone());
@@ -133,14 +150,14 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub fn new(size: u64, fetch: crate::FetchRange) -> io::Result<Self> {
+    pub fn new(size: u64, fetch: crate::FetchRange, ahead: impl Fn(usize) -> Option<usize>) -> io::Result<Self> {
         let count = if size == 0 { 0 } else { block_of(size - 1) + 1 };
         let block = move |i: usize| {
             let (from, to) = (start_of(i), start_of(i + 1).min(size) - 1);
             let got = fetch(from, to)?;
             if got.len() as u64 == to - from + 1 { Ok(got) } else { Err("a block came back too short".into()) }
         };
-        Ok(Self { blocks: Blocks::new(count, Arc::new(block))?, size, pos: 0 })
+        Ok(Self { blocks: Blocks::new(count, Arc::new(block), ahead(count))?, size, pos: 0 })
     }
 }
 
@@ -193,7 +210,7 @@ mod tests {
         for size in [0, 1, FIRST as usize, FIRST as usize + 1, 1_000_000] {
             let data = file(size);
             let d = data.clone();
-            let mut r = Reader::new(size as u64, Arc::new(move |a, b| Ok(d[a as usize..=b as usize].to_vec()))).unwrap();
+            let mut r = Reader::new(size as u64, Arc::new(move |a, b| Ok(d[a as usize..=b as usize].to_vec())), |_| None).unwrap();
             let mut all = Vec::new();
             r.read_to_end(&mut all).unwrap();
             assert!(all == *data);
@@ -211,7 +228,33 @@ mod tests {
         let (data, failed) = (file(1000), AtomicU32::new(0));
         let fetch: crate::FetchRange = Arc::new(move |a, b| if failed.fetch_add(1, Ordering::Relaxed) == 0 { Err("lost".into()) } else { Ok(data[a as usize..=b as usize].to_vec()) });
         let mut all = Vec::new();
-        Reader::new(1000, fetch).unwrap().read_to_end(&mut all).unwrap();
+        Reader::new(1000, fetch, |_| None).unwrap().read_to_end(&mut all).unwrap();
         assert_eq!(all.len(), 1000);
+    }
+
+    #[test]
+    fn no_more_is_fetched_than_somebody_hears() {
+        let fetched = Arc::new(Mutex::new(vec![]));
+        let f = fetched.clone();
+        let fetch = move |i: usize| {
+            f.lock().unwrap().push(i);
+            Ok(vec![i as u8])
+        };
+        let blocks = Blocks::new(20, Arc::new(fetch), Some(3)).unwrap();
+        // Long enough for all twenty, if they were wanted.
+        let settled = || {
+            std::thread::sleep(Duration::from_millis(80));
+            let mut all = fetched.lock().unwrap().clone();
+            all.sort();
+            all
+        };
+        assert_eq!(settled(), [0, 1, 2, 3]);
+        assert_eq!(*blocks.get(2).unwrap(), [2]);
+        assert_eq!(settled(), [0, 1, 2, 3, 4, 5]);
+        // A jump: what was passed over stays where it is.
+        assert_eq!(*blocks.get(15).unwrap(), [15]);
+        assert_eq!(settled(), [0, 1, 2, 3, 4, 5, 15, 16, 17, 18]);
+        assert_eq!(*blocks.get(19).unwrap(), [19]);
+        assert_eq!(settled().len(), 11);
     }
 }

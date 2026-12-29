@@ -364,6 +364,13 @@ extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_themes(mut env: JNIEnv
     answer(&mut env, r, std::ptr::null_mut())
 }
 
+/// The languages lyrics can be translated to: Google's code, the language's own name, the English one.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_languages(mut env: JNIEnv, _: JClass) -> jstring {
+    let r = serde_json::to_string(&lyrivo_core::LANGUAGES[..]).map_err(anyhow::Error::from).and_then(|s| Ok(env.new_string(s)?.into_raw()));
+    answer(&mut env, r, std::ptr::null_mut())
+}
+
 /// The television's side of signing in through the phone, while its number is on the screen.
 struct Waiting {
     port: u16,

@@ -64,6 +64,11 @@ pub enum Ask {
     SleepIn { minutes: u64 },
     SleepAfterSong,
     SleepNever,
+    KeepSongs { mb: u32 },
+    ForgetSongs,
+    SaveData { on: bool },
+    /// The lyrics of the song that is on: without `to`, as they are sung.
+    Translate { to: Option<String> },
     /// To the playlist for one tap, or to `list`.
     Add { song: Track, list: Option<String> },
     TakeOut { song: String, list: Option<String> },
@@ -118,6 +123,10 @@ impl Ask {
             Ask::SleepIn { minutes } => play(Order::Sleep(Some(Sleep::In(Duration::from_secs(minutes * 60))))),
             Ask::SleepAfterSong => play(Order::Sleep(Some(Sleep::AfterSong))),
             Ask::SleepNever => play(Order::Sleep(None)),
+            Ask::KeepSongs { mb } => Some(Command::KeepSongs(mb)),
+            Ask::ForgetSongs => Some(Command::ForgetSongs),
+            Ask::SaveData { on } => Some(Command::SaveData(on)),
+            Ask::Translate { to } => Some(Command::Translate(to)),
             Ask::Add { song, list } => edit(Edit::Add { list: add_list(list)?, song }),
             Ask::TakeOut { song, list } => edit(Edit::TakeOut { list: add_list(list)?, song }),
             Ask::NewList { title, song } => edit(Edit::NewList { title, song }),

@@ -2885,6 +2885,9 @@ dependencies = [
  "model",
  "reqwest",
  "serde",
+ "serde_json",
+ "tokio",
+ "webpki-root-certs",
 ]
 
 [[package]]

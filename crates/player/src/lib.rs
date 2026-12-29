@@ -45,7 +45,12 @@ pub struct Source {
     pub media: Media,
     /// dB above the usual loudness: such a song is turned down by that much.
     pub loudness_db: Option<f32>,
+    /// How many ms are fetched before they are heard; `None` for all of the song at once.
+    /// What nobody listens to is then not fetched either.
+    pub ahead_ms: Option<u64>,
+    pub length_ms: u64,
 }
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -243,14 +248,17 @@ fn card_rate(device: &cpal::Device, rate: u32, channels: usize) -> anyhow::Resul
 
 fn play(source: Source, from_ms: u64, shared: &Arc<Shared>, commands: &Receiver<Command>) -> anyhow::Result<()> {
     let failure: Box<dyn Fn() -> Option<String>>;
+    let (ahead_ms, length_ms) = (source.ahead_ms, source.length_ms.max(1));
+    // The same in blocks, where the song has `count` of them.
+    let ahead = |count: usize| ahead_ms.map(|ms| (count as u64 * ms).div_ceil(length_ms) as usize);
     let opened: anyhow::Result<Box<dyn Decode>> = match source.media {
         Media::File { size, opus, fetch } => {
-            let reader = Reader::new(size, fetch)?;
+            let reader = Reader::new(size, fetch, ahead)?;
             failure = Box::new(reader.blocks.failure());
             FileDecoder::new(reader, opus).map(|d| Box::new(d) as _)
         }
         Media::Segments { starts, fetch } => {
-            let blocks = Blocks::new(starts.len(), fetch)?;
+            let blocks = Blocks::new(starts.len(), fetch, ahead(starts.len()))?;
             failure = Box::new(blocks.failure());
             SegmentDecoder::new(blocks, starts).map(|d| Box::new(d) as _)
         }

@@ -7,8 +7,10 @@ use std::time::Instant;
 use lyrivo_core::accounts::Accounts;
 use lyrivo_core::backend::{Reading, Snapshot, Who};
 use lyrivo_core::deck::{Deck, Going, Stops};
+use lyrivo_core::keeping::{self, Room};
 use lyrivo_core::pages::{Home, Mix, Sheet};
-use model::{Account, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Track};
+use lyrivo_core::translation::Translating;
+use model::{Account, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Track, Translation};
 use player::queue::Repeat;
 use serde::Serialize;
 
@@ -70,6 +72,9 @@ struct Playing<'a> {
     repeat: Repeat,
     volume: f32,
     lyrics_read: bool,
+    /// The language a translation is on its way in, or did not come in.
+    translating: Option<&'a str>,
+    untranslated: Option<&'a str>,
     stops_after_song: bool,
     /// Seconds until the sleep timer.
     stops_in: Option<u64>,
@@ -127,6 +132,29 @@ struct Looked<'a> {
     all_videos: bool,
 }
 
+/// The songs that stay on the device, and how many there may be.
+#[derive(Serialize)]
+struct Stays {
+    most_mb: u32,
+    saver: bool,
+    some: bool,
+    /// "84 songs, 512 MB".
+    used: String,
+    choices: Vec<Choice>,
+}
+
+#[derive(Serialize)]
+struct Choice {
+    mb: u32,
+    name: &'static str,
+}
+
+impl From<Room> for Stays {
+    fn from(r: Room) -> Self {
+        Stays { most_mb: r.most_mb, saver: r.saver, some: r.bytes > 0, used: keeping::used(&r), choices: keeping::CHOICES.iter().map(|&(mb, name)| Choice { mb, name }).collect() }
+    }
+}
+
 /// A part that may be there and empty: `Some(None)` says that it is gone.
 type Maybe<T> = Option<Option<T>>;
 
@@ -142,6 +170,8 @@ struct News<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     lyrics: Maybe<&'a Lyrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    translation: Maybe<&'a Translation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<&'a [Track]>,
     /// The light is another one: the pictures made of it are old.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -154,6 +184,8 @@ struct News<'a> {
     holding: Maybe<Holding<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     said: Maybe<Said<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room: Option<Stays>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home: Option<FirstPage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +238,8 @@ fn playing(d: &Deck) -> Playing<'_> {
         repeat: d.repeat,
         volume: d.volume,
         lyrics_read: d.lyrics_read,
+        translating: if let Translating::Yes(l) = &d.translating { Some(l) } else { None },
+        untranslated: if let Translating::Failed(l) = &d.translating { Some(l) } else { None },
         stops_after_song: d.stops == Some(Stops::AfterSong),
         stops_in: if let Some(Stops::At(t)) = d.stops { Some(t.saturating_duration_since(Instant::now()).as_secs()) } else { None },
     }
@@ -213,6 +247,7 @@ fn playing(d: &Deck) -> Playing<'_> {
 
 fn same_deck(a: &Deck, b: &Deck) -> bool {
     same_maybe(&a.song, &b.song)
+        && a.translating == b.translating
         && (&a.list, a.going, a.length_ms, a.shuffled, a.repeat, a.volume, a.lyrics_read, a.stops) == (&b.list, b.going, b.length_ms, b.shuffled, b.repeat, b.volume, b.lyrics_read, b.stops)
 }
 
@@ -270,6 +305,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if !same_maybe(&old.deck.lyrics, &new.deck.lyrics) {
         n.lyrics = Some(new.deck.lyrics.as_deref());
     }
+    if !same_maybe(&old.deck.translation, &new.deck.translation) {
+        n.translation = Some(new.deck.translation.as_deref());
+    }
     if !same(&old.deck.next, &new.deck.next) {
         n.next = Some(&new.deck.next);
     }
@@ -285,6 +323,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     }
     if old.news != new.news {
         n.said = Some(new.news.as_ref().map(|s| Said { number: s.number, text: &s.text, undo: s.undo.is_some() }));
+    }
+    if old.room != new.room {
+        n.room = new.room.map(Stays::from);
     }
     if first || !same(&old.home, &new.home) {
         n.home = Some(first_page(&new.home));
@@ -355,6 +396,18 @@ mod tests {
         };
         assert_eq!(told(Some(&at(5000)), &at(5400)), Value::Null);
         assert_eq!(told(Some(&at(5000)), &at(9000))["deck"]["ms"], json!(9000));
+    }
+
+    #[test]
+    fn a_translation_is_told_and_that_it_did_not_come() {
+        let old = Snapshot::default();
+        let mut new = old.clone();
+        new.deck.translating = Translating::Failed("fa".into());
+        assert_eq!(told(Some(&old), &new)["deck"]["untranslated"], json!("fa"));
+        new.deck.translation = Some(Arc::new(Translation { lang: "es".into(), from: "en".into(), lines: vec!["uno".into()] }));
+        assert_eq!(told(Some(&old), &new)["translation"]["lines"], json!(["uno"]));
+        assert_eq!(told(Some(&new), &old)["translation"], Value::Null);
+        assert!(told(Some(&new), &old).as_object().unwrap().contains_key("translation"), "it is said that it went");
     }
 
     #[test]

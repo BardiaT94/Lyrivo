@@ -1,5 +1,8 @@
 //! Lyrics from LRCLIB, a free collection anybody can add to, for songs YouTube Music has no
 //! timed lyrics of. It is asked by title and artist, without anything about the person who listens.
+//! And their translation, by Google: see [`translate`].
+
+pub mod translate;
 
 use std::time::Duration;
 
@@ -13,6 +16,15 @@ const WHO: &str = concat!("Lyrivo/", env!("CARGO_PKG_VERSION"), " (https://githu
 const NEAR_S: f64 = 3.0;
 /// A line that ends the file is sung for this long at most.
 const LAST_LINE_MS: u32 = 8_000;
+
+/// With Mozilla's list of certificates on Android, where the system's is only for Java:
+/// without it reqwest panics there at the first request.
+fn client() -> reqwest::ClientBuilder {
+    let b = reqwest::Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15));
+    #[cfg(target_os = "android")]
+    let b = b.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    b
+}
 
 pub struct Lrclib {
     http: reqwest::Client,
@@ -30,8 +42,7 @@ struct Hit {
 
 impl Lrclib {
     pub fn new() -> anyhow::Result<Lrclib> {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15));
-        Ok(Lrclib { http: http.user_agent(WHO).build()? })
+        Ok(Lrclib { http: client().user_agent(WHO).build()? })
     }
 
     /// The best lyrics for a song; `None` when there are none.

@@ -56,6 +56,9 @@ pub struct Rules {
     pub player_script: PlayerScript,
     /// Audio formats, best first.
     pub itags: Vec<u64>,
+    /// The same for who wants to save data: the smallest that still sounds well first.
+    #[serde(default = "little_itags")]
+    pub little_itags: Vec<u64>,
     pub search_songs: String,
     pub search_videos: String,
     pub mix_prefix: String,
@@ -65,6 +68,11 @@ pub struct Rules {
     pub solver_lib: String,
     #[serde(skip)]
     pub solver_core: String,
+}
+
+/// For a set of rules from before there was a choice.
+fn little_itags() -> Vec<u64> {
+    vec![250, 249, 251, 140, 139]
 }
 
 impl Rules {

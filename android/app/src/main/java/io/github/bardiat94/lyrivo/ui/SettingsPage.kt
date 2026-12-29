@@ -117,6 +117,14 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
     Heading("Playing")
     Option("Add list", "Where one tap on Add puts a song") { Pill(Icons.Pin, Now.addList?.title ?: "Choose one") { ui.sheet = Sheet.AddList } }
     Option("Sleep timer", "The music fades out and stops") { Pill(Icons.Moon, stopsIn(Now.deck)?.let { "Stops $it" } ?: "Off") { ui.sheet = Sheet.Sleep } }
+
+    Now.room?.let { room ->
+        Heading("Data")
+        val note = if (room.mostMb == 0) "Every song comes from the internet each time" else "What you have heard plays again without the internet. Now: ${room.used}"
+        Option("Songs kept here", note) { Pill(Icons.Keep, room.now) { ui.sheet = Sheet.Keep } }
+        if (room.some) Option("Free the space", "The songs come from the internet again when you play them") { Pill(Icons.Delete, "Delete all") { ui.sheet = Sheet.Forget } }
+        Option("Save data", "Lower quality, and no more of a song than you hear") { Choice(listOf("On", "Off"), if (room.saver) 0 else 1) { Ask.saveData(it == 0) } }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
