@@ -93,6 +93,15 @@ impl Pictures {
         }
     }
 
+    /// A picture that comes from nowhere: the demo's.
+    #[cfg(feature = "demo")]
+    pub fn put(&mut self, ctx: &Context, url: &str, img: ColorImage) {
+        for side in SIDES {
+            let t = ctx.load_texture("cover", img.clone(), TextureOptions::LINEAR);
+            self.all.insert((url.to_owned(), side), Cover::Here(t, self.turn));
+        }
+    }
+
     /// The cover at `url`, `side` pixels wide, if it is here.
     pub fn get(&mut self, ctx: &Context, url: &str, side: f32) -> Option<TextureHandle> {
         let key = (url.to_owned(), step(side));
@@ -112,8 +121,10 @@ impl Pictures {
 }
 
 /// A few sizes only, so that one file serves every place that is nearly as large.
+const SIDES: [u32; 4] = [96, 192, 320, 544];
+
 fn step(side: f32) -> u32 {
-    [96, 192, 320, 544].into_iter().find(|s| *s as f32 >= side.floor()).unwrap_or(544)
+    SIDES.into_iter().find(|s| *s as f32 >= side.floor()).unwrap_or(544)
 }
 
 /// Google's image servers make any size: it stands at the end of the address.
@@ -162,8 +173,7 @@ pub async fn serve(line: Arc<Line>, yt: Arc<YouTube>, covers: Arc<Covers>, wake:
     let one = || async {
         loop {
             let (url, side) = line.next().await;
-            let address = sized(&url, side);
-            let answer = match fetch(&address, side, &yt, &covers).await {
+            let answer = match fetch(&url, side, &yt, &covers).await {
                 Ok(img) => Answer::Here(img),
                 Err(e) => {
                     log::info!("a cover did not come: {e:#}");
@@ -178,8 +188,10 @@ pub async fn serve(line: Arc<Line>, yt: Arc<YouTube>, covers: Arc<Covers>, wake:
     futures_util::future::join_all(all).await;
 }
 
-async fn fetch(address: &str, side: u32, yt: &YouTube, covers: &Arc<Covers>) -> anyhow::Result<ColorImage> {
-    let (c, a) = (covers.clone(), address.to_owned());
+/// The cover at `url`, `side` pixels wide.
+pub async fn fetch(url: &str, side: u32, yt: &YouTube, covers: &Arc<Covers>) -> anyhow::Result<ColorImage> {
+    let address = &sized(url, side);
+    let (c, a) = (covers.clone(), address.clone());
     let kept = tokio::task::spawn_blocking(move || c.get(&a).and_then(|b| small(&b, side).ok())).await?;
     if let Some(img) = kept {
         return Ok(img);

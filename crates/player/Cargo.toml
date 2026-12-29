@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
 cpal = { version = "0.18", features = ["realtime"] }
 log = "0.4"
 rtrb = "0.4"

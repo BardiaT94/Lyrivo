@@ -288,6 +288,8 @@ impl Runner {
 
     fn close(&mut self, el: &ActiveEventLoop) {
         if let Some(mut p) = self.parts.take() {
+            p.window.set_visible(false);
+            p.app.close();
             p.painter.destroy();
             drop(p);
         }

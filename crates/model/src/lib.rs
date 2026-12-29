@@ -1,11 +1,29 @@
 //! What the crates pass to each other. No network and no UI here.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub name: String,
     pub id: Option<String>,
+}
+
+/// Somebody who shares a playlist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub picture: Option<String>,
+}
+
+/// When a song came into a playlist, in seconds since 1970, and who put it there, which
+/// YouTube says of shared playlists only.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Added {
+    pub at: Option<u64>,
+    pub by: Option<Arc<Person>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -18,6 +36,8 @@ pub struct Track {
     pub cover: Option<String>,
     /// The entry's own id in a playlist, which removing it needs.
     pub set_id: Option<String>,
+    #[serde(default)]
+    pub added: Added,
 }
 
 impl Track {
@@ -38,6 +58,46 @@ pub struct Playlist {
 pub struct Account {
     pub name: String,
     pub premium: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricsFrom {
+    YouTube,
+    Lrclib,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub text: String,
+    /// The first one of a verse.
+    pub verse: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lyrics {
+    /// In the order they are sung.
+    pub lines: Vec<Line>,
+    /// Without this, only the words of the lines mean anything.
+    pub timed: bool,
+    pub from: LyricsFrom,
+}
+
+/// Lyrics without times. An empty line comes between two verses.
+pub fn plain_lines(text: &str) -> Vec<Line> {
+    let mut verse = true;
+    let mut lines = vec![];
+    for l in text.lines().map(str::trim) {
+        if l.is_empty() {
+            verse = true;
+        } else {
+            lines.push(Line { start_ms: 0, end_ms: 0, text: l.to_owned(), verse });
+            verse = false;
+        }
+    }
+    lines
 }
 
 /// Where a song's sound is. No `Debug`: the addresses are signed and must not reach a log.

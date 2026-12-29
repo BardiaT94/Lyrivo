@@ -39,8 +39,8 @@ cargo build --release
 target/release/probe
 ```
 
-The app itself, `target/release/lyrivo`, shows your playlists so far; it does not play yet. To look at the window
-without an account, with made-up songs in it:
+The app itself, `target/release/lyrivo`, shows your playlists and plays them. To look at the window without an
+account, with made-up songs in it:
 
 ```sh
 cargo run --release -p lyrivo --features demo
@@ -54,8 +54,9 @@ Your sign-in happens on Google's own page and is kept in your system's keyring.
 |---|---|
 | `crates/app` | the app: window, themes, glass, pages |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
-| `crates/player` | fetches, decodes and plays a song |
-| `crates/store` | playlists and covers on disk |
+| `crates/player` | fetches, decodes and plays a song; the queue |
+| `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones |
+| `crates/store` | playlists, lyrics and covers on disk |
 | `crates/login` | the keyring, and asking for the sign-in window |
 | `crates/sign-in` | the sign-in window, a program of its own |
 | `crates/model` | what the others pass to each other |

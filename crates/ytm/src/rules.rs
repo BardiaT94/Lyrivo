@@ -29,6 +29,14 @@ pub struct Device {
     pub os_version: String,
 }
 
+/// A client that only needs its name, and the user agent that belongs to it.
+#[derive(Clone, Deserialize)]
+pub struct App {
+    #[serde(flatten)]
+    pub client: Client,
+    pub ua: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct PlayerScript {
     pub version_page: String,
@@ -44,6 +52,7 @@ pub struct Rules {
     pub music: Client,
     pub web: Client,
     pub visionos: Device,
+    pub android_music: App,
     pub player_script: PlayerScript,
     /// Audio formats, best first.
     pub itags: Vec<u64>,

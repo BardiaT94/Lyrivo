@@ -1,33 +1,61 @@
 //! Made-up songs, and the measuring. Only in builds with the `demo` feature.
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page settings] [--song N]
-//!        [--real] [--open N] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
+//!        [--real [--open N [--start N]] [--volume 0.5]] [--menu]
+//!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
 //! With `--seconds` it warms up for two seconds, measures itself for that long, prints one
 //! line of JSON and closes. `--shot` saves a picture of the window and closes.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
+use egui::{Color32, ColorImage, Context};
+use model::{Line, Link, Lyrics, LyricsFrom, Track};
 use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
+use crate::backend::{Command, Snapshot};
+use crate::deck::{Clock, Deck, Going, Order};
+use crate::icons;
 use crate::light::Light;
 use crate::settings::Settings;
 use crate::theme::{Glass, mix};
-use crate::{fonts, icons, kit};
 
-/// Title, "Artist / Album", seconds, color, shape. As in the design.
-const SONGS: [(&str, &str, f64, u32, usize); 6] = [
-    ("Paper Boats", "Nora Vale / Low Tide", 222.0, 0x6c8fb8, 0),
-    ("Second Summer", "The Lanterns / Second Summer", 205.0, 0xd0a13f, 3),
-    ("کوچه‌ی باران", "مهتاب نیک / شب‌های بلند", 254.0, 0x5f9e8f, 2),
-    ("Glass Elevator", "Mira Sol / Floors", 241.0, 0xa86f9c, 4),
-    ("Letters Home", "Nora Vale / Low Tide", 263.0, 0x7e86c4, 1),
-    ("چراغ آخر", "آوای شهر / ایستگاه", 231.0, 0xb85f63, 2),
+/// Title, artist, album, seconds, color, shape. As in the design.
+const SONGS: [(&str, &str, &str, u32, u32, usize); 6] = [
+    ("Paper Boats", "Nora Vale", "Low Tide", 222, 0x6c8fb8, 0),
+    ("Second Summer", "The Lanterns", "Second Summer", 205, 0xd0a13f, 3),
+    ("کوچه‌ی باران", "مهتاب نیک", "شب‌های بلند", 254, 0x5f9e8f, 2),
+    ("Glass Elevator", "Mira Sol", "Floors", 241, 0xa86f9c, 4),
+    ("Letters Home", "Nora Vale", "Low Tide", 263, 0x7e86c4, 1),
+    ("چراغ آخر", "آوای شهر", "ایستگاه", 231, 0xb85f63, 2),
+];
+/// The first song's lines: when, words, for how long, in seconds.
+const LINES: [(u32, &str, u32); 20] = [
+    (14, "I folded up the morning news", 5),
+    (19, "And set it on the stream", 5),
+    (24, "A little boat of yesterdays", 6),
+    (30, "To carry half a dream", 7),
+    (46, "The river never asked my name", 6),
+    (52, "It only took it slow", 5),
+    (57, "Past every light I left turned on", 6),
+    (63, "And every place I know", 8),
+    (78, "So let the paper boats go", 7),
+    (85, "Let them drift, let them fold", 7),
+    (92, "What the water wants to keep", 6),
+    (98, "Was never mine to hold", 9),
+    (121, "I found one in the reeds today", 6),
+    (127, "The ink had all run blue", 6),
+    (133, "But I could read the final word", 6),
+    (139, "It still belonged to you", 9),
+    (156, "So let the paper boats go", 7),
+    (163, "Let them drift, let them fold", 7),
+    (170, "What the water wants to keep", 6),
+    (176, "Was never mine to hold", 11),
 ];
 const COVER: u16 = 288;
 const WARM: Duration = Duration::from_secs(2);
@@ -47,12 +75,18 @@ pub struct Demo {
     pub check: bool,
     /// With the account and the network, as without the demo.
     pub real: bool,
+    /// With the volume's menu open.
+    menu: bool,
     open: Option<usize>,
     checked: [usize; 3],
     playing: bool,
-    /// Where the song was, and when that was.
-    at: (f64, f64),
-    cover: Option<TextureHandle>,
+    /// Pressed since the last picture.
+    orders: RefCell<Vec<Order>>,
+    /// In a build with the network: the song of the open list to play, and how loud.
+    start: Option<usize>,
+    volume: Option<f32>,
+    /// What to press, and after how many seconds.
+    then: Vec<(f32, Order)>,
     scroll: bool,
     longest: f32,
     seconds: Option<f64>,
@@ -79,7 +113,7 @@ struct Measure {
 
 impl Demo {
     pub fn from_args(args: &[String]) -> Demo {
-        let mut d = Demo { size: [1240.0, 800.0], at: (85.0, 0.0), after: 0.7, ..Default::default() };
+        let mut d = Demo { size: [1240.0, 800.0], after: 0.7, ..Default::default() };
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut next = || it.next().cloned().unwrap_or_default();
@@ -102,6 +136,24 @@ impl Demo {
                 }
                 "--real" => d.real = true,
                 "--open" => d.open = next().parse().ok(),
+                "--start" => d.start = next().parse().ok(),
+                "--volume" => d.volume = next().parse().ok(),
+                "--do" => {
+                    for step in next().split(',') {
+                        let mut w = step.split(':');
+                        let (at, what, n) = (w.next().and_then(|t| t.parse().ok()), w.next(), w.next().and_then(|n| n.parse().ok()));
+                        let order = match what {
+                            Some("next") => Order::Next,
+                            Some("previous") => Order::Previous,
+                            Some("toggle") => Order::Toggle,
+                            Some("shuffle") => Order::Shuffle(true),
+                            Some("seek") => Order::Seek(n.unwrap_or(0) * 1000),
+                            _ => continue,
+                        };
+                        d.then.extend(at.map(|t| (t, order)));
+                    }
+                }
+                "--menu" => d.menu = true,
                 "--check" => d.check = true,
                 "--flat-out" => d.flat = true,
                 "--full" => d.full = true,
@@ -129,27 +181,109 @@ impl Demo {
         }
     }
 
-    pub fn on(&self) -> bool {
-        self.cover.is_some()
+    pub fn order(&self, o: &Order) {
+        self.orders.borrow_mut().push(o.clone());
     }
 
-    fn position(&self, now: f64) -> f64 {
-        let end = SONGS[self.song].2;
-        if self.playing { (self.at.0 + now - self.at.1).min(end) } else { self.at.0 }
+    /// The deck as the backend would show it, with one of the made-up songs.
+    fn deck(n: usize, clock: Clock, going: Going) -> Deck {
+        let s = SONGS[n];
+        let link = |name: &str| Link { name: name.into(), id: None };
+        let song = Track {
+            id: n.to_string(),
+            title: s.0.into(),
+            artists: vec![link(s.1)],
+            album: Some(link(s.2)),
+            duration_s: Some(s.3),
+            cover: Some(format!("made-up:{n}")),
+            set_id: None,
+            added: Default::default(),
+        };
+        let line = |k: usize| {
+            let (at, words, long) = LINES[k];
+            Line { start_ms: at * 1000, end_ms: (at + long) * 1000, text: words.into(), verse: k.is_multiple_of(4) }
+        };
+        let lyrics = Lyrics { lines: (0..LINES.len()).map(line).collect(), timed: true, from: LyricsFrom::YouTube };
+        Deck {
+            song: Some(Arc::new(song)),
+            going,
+            clock,
+            length_ms: s.3 as u64 * 1000,
+            lyrics: (n == 0).then(|| Arc::new(lyrics)),
+            light: Some(Arc::new(Light::of(&cover(s.4, s.5)))),
+            volume: 0.7,
+            ..Default::default()
+        }
+    }
+
+    fn obey(app: &mut App) {
+        let orders = std::mem::take(&mut *app.demo.orders.borrow_mut());
+        if orders.is_empty() || app.demo.real {
+            return;
+        }
+        let mut deck = app.now.deck.clone();
+        let clock = |ms: u64, going: Going| if going == Going::Yes { Clock::Runs(ms, Instant::now()) } else { Clock::Still(ms) };
+        for o in orders {
+            let ms = deck.clock.ms();
+            match o {
+                Order::Toggle => {
+                    deck.going = if deck.going == Going::Yes { Going::Not } else { Going::Yes };
+                    deck.clock = clock(ms, deck.going);
+                }
+                Order::Seek(ms) => deck.clock = clock(ms, deck.going),
+                Order::Next | Order::Previous => {
+                    let by = if o == Order::Next { 1 } else { SONGS.len() - 1 };
+                    app.demo.song = (app.demo.song + by) % SONGS.len();
+                    deck = Deck { volume: deck.volume, ..Self::deck(app.demo.song, clock(0, deck.going), deck.going) };
+                }
+                Order::Shuffle(on) => deck.shuffled = on,
+                Order::Repeat(r) => deck.repeat = r,
+                Order::Volume(v) => deck.volume = v,
+                Order::Play { .. } => {}
+            }
+        }
+        app.now = Arc::new(Snapshot { deck, ..Default::default() });
     }
 
     pub fn frame(app: &mut App, ctx: &Context) {
-        let now = ctx.input(|i| i.time);
         if app.demo.started.is_none() {
             app.demo.started = Some(Instant::now());
-            app.demo.at.1 = now;
+            app.volume = app.demo.menu;
             if app.demo.full {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             if let Some(p) = app.demo.page.take() {
                 app.page = p;
             }
-            Self::song(app, ctx, app.demo.song);
+            if let Some(v) = app.demo.volume {
+                app.ask(Command::Play(Order::Volume(v)));
+            }
+            if !app.demo.real {
+                let clock = if app.demo.playing { Clock::Runs(88_000, Instant::now()) } else { Clock::Still(88_000) };
+                let going = if app.demo.playing { Going::Yes } else { Going::Not };
+                app.now = Arc::new(Snapshot { deck: Self::deck(app.demo.song, clock, going), ..Default::default() });
+                for (k, s) in SONGS.iter().enumerate() {
+                    app.pictures.put(ctx, &format!("made-up:{k}"), cover(s.4, s.5));
+                }
+            }
+        }
+        let gone = app.demo.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        while let Some((_, o)) = app.demo.then.first().filter(|s| s.0 <= gone).cloned() {
+            app.demo.then.remove(0);
+            println!("{gone:5.1} s: {o:?}, at {} ms", app.now.deck.clock.ms());
+            app.ask(Command::Play(o));
+        }
+        if let Some((at, _)) = app.demo.then.first() {
+            ctx.request_repaint_after(Duration::from_secs_f32((at - gone).max(0.01)));
+        }
+        Self::obey(app);
+        // The Nth song of the page, as soon as it is there.
+        if let (Page::List(id), Some(n)) = (&app.page, app.demo.start)
+            && let Some(songs) = app.now.songs.get(id).filter(|s| s.tracks.len() > n)
+        {
+            let order = Order::Play { songs: songs.tracks.clone(), at: Some(n), list: Some(id.clone()) };
+            app.demo.start = None;
+            app.ask(Command::Play(order));
         }
         if app.demo.scroll || app.demo.shot.is_some() {
             ctx.request_repaint();
@@ -157,7 +291,7 @@ impl Demo {
         // The Nth playlist, as soon as there is one.
         if let Some(l) = app.demo.open.and_then(|n| app.now.lists.get(n)).cloned() {
             app.demo.open = None;
-            app.ask(crate::backend::Command::Open(l.id.clone()));
+            app.ask(Command::Open(l.id.clone()));
             app.page = Page::List(l.id);
         }
         app.quit |= app.demo.done;
@@ -186,14 +320,6 @@ impl Demo {
                 ctx.request_repaint_after(end.saturating_sub(gone));
             }
         }
-    }
-
-    fn song(app: &mut App, ctx: &Context, n: usize) {
-        let song = SONGS[n];
-        let picture = cover(song.3, song.4);
-        app.light(Some(Arc::new(Light::of(&picture))));
-        app.demo.song = n;
-        app.demo.cover = Some(ctx.load_texture("cover", picture, TextureOptions::LINEAR));
     }
 
     /// Once, when the window has settled: time to measure what a picture costs the card.
@@ -240,73 +366,6 @@ impl Demo {
                 eprintln!("{}: {e}", path.display());
             }
             self.done = true;
-        }
-    }
-
-    pub fn bar(app: &mut App, ui: &mut Ui, bar: Rect) {
-        let look = app.look;
-        let now = ui.input(|i| i.time);
-        let song = SONGS[app.demo.song];
-        if app.demo.shot.is_some() || app.demo.done {
-            ui.ctx().request_repaint();
-        }
-        let in_ = bar.shrink2(vec2(14.0, 12.0));
-        let mid = in_.top() + 25.0;
-        if let Some(c) = &app.demo.cover {
-            let r = Rect::from_center_size(pos2(in_.left() + 24.0, mid), vec2(48.0, 48.0));
-            egui::Image::new(c).corner_radius(11.0).paint_at(ui, r);
-        }
-        let x = in_.left() + 60.0;
-        let room = bar.center().x - 100.0 - x;
-        kit::line(ui.painter(), pos2(x, mid - 10.0), room, song.0, fonts::semi(15.0), look.text);
-        kit::line(ui.painter(), pos2(x, mid + 11.0), room, song.1, fonts::body(12.5), look.sub);
-
-        let c = pos2(bar.center().x, mid);
-        let mut jump = None;
-        for (dx, icon, name, by) in [(-52.0, icons::PREVIOUS, "Previous", SONGS.len() - 1), (52.0, icons::NEXT, "Next", 1)] {
-            let r = Rect::from_center_size(c + vec2(dx, 0.0), vec2(38.0, 38.0));
-            let press = kit::press(ui, r, name, name);
-            kit::fill(ui.painter(), r, 19.0, look.veil(0.12 * kit::warmth(ui, &press)));
-            kit::icon(ui.painter(), icon, r.center(), 20.0, look.text);
-            kit::focus(ui, &look, &press, 19.0);
-            if press.clicked() {
-                jump = Some((app.demo.song + by) % SONGS.len());
-            }
-        }
-        let on = app.demo.playing;
-        let r = Rect::from_center_size(c, vec2(50.0, 50.0));
-        let play = kit::press(ui, r, "play", if on { "Pause" } else { "Play" });
-        let round = ui.ctx().animate_value_with_time(play.id.with("round"), if on { 16.0 } else { 25.0 }, 0.2);
-        kit::fill(ui.painter(), r, round, look.text);
-        kit::icon(ui.painter(), if on { icons::PAUSE } else { icons::PLAY }, c, 20.0, look.base);
-        kit::focus(ui, &look, &play, round);
-        if play.clicked() {
-            app.demo.at = (app.demo.position(now), now);
-            app.demo.playing = !on;
-        }
-
-        // The line. Drawn again once for each pixel it moves, or when the clock turns.
-        let at = app.demo.position(now);
-        let y = in_.bottom() - 10.0;
-        let clock = |s: f64| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
-        // Cut out on its own, so that its moving draws nothing else again.
-        let strip = Rect::from_min_max(pos2(in_.left(), y - 10.0), pos2(in_.right(), y + 10.0));
-        let p = &ui.painter().with_clip_rect(strip);
-        p.text(pos2(in_.left(), y), Align2::LEFT_CENTER, clock(at), fonts::body(12.5), look.text);
-        p.text(pos2(in_.right(), y), Align2::RIGHT_CENTER, clock(song.2), fonts::body(12.5), look.text);
-        let line = Rect::from_min_max(pos2(in_.left() + 40.0, y - 2.5), pos2(in_.right() - 40.0, y + 2.5));
-        kit::fill(p, line, 3.0, look.veil(0.26));
-        let ppp = ui.ctx().pixels_per_point();
-        let pixels = line.width() * ppp;
-        let done = (pixels * (at / song.2) as f32).floor() / ppp;
-        kit::fill(p, Rect::from_min_max(line.min, pos2(line.left() + done, line.bottom())), 3.0, look.accent);
-        if app.demo.playing && at < song.2 {
-            let next = ((done * ppp) as f64 + 1.0) / pixels as f64 * song.2;
-            ui.ctx().request_repaint_after(Duration::from_secs_f64((next - at).max(0.001)));
-        }
-        if let Some(n) = jump {
-            Self::song(app, ui.ctx(), n);
-            app.demo.at = (0.0, now);
         }
     }
 }

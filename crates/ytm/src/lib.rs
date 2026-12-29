@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use model::{Account, Address, Playlist, Stream, Track};
+use model::{Account, Address, Lyrics, Playlist, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -175,9 +175,12 @@ impl YouTube {
             .await
     }
 
-    async fn call(&self, endpoint: &str, mut body: Value, must_sign: bool) -> anyhow::Result<Value> {
+    async fn call(&self, endpoint: &str, body: Value, must_sign: bool) -> anyhow::Result<Value> {
+        self.call_as(self.session(), endpoint, body, must_sign).await
+    }
+
+    async fn call_as(&self, session: Option<Session>, endpoint: &str, mut body: Value, must_sign: bool) -> anyhow::Result<Value> {
         let web = self.web().await?;
-        let session = self.session();
         anyhow::ensure!(!must_sign || session.is_some(), "not signed in");
         let visitor = session.as_ref().and_then(|s| s.visitor.as_deref()).unwrap_or(&web.visitor);
         let client = Client { version: web.version.clone(), ..self.rules.music.clone() };
@@ -247,6 +250,35 @@ impl YouTube {
         let tracks = parse::mix(&self.call("next", body, false).await?);
         anyhow::ensure!(!tracks.is_empty(), "YouTube has no mix for this song");
         Ok(tracks)
+    }
+
+    /// The song's lyrics as YouTube Music has them, with times where it has those. Asked
+    /// without the account, which has nothing to do with it.
+    pub async fn lyrics(&self, song: &str) -> anyhow::Result<Option<Lyrics>> {
+        let watch = self.call_as(None, "next", json!({"videoId": song}), false).await?;
+        let Some(page) = parse::lyrics_page(&watch) else { return Ok(None) };
+        // Only the phone app gets the times. Most of its answer is the look of the page.
+        const LINES: &str = "contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData(lyricLine,cueRange)";
+        let app = &self.rules.android_music;
+        let body = json!({"context": {"client": {"clientName": app.client.name, "clientVersion": app.client.version, "hl": "en", "gl": "US"}}, "browseId": page});
+        let req = self
+            .http
+            .post(format!("{MUSIC}/youtubei/v1/browse"))
+            .query(&[("prettyPrint", "false"), ("fields", LINES)])
+            .header("User-Agent", &app.ua)
+            .header("X-YouTube-Client-Name", &app.client.id)
+            .header("X-YouTube-Client-Version", &app.client.version);
+        let timed = async { anyhow::Ok(req.json(&body).send().await?.error_for_status()?.json::<Value>().await?) }.await;
+        let lines = timed.map(|v| parse::timed_lyrics(&v)).unwrap_or_else(|e| {
+            log::warn!("no times for the lyrics: {e:#}");
+            None
+        });
+        if let Some(lines) = lines {
+            return Ok(Some(Lyrics { lines, timed: true, from: model::LyricsFrom::YouTube }));
+        }
+        let text = parse::plain_lyrics(&self.call_as(None, "browse", json!({"browseId": page}), false).await?);
+        let lines = model::plain_lines(&text);
+        Ok((!lines.is_empty()).then_some(Lyrics { lines, timed: false, from: model::LyricsFrom::YouTube }))
     }
 
     pub async fn library_playlists(&self) -> anyhow::Result<Vec<Playlist>> {
@@ -354,6 +386,8 @@ impl YouTube {
                 tried.iter().for_each(|t| log::warn!("{t}"));
                 Ok(s)
             }
+            // Whoever asks has to be able to tell this from a song that cannot be played.
+            Err(e) if offline(&e) => Err(e),
             Err(e) => {
                 tried.push(format!("visionOS: {e:#}"));
                 anyhow::bail!("the song cannot be played ({})", tried.join("; "))
@@ -465,6 +499,15 @@ fn set_cookies(resp: &reqwest::Response) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_connection_is_told_from_other_errors() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // Nothing listens there, and nothing leaves this computer.
+        let refused = rt.block_on(async { reqwest::Client::builder().no_proxy().build().unwrap().get("http://127.0.0.1:9").send().await.unwrap_err() });
+        assert!(offline(&anyhow::Error::from(refused).context("reading a list")));
+        assert!(!offline(&anyhow::anyhow!("no such song")));
+    }
 
     #[test]
     fn a_brand_channel_is_told_from_the_accounts_own() {

@@ -3,9 +3,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use egui::{Align2, Color32, Context, CursorIcon, Order, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use egui::{Align2, Color32, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
 
 use crate::backend::{Backend, Command, Folders, Reading, Snapshot, Who};
+use crate::deck::{Going, Order};
 use crate::glass::{self, Baked, Kept, Pane, Plate, Rim, Room};
 use crate::icons::{self, Icon};
 use crate::kit;
@@ -53,13 +54,20 @@ pub struct App {
     backend: Option<Backend>,
     /// What the backend has to show, as of this picture.
     pub now: Arc<Snapshot>,
-    pictures: Pictures,
+    pub pictures: Pictures,
     /// The light of the song that is playing.
     light: Option<Arc<Light>>,
     lit: Option<Lit>,
     lights: u64,
     room: Kept<Room>,
-    pane: Kept<Pane>,
+    pub panes: [Kept<Pane>; 2],
+    pub ctx: Context,
+    /// The volume's menu is open.
+    pub volume: bool,
+    /// Words at the bottom of the page, until this time.
+    pub said: Option<(String, f64)>,
+    /// The last trouble that was shown.
+    pub trouble: u64,
     /// Settings: which themes are listed, and the name being looked for.
     dark: bool,
     wanted: String,
@@ -99,7 +107,11 @@ impl App {
             lit: None,
             lights: 0,
             room: Kept::default(),
-            pane: Kept::default(),
+            panes: Default::default(),
+            ctx: ctx.clone(),
+            volume: false,
+            said: None,
+            trouble: 0,
             dark: look.dark,
             wanted: String::new(),
             #[cfg(feature = "demo")]
@@ -107,9 +119,12 @@ impl App {
         }
     }
 
-    #[cfg(feature = "demo")]
-    pub fn light(&mut self, l: Option<Arc<Light>>) {
-        self.light = l;
+    fn take_light(&mut self) {
+        let new = &self.now.deck.light;
+        if self.light.as_ref().map(Arc::as_ptr) == new.as_ref().map(Arc::as_ptr) {
+            return;
+        }
+        self.light.clone_from(new);
         if let Some(lit) = &mut self.lit {
             lit.stale = true;
         }
@@ -123,7 +138,7 @@ impl App {
     }
 
     /// The glass that is drawn: none where the graphics card can't.
-    fn glass(&self) -> Glass {
+    pub fn glass(&self) -> Glass {
         if glass::works() { self.settings.glass } else { Glass::Off }
     }
 
@@ -134,6 +149,7 @@ impl App {
         if let Some(b) = &self.backend {
             self.now = b.now();
         }
+        self.take_light();
         self.pictures.arrive(&ctx);
         let all = ctx.content_rect();
         ui.set_clip_rect(all);
@@ -149,7 +165,7 @@ impl App {
             pos2(page.right() - 20.0, all.bottom() - 26.0),
         );
         egui::Area::new(egui::Id::unique("bar"))
-            .order(Order::Middle)
+            .order(egui::Order::Middle)
             .fixed_pos(bar.min)
             .constrain(false)
             .fade_in(false)
@@ -159,6 +175,7 @@ impl App {
                 ui.allocate_rect(bar, Sense::click());
                 self.bar(ui, all, bar);
             });
+        self.toast(all, page);
     }
 
     /// Called with the finished picture, before it is shown.
@@ -169,7 +186,7 @@ impl App {
         let _ = (painter, size, begun);
     }
 
-    fn rim(&self, extra: f32) -> Rim {
+    pub fn rim(&self, extra: f32) -> Rim {
         let g = self.glass().strength();
         Rim { color: self.look.text, ring: 0.05 + 0.06 * g + extra, shine: (0.16 + 4.0 * extra) * g }
     }
@@ -309,14 +326,25 @@ impl App {
         });
     }
 
+    /// Before the window goes.
+    pub fn close(&self) {
+        if let Some(b) = &self.backend {
+            b.close();
+        }
+    }
+
     pub fn ask(&self, c: Command) {
+        #[cfg(feature = "demo")]
+        if let Command::Play(o) = &c {
+            self.demo.order(o);
+        }
         if let Some(b) = &self.backend {
             b.send(c);
         }
     }
 
     /// A cover, or its empty place while it is on its way.
-    fn cover(&mut self, ui: &Ui, r: Rect, radius: f32, url: Option<&str>) {
+    pub fn cover(&mut self, ui: &Ui, r: Rect, radius: f32, url: Option<&str>) {
         let side = r.width() * ui.ctx().pixels_per_point();
         match url.and_then(|u| self.pictures.get(ui.ctx(), u, side)) {
             Some(t) => egui::Image::new(&t).corner_radius(radius).paint_at(ui, r),
@@ -401,7 +429,7 @@ impl App {
         let font = fonts::bold(size);
         let unseen = ui.painter().with_clip_rect(Rect::NOTHING);
         let height = kit::lines(&unseen, pos2(x, 0.0), room, 3, name, &font, look.text);
-        let y = at.y + (COVER - height - 24.0) / 2.0;
+        let y = at.y + (COVER - height - 84.0).max(0.0) / 2.0;
         let under = kit::lines(ui.painter(), pos2(x, y), room, 3, name, &font, look.text) + 14.0;
         let (here, total) = (songs.tracks.len(), songs.total.unwrap_or(songs.tracks.len()));
         let count = match (&songs.reading, here) {
@@ -414,6 +442,18 @@ impl App {
         kit::line(ui.painter(), pos2(x, under), room, &count, fonts::body(14.0), look.sub);
 
         let mut y = at.y + COVER + 22.0;
+        if here > 0 {
+            let play = |at| Command::Play(Order::Play { songs: songs.tracks.clone(), at, list: Some(id.to_owned()) });
+            let top = under + 24.0;
+            let (r, pressed) = kit::icon_button(ui, &look, pos2(x, top), icons::PLAY, "Play", true);
+            if pressed {
+                self.ask(play(Some(0)));
+            }
+            if kit::icon_button(ui, &look, pos2(r.right() + 10.0, top), icons::SHUFFLE, "Shuffle", false).1 {
+                self.ask(play(None));
+            }
+            y = y.max(top + 44.0 + 22.0);
+        }
         if let Reading::Failed(why) = &songs.reading {
             let r = Rect::from_min_size(pos2(at.x + width - 110.0, y), vec2(110.0, 38.0));
             let why = if here > 0 { format!("{why} These are the songs from last time.") } else { why.clone() };
@@ -425,27 +465,58 @@ impl App {
         }
 
         // Only the rows in sight are laid out, however long the list is.
+        // Who added a song is only worth its place where several people do.
+        let mut people = songs.tracks.iter().filter_map(|t| t.added.by.as_ref());
+        let shared = people.next().is_some_and(|first| people.any(|p| p.id != first.id));
         let seen = ui.clip_rect();
         let first = ((seen.top() - y) / ROW).floor().max(0.0) as usize;
         let last = (((seen.bottom() - y) / ROW).ceil().max(0.0) as usize).min(here);
         for k in first..last {
             let r = Rect::from_min_size(pos2(at.x, y + k as f32 * ROW), vec2(width, ROW));
-            self.row(ui, r, &songs.tracks[k]);
+            if self.row(ui, r, &songs.tracks[k], k, shared) {
+                self.ask(Command::Play(Order::Play { songs: songs.tracks.clone(), at: Some(k), list: Some(id.to_owned()) }));
+            }
         }
         y + here as f32 * ROW
     }
 
-    fn row(&mut self, ui: &Ui, r: Rect, t: &model::Track) {
+    /// One song. Its cover plays it, and so does a double click anywhere on it; `true` when
+    /// somebody did that.
+    fn row(&mut self, ui: &Ui, r: Rect, t: &model::Track, k: usize, shared: bool) -> bool {
         let look = self.look;
+        let now = self.now.clone();
+        let on = now.deck.song.as_ref().is_some_and(|s| s.id == t.id);
+        let whole = ui.interact(r, ui.scope_id().with(("row", k)), Sense::click());
         let cover = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(44.0, 44.0));
+        let going = on && now.deck.going != Going::Not;
+        let press = kit::press(ui, cover, ("cover", k), &format!("{} {}", if going { "Pause" } else { "Play" }, t.title));
+        let warm = ui.ctx().animate_bool_with_time(whole.id.with("warm"), whole.contains_pointer(), 0.15);
+        kit::fill(ui.painter(), r, 14.0, if on { look.accent.gamma_multiply(0.20) } else { look.veil(0.07 * warm) });
         self.cover(ui, cover, 9.0, t.cover.as_deref());
+        // What a click on the cover does, for the row under the mouse and the song that is on.
+        let shown = warm.max(press.has_focus() as u8 as f32).max(on as u8 as f32);
+        if shown > 0.0 {
+            kit::fill(ui.painter(), cover, 9.0, Color32::from_black_alpha((130.0 * shown) as u8));
+            let icon = if going { icons::PAUSE } else { icons::PLAY };
+            kit::icon(ui.painter(), icon, cover.center(), 20.0, Color32::WHITE.gamma_multiply(shown));
+        }
+        kit::focus(ui, &look, &press, 9.0);
         let p = ui.painter();
         let mid = r.center().y;
         if let Some(s) = t.duration_s {
             p.text(pos2(r.right() - 12.0, mid), Align2::RIGHT_CENTER, kit::clock(s), fonts::body(14.0), look.sub);
         }
         let x = cover.right() + 14.0;
-        let room = r.right() - 12.0 - 48.0 - 14.0 - x;
+        let mut end = r.right() - 12.0 - 48.0 - 14.0;
+        if shared {
+            // A face and the day; where there is little room, the face alone.
+            let width = if end - x > 640.0 { 122.0 } else { 24.0 };
+            let place = Rect::from_min_max(pos2(end - width, r.top()), pos2(end, r.bottom()));
+            self.added(ui, place, &t.added, k);
+            end -= width + 14.0;
+        }
+        let p = ui.painter();
+        let room = end - x;
         // The album has a column of its own where there is room for it.
         let wide = room > 520.0;
         let name = if wide { (room - 14.0) * 1.3 / 2.3 } else { room };
@@ -454,6 +525,41 @@ impl App {
         if let Some(a) = t.album.as_ref().filter(|_| wide) {
             kit::line(p, pos2(x + name + 14.0, mid), room - name - 14.0, &a.name, fonts::body(14.0), look.sub);
         }
+        if press.clicked() && on {
+            self.ask(Command::Play(Order::Toggle));
+            return false;
+        }
+        press.clicked() || whole.double_clicked()
+    }
+
+    /// Who put a song into the playlist, and when.
+    fn added(&mut self, ui: &Ui, r: Rect, a: &model::Added, k: usize) {
+        const FACE: f32 = 24.0;
+        let look = self.look;
+        let when = a.at.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)).map(|t| t.with_timezone(&chrono::Local));
+        let face = Rect::from_min_size(pos2(r.left(), r.center().y - FACE / 2.0), vec2(FACE, FACE));
+        if let Some(by) = &a.by {
+            if by.picture.is_some() {
+                self.cover(ui, face, FACE / 2.0, by.picture.as_deref());
+            } else {
+                kit::fill(ui.painter(), face, FACE / 2.0, look.accent.gamma_multiply(0.30));
+                let first: String = by.name.chars().take(1).collect();
+                ui.painter().text(face.center(), Align2::CENTER_CENTER, first.to_uppercase(), fonts::semi(12.5), look.text);
+            }
+        }
+        if let Some(t) = &when
+            && r.width() > FACE
+        {
+            let day = kit::day(t, &chrono::Local::now());
+            kit::line(ui.painter(), pos2(face.right() + 8.0, r.center().y), r.right() - face.right() - 8.0, &day, fonts::body(12.5), look.sub);
+        }
+        let said = match (&a.by, &when) {
+            (Some(p), Some(t)) => format!("Added by {}\n{}", kit::visual(&p.name), kit::moment(t)),
+            (Some(p), None) => format!("Added by {}", kit::visual(&p.name)),
+            (None, Some(t)) => format!("Added {}", kit::moment(t)),
+            (None, None) => return,
+        };
+        ui.interact(r, ui.scope_id().with(("added", k)), Sense::hover()).on_hover_text(said);
     }
 
     fn settings_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
@@ -552,27 +658,6 @@ impl App {
         }
         y + (list.len() as f32 / columns).ceil() * (size.y + 10.0)
     }
-
-    fn bar(&mut self, ui: &mut Ui, all: Rect, bar: Rect) {
-        let g = self.glass();
-        let look = self.look;
-        let plate = Plate { rect: bar, radius: 26.0, color: look.panel_color(Panel::Bar), cover: look.cover(Panel::Bar, g) };
-        let rim = self.rim(0.01);
-        if g == Glass::Off {
-            let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 34, spread: 0, color: Color32::from_black_alpha(0x3d) };
-            ui.painter().add(shadow.as_shape(bar, 26));
-            plain(ui, plate, rim);
-        } else {
-            let limit = look.limit(Panel::Bar, g);
-            let pane = Pane { slot: 0, plate, rim, blur: g.blur(), dark: look.dark, limit, shadow: 0.24 };
-            ui.painter().add(self.pane.shape(all, pane, glass::pane));
-        }
-        #[cfg(feature = "demo")]
-        if self.demo.on() {
-            return crate::demo::Demo::bar(self, ui, bar);
-        }
-        ui.painter().text(bar.center(), Align2::CENTER_CENTER, "Nothing playing", fonts::body(14.0), look.sub);
-    }
 }
 
 fn look(s: &Settings) -> Look {
@@ -611,7 +696,7 @@ fn about(subtitle: &str, read: Option<usize>) -> String {
 }
 
 /// A panel without glass.
-fn plain(ui: &Ui, p: Plate, rim: Rim) {
+pub fn plain(ui: &Ui, p: Plate, rim: Rim) {
     let line = egui::Stroke::new(1.0, theme::mix(p.color, rim.color, rim.ring));
     ui.painter().rect(p.rect, p.radius, p.color, line, egui::StrokeKind::Inside);
 }

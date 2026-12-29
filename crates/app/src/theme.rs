@@ -63,6 +63,7 @@ pub enum Panel {
     Side,
     Page,
     Bar,
+    Menu,
 }
 
 impl Panel {
@@ -71,6 +72,7 @@ impl Panel {
             Panel::Side => 0.52,
             Panel::Page => 0.30,
             Panel::Bar => 0.46,
+            Panel::Menu => 0.34,
         }
     }
 }
@@ -89,6 +91,8 @@ pub struct Look {
     pub sub: Color32,
     /// Lines, dots and light fills.
     pub accent: Color32,
+    /// The accent as a color for icons and words.
+    pub accent_text: Color32,
     /// Filled buttons, with `ink` on them.
     pub fill: Color32,
     pub ink: Color32,
@@ -120,6 +124,7 @@ impl Look {
             text,
             sub,
             accent,
+            accent_text: if p.dark { mix(accent, Color32::WHITE, 0.2) } else { mix(text, accent, 0.45) },
             fill,
             ink,
         }
@@ -134,7 +139,7 @@ impl Look {
         match p {
             Panel::Side => self.crust,
             Panel::Page => self.base,
-            Panel::Bar => self.mantle,
+            Panel::Bar | Panel::Menu => self.mantle,
         }
     }
 

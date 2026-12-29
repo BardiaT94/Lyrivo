@@ -2,21 +2,22 @@
 
 mod app;
 mod backend;
+mod bar;
 mod damage;
+mod deck;
 #[cfg(feature = "demo")]
 mod demo;
 mod fonts;
 mod glass;
 mod icons;
 mod kit;
-// Until real songs bring their covers, only the demo has any.
-#[cfg_attr(not(feature = "demo"), allow(dead_code))]
 mod light;
 mod memory;
 mod pictures;
 mod settings;
 mod theme;
 mod themes;
+mod verses;
 mod window;
 
 const HELP: &str = "Lyrivo, a music player for YouTube Music

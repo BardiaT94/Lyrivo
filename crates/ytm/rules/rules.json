@@ -14,6 +14,12 @@
     "os_name": "visionOS",
     "os_version": "26.5.23O471"
   },
+  "android_music": {
+    "name": "ANDROID_MUSIC",
+    "id": "21",
+    "version": "9.50.51",
+    "ua": "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip"
+  },
   "player_script": {
     "version_page": "https://www.youtube.com/iframe_api",
     "path": "player_ias.vflset/en_US/base.js"

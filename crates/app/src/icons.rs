@@ -8,7 +8,7 @@ use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Stroke};
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
 /// Lines, then filled parts, as SVG paths.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Icon(&'static str, &'static str);
 
 pub const HOME: Icon = Icon("M4 11l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z M9.5 20v-6h5v6", "");
@@ -22,17 +22,19 @@ pub const SETTINGS: Icon = Icon(
     "",
 );
 pub const TICK: Icon = Icon("M5 12.5l4.5 4.5L19 7.5", "");
-#[cfg(feature = "demo")]
 pub const PLAY: Icon = Icon("", "M8 5.2v13.6a1 1 0 0 0 1.5.9l11-6.8a1 1 0 0 0 0-1.8l-11-6.8A1 1 0 0 0 8 5.2z");
-#[cfg(feature = "demo")]
 pub const PAUSE: Icon = Icon(
     "",
     "M7.8 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1 -1.3 1.3h-1.4a1.3 1.3 0 0 1 -1.3 -1.3v-11.4a1.3 1.3 0 0 1 1.3 -1.3z M14.8 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1 -1.3 1.3h-1.4a1.3 1.3 0 0 1 -1.3 -1.3v-11.4a1.3 1.3 0 0 1 1.3 -1.3z",
 );
-#[cfg(feature = "demo")]
 pub const NEXT: Icon = Icon("M18 6v12", "M5 6v12l9-6z");
-#[cfg(feature = "demo")]
 pub const PREVIOUS: Icon = Icon("M6 6v12", "M19 6v12l-9-6z");
+
+pub const SHUFFLE: Icon = Icon("M3 7h4l9 10h5M3 17h4l2.5-2.8M13.5 9.8L16 7h5M18.5 4.5L21 7l-2.5 2.5M18.5 14.5L21 17l-2.5 2.5", "");
+pub const REPEAT: Icon =
+    Icon("M4 12V9.5A3.5 3.5 0 0 1 7.5 6H19M16 3l3 3-3 3M20 12v2.5a3.5 3.5 0 0 1-3.5 3.5H5M8 21l-3-3 3-3", "");
+pub const VOLUME: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11", "");
+pub const MUTED: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5", "");
 
 /// Three lines of verse. Heavier than an icon: 3 wide.
 const LOGO: &str = "M4 6h9M4 12h16M4 18h5";
@@ -102,7 +104,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [HOME, SEARCH, CONCERTS, SETTINGS, TICK, Icon(LOGO, "")] {
+        for i in [HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use anyhow::Context;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};

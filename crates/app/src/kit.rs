@@ -1,6 +1,7 @@
 //! The controls every page shares. Colors come from the theme, text sits on the middle of
 //! its line, and each control can be reached and seen with the keyboard.
 
+use chrono::{DateTime, Datelike, TimeZone, Timelike};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, pos2, vec2,
@@ -108,7 +109,7 @@ fn mirrored(c: char) -> char {
 /// `text` as it should appear on the screen. egui joins Arabic letters and sets each run of
 /// them from the right, but lays the runs out from the left: the words of a Persian name,
 /// and the Latin parts beside them, are put in their visual order here. From Mochi.
-fn visual(text: &str) -> std::borrow::Cow<'_, str> {
+pub fn visual(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.chars().any(rtl) {
         return text.into();
     }
@@ -162,6 +163,28 @@ pub fn clock(s: u32) -> String {
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
+
+/// A moment in the past, the shorter the nearer: "Today", "3 days ago", "Dec 14".
+pub fn day<Z: TimeZone>(then: &DateTime<Z>, now: &DateTime<Z>) -> String {
+    let (a, b) = (then.date_naive(), now.date_naive());
+    match (b - a).num_days() {
+        // A clock that is a little off is no reason to speak of the future.
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        n @ 2..=6 => format!("{n} days ago"),
+        _ if a.year() == b.year() => format!("{} {}", MONTHS[a.month0() as usize], a.day()),
+        _ => format!("{} {}, {}", MONTHS[a.month0() as usize], a.day(), a.year()),
+    }
+}
+
+/// The same moment in full: "Dec 14, 2026, 11:12 PM".
+pub fn moment<Z: TimeZone>(t: &DateTime<Z>) -> String {
+    let (afternoon, hour) = t.hour12();
+    let half = if afternoon { "PM" } else { "AM" };
+    format!("{} {}, {}, {hour}:{:02} {half}", MONTHS[t.month0() as usize], t.day(), t.year(), t.minute())
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// A button with a word on it: the one to press filled, others quiet.
 pub fn button(ui: &Ui, look: &Look, rect: Rect, name: &str, filled: bool) -> bool {
@@ -263,9 +286,66 @@ pub fn field(ui: &mut Ui, look: &Look, rect: Rect, i: Icon, hint: &str, text: &m
     r.changed()
 }
 
+/// A button with an icon before its word. It says how wide it is.
+pub fn icon_button(ui: &Ui, look: &Look, at: egui::Pos2, i: Icon, name: &str, filled: bool) -> (Rect, bool) {
+    let words = ui.painter().layout_no_wrap(name.to_owned(), fonts::semi(14.0), look.text).size().x.ceil();
+    let rect = Rect::from_min_size(at, vec2(65.0 + words, 44.0));
+    let r = press(ui, rect, name, name);
+    let t = warmth(ui, &r);
+    let shown = if r.is_pointer_button_down_on() { rect.scale_from_center(0.96) } else { rect };
+    let (back, ink) = if filled {
+        (crate::theme::mix(look.fill, look.text, 0.14 * t), look.ink)
+    } else {
+        (look.veil(0.12 + 0.08 * t), look.text)
+    };
+    let p = ui.painter();
+    fill(p, shown, 22.0, back);
+    icon(p, i, pos2(shown.left() + 26.0, shown.center().y), 20.0, ink);
+    p.text(pos2(shown.left() + 45.0, shown.center().y), Align2::LEFT_CENTER, name, fonts::semi(14.0), ink);
+    focus(ui, look, &r, 22.0);
+    (rect, r.clicked())
+}
+
+/// A value from 0 to 1 on a line.
+pub fn slider(ui: &Ui, look: &Look, rect: Rect, name: &str, value: f32) -> Option<f32> {
+    const KNOB: f32 = 8.0;
+    let r = ui.interact(rect, ui.scope_id().with(name), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+    r.widget_info(|| WidgetInfo::slider(true, value as f64, name));
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 2.0 * KNOB, 5.0));
+    let mut new = r.interact_pointer_pos().map(|p| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
+    if r.has_focus() {
+        let step = ui.input(|i| i.num_presses(egui::Key::ArrowRight) as f32 - i.num_presses(egui::Key::ArrowLeft) as f32);
+        if step != 0.0 {
+            new = Some((value + step * 0.05).clamp(0.0, 1.0));
+        }
+    }
+    let x = track.left() + track.width() * new.unwrap_or(value);
+    let p = ui.painter();
+    fill(p, track, 3.0, look.veil(0.26));
+    fill(p, Rect::from_min_max(track.min, pos2(x, track.bottom())), 3.0, look.accent);
+    p.circle_filled(pos2(x, track.center().y), KNOB, look.text);
+    focus(ui, look, &r, 12.0);
+    new.filter(|v| *v != value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_said_as_people_say_them() {
+        let at = |s: &str| s.parse::<DateTime<chrono::Utc>>().unwrap();
+        let now = at("2026-12-28T09:00:00Z");
+        let said = |s: &str| day(&at(s), &now);
+        assert_eq!(said("2026-12-28T00:01:00Z"), "Today");
+        assert_eq!(said("2026-12-27T23:59:00Z"), "Yesterday");
+        assert_eq!(said("2026-12-23T10:00:00Z"), "5 days ago");
+        assert_eq!(said("2026-10-04T10:00:00Z"), "Oct 4");
+        assert_eq!(said("2025-12-30T10:00:00Z"), "Dec 30, 2025");
+        assert_eq!(said("2026-12-29T10:00:00Z"), "Today");
+        assert_eq!(moment(&at("2026-12-22T23:12:20Z")), "Dec 22, 2026, 11:12 PM");
+        assert_eq!(moment(&at("2026-12-22T00:05:00Z")), "Dec 22, 2026, 12:05 AM");
+    }
 
     #[test]
     fn numbers_and_times() {

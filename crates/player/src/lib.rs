@@ -6,6 +6,8 @@
 
 mod buffer;
 mod decode;
+pub mod queue;
+mod resample;
 mod segments;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -18,11 +20,14 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use buffer::{Blocks, Reader};
 use decode::{Decode, FileDecoder};
+use resample::Resampler;
 use segments::SegmentDecoder;
 
 const QUEUE_SECONDS: usize = 2;
 /// How often the decoder looks whether the queue has room.
-const TICK: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(200);
+/// How often it looks whether the last sound has been heard.
+const TICK_AT_THE_END: Duration = Duration::from_millis(10);
 
 /// Fetches bytes `from..=to` of a file. It may block.
 pub type FetchRange = Arc<dyn Fn(u64, u64) -> Result<Vec<u8>, String> + Send + Sync>;
@@ -46,11 +51,16 @@ pub struct Source {
 #[repr(u8)]
 pub enum State {
     Loading,
+    /// Waiting for `resume`, with its first seconds ready.
+    Ready,
     Playing,
     Paused,
     Ended,
     Failed,
 }
+
+/// Told of every new state, on the player's own threads.
+pub type OnChange = Arc<dyn Fn(State) + Send + Sync>;
 
 enum Command {
     Pause,
@@ -68,11 +78,14 @@ struct Shared {
     decoded_all: AtomicBool,
     first_sound: Mutex<Option<Instant>>,
     error: Mutex<Option<String>>,
+    on_change: OnChange,
 }
 
 impl Shared {
     fn set(&self, s: State) {
-        self.state.store(s as u8, Relaxed);
+        if self.state.swap(s as u8, Relaxed) != s as u8 {
+            (self.on_change)(s);
+        }
     }
 }
 
@@ -84,19 +97,27 @@ pub struct Player {
 
 impl Player {
     pub fn start(source: Source, volume: f32) -> anyhow::Result<Self> {
+        let player = Self::prepare(source, volume, 0, Arc::new(|_| ()))?;
+        player.resume();
+        Ok(player)
+    }
+
+    /// Fetches a song and gets it ready at `from_ms`. It plays after `resume`.
+    pub fn prepare(source: Source, volume: f32, from_ms: u64, on_change: OnChange) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared {
             state: AtomicU8::new(State::Loading as u8),
             volume: AtomicU32::new(volume.to_bits()),
-            position: AtomicU64::new(0),
+            position: AtomicU64::new(from_ms),
             underruns: AtomicU32::new(0),
             decoded_all: AtomicBool::new(false),
             first_sound: Mutex::new(None),
             error: Mutex::new(None),
+            on_change,
         });
         let (commands, rx) = mpsc::channel();
         let s = shared.clone();
         std::thread::Builder::new().name("player".into()).spawn(move || {
-            if let Err(e) = play(source, &s, &rx) {
+            if let Err(e) = play(source, from_ms, &s, &rx) {
                 *s.error.lock().unwrap() = Some(format!("{e:#}"));
                 s.set(State::Failed);
             }
@@ -122,7 +143,7 @@ impl Player {
     }
 
     pub fn state(&self) -> State {
-        const ALL: [State; 5] = [State::Loading, State::Playing, State::Paused, State::Ended, State::Failed];
+        const ALL: [State; 6] = [State::Loading, State::Ready, State::Playing, State::Paused, State::Ended, State::Failed];
         ALL[self.shared.state.load(Relaxed) as usize]
     }
 
@@ -206,7 +227,21 @@ impl Output {
     }
 }
 
-fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> anyhow::Result<()> {
+/// The rate the default sound card plays at, given a song's own: that one, unless the card
+/// refuses it.
+fn card_rate(device: &cpal::Device, rate: u32, channels: usize) -> anyhow::Result<u32> {
+    let takes = |c: &cpal::SupportedStreamConfigRange| {
+        c.channels() as usize == channels && c.sample_format() == cpal::SampleFormat::F32 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&rate)
+    };
+    if device.supported_output_configs()?.any(|c| takes(&c)) {
+        return Ok(rate);
+    }
+    let other = device.default_output_config()?.sample_rate();
+    log::info!("the sound card does not take {rate} a second; it gets {other}");
+    Ok(other)
+}
+
+fn play(source: Source, from_ms: u64, shared: &Arc<Shared>, commands: &Receiver<Command>) -> anyhow::Result<()> {
     let failure: Box<dyn Fn() -> Option<String>>;
     let opened: anyhow::Result<Box<dyn Decode>> = match source.media {
         Media::File { size, opus, fetch } => {
@@ -222,16 +257,42 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
     };
     let explain = |e: anyhow::Error| failure().map_or(e, |why| anyhow::anyhow!("the download stopped: {why}"));
     let mut decoder = opened.map_err(&explain)?;
-    let (rate, channels) = (decoder.rate(), decoder.channels());
-    let queue = || RingBuffer::<f32>::new(rate as usize * channels * QUEUE_SECONDS);
+    if from_ms > 0 {
+        decoder.seek(from_ms).map_err(&explain)?;
+    }
+    let channels = decoder.channels();
 
-    // The first samples are there before the sound card starts.
-    let (mut into, samples) = queue();
+    // The first samples are there before anybody presses Play.
     let mut chunk = Vec::new();
-    let mut at = 0;
     if !decoder.next(&mut chunk) {
         return Err(explain(anyhow::anyhow!("the file has no sound")));
     }
+    shared.set(State::Ready);
+    let mut from_ms = from_ms;
+    loop {
+        match commands.recv() {
+            Ok(Command::Resume) => break,
+            Ok(Command::Pause) => {}
+            Ok(Command::Seek(ms)) => {
+                from_ms = ms;
+                shared.position.store(ms, Relaxed);
+                decoder.seek(ms).map_err(&explain)?;
+                chunk.clear();
+            }
+            Err(_) => return Ok(()),
+        }
+    }
+
+    // The card may have changed since the song was prepared.
+    let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("no sound output"))?;
+    let rate = card_rate(&device, decoder.rate(), channels)?;
+    let mut resampler = (rate != decoder.rate()).then(|| Resampler::new(decoder.rate(), rate, channels));
+    if let Some(r) = &mut resampler {
+        r.run(&mut chunk);
+    }
+    let queue = || RingBuffer::<f32>::new(rate as usize * channels * QUEUE_SECONDS);
+    let (mut into, samples) = queue();
+    let mut at = 0;
     let next = Arc::new(Mutex::new(None));
     let replace = next.clone();
     let (old, mut freed) = RingBuffer::new(8);
@@ -240,7 +301,7 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
     let volume = f32::from_bits(shared.volume.load(Relaxed)) * gain;
     let mut output = Output {
         shared: shared.clone(),
-        queue: Queue { samples, from_ms: 0, taken: 0 },
+        queue: Queue { samples, from_ms, taken: 0 },
         next,
         old,
         rate: rate as u64,
@@ -251,7 +312,6 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
         heard: false,
         dry: true,
     };
-    let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("no sound output"))?;
     let config = cpal::StreamConfig { channels: channels as u16, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
     let errors = shared.clone();
     let stream = device.build_output_stream(
@@ -292,7 +352,11 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
                 started = true;
                 shared.set(State::Playing);
             }
-            if !decoder.next(&mut chunk) {
+            if decoder.next(&mut chunk) {
+                if let Some(r) = &mut resampler {
+                    r.run(&mut chunk);
+                }
+            } else {
                 chunk.clear();
                 if let Some(why) = failure() {
                     anyhow::bail!("the download stopped: {why}");
@@ -306,10 +370,18 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
             started = true;
             shared.set(State::Playing);
         }
-        if shared.decoded_all.load(Relaxed) && into.slots() == into.buffer().capacity() && !paused {
+        let last = shared.decoded_all.load(Relaxed);
+        if last && into.slots() == into.buffer().capacity() && !paused {
             shared.set(State::Ended);
         }
-        match commands.recv_timeout(TICK) {
+        let ended = shared.state.load(Relaxed) == State::Ended as u8;
+        let command = if paused || ended {
+            // Nothing moves until somebody says so.
+            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            commands.recv_timeout(if last { TICK_AT_THE_END } else { TICK })
+        };
+        match command {
             Ok(Command::Pause) => {
                 stream.pause()?;
                 paused = true;
@@ -330,6 +402,12 @@ fn play(source: Source, shared: &Arc<Shared>, commands: &Receiver<Command>) -> a
                 shared.position.store(ms, Relaxed);
                 *replace.lock().unwrap() = Some(Queue { samples, from_ms: ms, taken: 0 });
                 decoder.seek(ms).map_err(&explain)?;
+                if let Some(r) = &mut resampler {
+                    r.clear();
+                }
+                if ended {
+                    shared.set(State::Playing);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),

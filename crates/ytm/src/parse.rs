@@ -1,6 +1,8 @@
 //! Reads YouTube Music's answers. The shapes follow Aeri (GPL-3.0), src/ytm.rs at 730d6a0.
 
-use model::{Link, Playlist, Track};
+use std::sync::Arc;
+
+use model::{Added, Line, Person, Link, Playlist, Track};
 use serde_json::Value;
 
 pub(crate) type Page = (Vec<Track>, Option<String>);
@@ -80,6 +82,7 @@ fn row(r: &Value) -> Option<Track> {
         title: text(first)?,
         cover: cover(&r["thumbnail"]["musicThumbnailRenderer"]),
         set_id: data["playlistSetVideoId"].as_str().map(str::to_owned),
+        added: added(r),
         duration_s: text(&r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]).as_deref().and_then(duration),
         ..Default::default()
     };
@@ -90,6 +93,24 @@ fn row(r: &Value) -> Option<Track> {
         track.artists.extend(cols.get(1).and_then(|c| unlinked_artist(arr(&c["runs"]))));
     }
     Some(track)
+}
+
+/// When a playlist's row came into it, and by whom.
+fn added(r: &Value) -> Added {
+    // The number YouTube sorts by votes with. Without votes it is the moment the song was
+    // added; anything that cannot be a moment of YouTube Music's life is not one.
+    const SINCE: u64 = 1_100_000_000;
+    let number = &r["playlistItemData"]["voteSortValue"];
+    let at = number.as_u64().or_else(|| number.as_str()?.parse().ok()).filter(|t| (SINCE..SINCE * 4).contains(t));
+    let stack = &r["contributorsAvatars"]["avatarStackViewModel"];
+    let one = &stack["avatars"][0]["avatarViewModel"];
+    let id = stack["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["browseEndpoint"]["browseId"].as_str();
+    let person = |name: &str| Person {
+        id: id.unwrap_or(name).to_owned(),
+        name: name.to_owned(),
+        picture: one["image"]["sources"][0]["url"].as_str().map(str::to_owned),
+    };
+    Added { at, by: one["accessibilityText"].as_str().map(|n| Arc::new(person(n))) }
 }
 
 /// A song of a mix.
@@ -146,6 +167,46 @@ fn playlist_header(v: &Value) -> &Value {
     let top = &v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
     let own = &top["musicEditablePlaylistDetailHeaderRenderer"]["header"]["musicResponsiveHeaderRenderer"];
     if own.is_null() { &top["musicResponsiveHeaderRenderer"] } else { own }
+}
+
+/// The page of a song's Lyrics tab. Without lyrics the tab opens nothing.
+pub(crate) fn lyrics_page(watch: &Value) -> Option<&str> {
+    let tabs = &watch["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"];
+    arr(tabs).iter().filter(|t| t["tabRenderer"]["unselectable"] != true).find_map(|t| {
+        let id = t["tabRenderer"]["endpoint"]["browseEndpoint"]["browseId"].as_str()?;
+        id.starts_with("MPLY").then_some(id)
+    })
+}
+
+/// The lines of a Lyrics tab as the phone app gets it. `None` unless each has its time.
+pub(crate) fn timed_lyrics(v: &Value) -> Option<Vec<Line>> {
+    /// Nobody sings for this long: a new verse comes after it.
+    const VERSE_MS: u32 = 2_500;
+    let data = &v["contents"]["elementRenderer"]["newElement"]["type"]["componentType"]["model"]["timedLyricsModel"]["lyricsData"]["timedLyricsData"];
+    let ms = |v: &Value| v.as_str()?.parse::<u32>().ok();
+    let mut lines: Vec<Line> = vec![];
+    let mut pause = true;
+    for l in arr(data) {
+        let (start_ms, end_ms) = (ms(&l["cueRange"]["startTimeMilliseconds"])?, ms(&l["cueRange"]["endTimeMilliseconds"])?);
+        let text = l["lyricLine"].as_str()?.trim();
+        // A note stands for a stretch without words.
+        if text.is_empty() || text == "♪" {
+            pause = true;
+            continue;
+        }
+        let verse = pause || lines.last().is_some_and(|b| start_ms >= b.end_ms + VERSE_MS);
+        lines.push(Line { start_ms, end_ms: end_ms.max(start_ms), text: text.to_owned(), verse });
+        pause = false;
+    }
+    let in_order = lines.windows(2).all(|w| w[0].start_ms <= w[1].start_ms);
+    // All at one time is how untimed ones come.
+    let spread = lines.first().zip(lines.last()).is_some_and(|(a, b)| lines.len() == 1 || a.start_ms < b.start_ms);
+    (in_order && spread).then_some(lines)
+}
+
+pub(crate) fn plain_lyrics(v: &Value) -> String {
+    let sections = arr(&v["contents"]["sectionListRenderer"]["contents"]).iter();
+    sections.flat_map(|s| arr(&s["musicDescriptionShelfRenderer"]["description"]["runs"])).filter_map(|r| r["text"].as_str()).collect()
 }
 
 /// A playlist's title and first page. `None` when the answer has no playlist in it.
@@ -263,6 +324,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_who_added_a_song_and_when() {
+        let mut r = song_row()["musicResponsiveListItemRenderer"].clone();
+        assert_eq!(row(&r).unwrap().added, Added::default());
+        r["playlistItemData"]["voteSortValue"] = json!(1798261313);
+        r["contributorsAvatars"] = json!({"avatarStackViewModel": {
+            "avatars": [{"avatarViewModel": {"accessibilityText": "Somebody", "image": {"sources": [{"url": "face"}]}}}],
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UC9"}}}}}}});
+        let a = row(&r).unwrap().added;
+        assert_eq!((a.at, a.by.as_deref()), (Some(1798261313), Some(&Person { id: "UC9".into(), name: "Somebody".into(), picture: Some("face".into()) })));
+        r["playlistItemData"]["voteSortValue"] = json!(3);
+        assert_eq!(row(&r).unwrap().added.at, None);
+    }
+
+    #[test]
     fn an_unlinked_artist_still_has_a_name() {
         let line = json!([{"text": "Video"}, {"text": " • "}, {"text": "Some Band"}, {"text": " • "}, {"text": "4:00"}]);
         assert_eq!(unlinked_artist(arr(&line)).unwrap().name, "Some Band");
@@ -294,6 +369,17 @@ mod tests {
             {"gridRenderer": {"items": [new, card], "continuations": [{"nextContinuationData": {"continuation": "T"}}]}}]}}}}]}}});
         let (lists, token) = library(&v);
         assert_eq!((lists.len(), lists[0].id.as_str(), lists[0].title.as_str(), token.as_deref()), (1, "PL1", "Road", Some("T")));
+    }
+
+    #[test]
+    fn reads_timed_lyrics_or_none() {
+        let line = |a: &str, b: &str, t: &str| json!({"lyricLine": t, "cueRange": {"startTimeMilliseconds": a, "endTimeMilliseconds": b}});
+        let page = |l: Value| json!({"contents": {"elementRenderer": {"newElement": {"type": {"componentType": {"model": {"timedLyricsModel": {"lyricsData": {"timedLyricsData": l}}}}}}}}});
+        let got = timed_lyrics(&page(json!([line("0", "900", "♪"), line("1000", "3000", "One"), line("3000", "4000", "Two "), line("7000", "9000", "Three")]))).unwrap();
+        assert_eq!(got.iter().map(|l| (l.start_ms, l.text.as_str(), l.verse)).collect::<Vec<_>>(), [(1000, "One", true), (3000, "Two", false), (7000, "Three", true)]);
+        assert!(timed_lyrics(&page(json!([line("0", "0", "One"), line("0", "0", "Two")]))).is_none());
+        assert!(timed_lyrics(&page(json!([line("0", "", "One")]))).is_none());
+        assert!(timed_lyrics(&json!({})).is_none());
     }
 
     #[test]

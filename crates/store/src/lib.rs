@@ -7,9 +7,10 @@
 mod covers;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Context;
-use model::{Playlist, Track};
+use model::{Added, Lyrics, Person, Playlist, Track};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -17,7 +18,7 @@ use serde::de::DeserializeOwned;
 pub use covers::Covers;
 
 /// One step for each version, in order. Never change one that was released: add another.
-const STEPS: [&str; 1] = ["
+const STEPS: [&str; 3] = ["
 CREATE TABLE song (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL, album TEXT, seconds INTEGER, cover TEXT
 ) WITHOUT ROWID;
@@ -37,6 +38,15 @@ CREATE INDEX entry_song ON entry (song);
 CREATE TABLE play (song TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX play_at ON play (at);
 CREATE TABLE note (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+", "
+-- value is NULL where nobody has lyrics for the song
+CREATE TABLE lyrics (song TEXT PRIMARY KEY, value TEXT, at INTEGER NOT NULL) WITHOUT ROWID;
+", "
+CREATE TABLE person (id TEXT PRIMARY KEY, name TEXT NOT NULL, picture TEXT) WITHOUT ROWID;
+ALTER TABLE entry ADD COLUMN added_at INTEGER;
+ALTER TABLE entry ADD COLUMN added_by TEXT;
+-- lists read before this are read again, to learn it
+UPDATE playlist SET read_at = 0 WHERE read_at IS NOT NULL;
 "];
 
 pub struct Store {
@@ -128,10 +138,15 @@ impl Store {
         let mut q = self.db.prepare_cached("SELECT title, read_at, said FROM playlist WHERE id = ? AND read_at IS NOT NULL")?;
         let Some((title, read_at, said)) = q.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? else { return Ok(None) };
         let mut q = self.db.prepare_cached(
-            "SELECT s.id, s.title, s.artists, s.album, s.seconds, s.cover, e.set_id
+            "SELECT s.id, s.title, s.artists, s.album, s.seconds, s.cover, e.set_id, e.added_at, e.added_by
              FROM entry e JOIN song s ON s.id = e.song WHERE e.playlist = ? ORDER BY e.place",
         )?;
+        let mut people = self.db.prepare_cached("SELECT id, name, picture FROM person")?;
+        let people = people.query_map([], |r| Ok(Arc::new(Person { id: r.get(0)?, name: r.get(1)?, picture: r.get(2)? })))?;
+        let people: Vec<Arc<Person>> = people.collect::<Result<_, _>>()?;
         let tracks = q.query_map([id], |r| {
+            let by: Option<String> = r.get(8)?;
+            let by = by.and_then(|id| people.iter().find(|p| p.id == id).cloned());
             Ok(Track {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -140,6 +155,7 @@ impl Store {
                 duration_s: r.get(4)?,
                 cover: r.get(5)?,
                 set_id: r.get(6)?,
+                added: Added { at: r.get(7)?, by },
             })
         })?;
         Ok(Some(Kept { title, read_at, said, tracks: tracks.collect::<Result<_, _>>()? }))
@@ -155,15 +171,18 @@ impl Store {
         )?;
         t.execute("DELETE FROM entry WHERE playlist = ?", [id])?;
         {
-            let mut song = t.prepare_cached(
-                "INSERT INTO song (id, title, artists, album, seconds, cover) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET title = ?2, artists = ?3, album = ?4, seconds = ?5, cover = ?6",
-            )?;
-            let mut entry = t.prepare_cached("INSERT INTO entry (playlist, place, song, set_id) VALUES (?, ?, ?, ?)")?;
+            let mut person = t.prepare_cached("INSERT INTO person VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2, picture = ?3")?;
+            let mut known: Vec<&Person> = vec![];
+            for p in list.tracks.iter().filter_map(|t| t.added.by.as_deref()) {
+                if !known.contains(&p) {
+                    person.execute(params![p.id, p.name, p.picture])?;
+                    known.push(p);
+                }
+            }
+            let mut entry = t.prepare_cached("INSERT INTO entry VALUES (?, ?, ?, ?, ?, ?)")?;
             for (k, s) in list.tracks.iter().enumerate() {
-                let album = s.album.as_ref().map(serde_json::to_string).transpose()?;
-                song.execute(params![s.id, s.title, serde_json::to_string(&s.artists)?, album, s.duration_s, s.cover])?;
-                entry.execute(params![id, k, s.id, s.set_id])?;
+                put_song(&t, s)?;
+                entry.execute(params![id, k, s.id, s.set_id, s.added.at, s.added.by.as_ref().map(|p| &p.id)])?;
             }
         }
         // Songs nothing points to any more.
@@ -172,10 +191,36 @@ impl Store {
         Ok(())
     }
 
+    /// Notes that a song was heard.
+    pub fn played(&mut self, song: &Track, now: u64) -> anyhow::Result<()> {
+        let t = self.db.transaction()?;
+        put_song(&t, song)?;
+        t.execute("INSERT INTO play VALUES (?, ?)", params![song.id, now])?;
+        t.commit()?;
+        Ok(())
+    }
+
+    // ---- lyrics
+
+    /// What was found for a song, and when: `Some(None)` is that there was nothing.
+    pub fn lyrics(&self, song: &str) -> anyhow::Result<Option<(Option<Lyrics>, u64)>> {
+        let mut q = self.db.prepare_cached("SELECT value, at FROM lyrics WHERE song = ?")?;
+        let row: Option<(Option<String>, u64)> = q.query_row([song], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        Ok(row.map(|(text, at)| (text.and_then(|t| serde_json::from_str(&t).ok()), at)))
+    }
+
+    /// Those looked up more than `keep_s` seconds ago go.
+    pub fn set_lyrics(&self, song: &str, found: Option<&Lyrics>, now: u64, keep_s: u64) -> anyhow::Result<()> {
+        let text = found.map(serde_json::to_string).transpose()?;
+        self.db.execute("INSERT INTO lyrics VALUES (?1, ?2, ?3) ON CONFLICT (song) DO UPDATE SET value = ?2, at = ?3", params![song, text, now])?;
+        self.db.execute("DELETE FROM lyrics WHERE at < ?", [now.saturating_sub(keep_s)])?;
+        Ok(())
+    }
+
     /// Everything that belongs to one account. Called when somebody signs out.
     pub fn forget_account(&mut self) -> anyhow::Result<()> {
         let t = self.db.transaction()?;
-        for table in ["entry", "playlist", "play", "song", "note"] {
+        for table in ["entry", "playlist", "person", "play", "song", "note"] {
             t.execute(&format!("DELETE FROM {table}"), [])?;
         }
         t.commit()?;
@@ -196,6 +241,16 @@ impl Store {
         q.execute(params![name, serde_json::to_string(value)?])?;
         Ok(())
     }
+}
+
+fn put_song(db: &Connection, s: &Track) -> anyhow::Result<()> {
+    let mut q = db.prepare_cached(
+        "INSERT INTO song (id, title, artists, album, seconds, cover) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET title = ?2, artists = ?3, album = ?4, seconds = ?5, cover = ?6",
+    )?;
+    let album = s.album.as_ref().map(serde_json::to_string).transpose()?;
+    q.execute(params![s.id, s.title, serde_json::to_string(&s.artists)?, album, s.duration_s, s.cover])?;
+    Ok(())
 }
 
 fn json<T: DeserializeOwned>(r: &rusqlite::Row, at: usize) -> rusqlite::Result<T> {
@@ -228,6 +283,10 @@ mod tests {
             duration_s: Some(200),
             cover: None,
             set_id: Some(format!("set-{id}")),
+            added: Added {
+                at: Some(1_700_000_000),
+                by: (id != "c").then(|| Arc::new(Person { id: "UC7".into(), name: "پریا".into(), picture: None })),
+            },
         }
     }
 
@@ -261,6 +320,21 @@ mod tests {
             s.set_playlist("one", &Kept { title: "One".into(), tracks, read_at: 1, said: None }).unwrap();
         }
         assert_eq!(s.db.query_row("SELECT count(*) FROM song", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_song_that_was_heard_stays_and_lyrics_grow_old() {
+        let mut s = Store::in_memory().unwrap();
+        s.set_playlist("one", &Kept { title: "One".into(), tracks: vec![song("a")], read_at: 1, said: None }).unwrap();
+        s.played(&song("b"), 5).unwrap();
+        s.set_playlist("one", &Kept { title: "One".into(), tracks: vec![], read_at: 2, said: None }).unwrap();
+        assert_eq!(s.db.query_row("SELECT id FROM song", [], |r| r.get::<_, String>(0)).unwrap(), "b");
+        let words = Lyrics { lines: model::plain_lines("a\n\nb"), timed: false, from: model::LyricsFrom::Lrclib };
+        s.set_lyrics("a", Some(&words), 100, 50).unwrap();
+        s.set_lyrics("b", None, 120, 50).unwrap();
+        assert_eq!((s.lyrics("a").unwrap(), s.lyrics("b").unwrap()), (Some((Some(words), 100)), Some((None, 120))));
+        s.set_lyrics("c", None, 160, 50).unwrap();
+        assert_eq!(s.lyrics("a").unwrap(), None);
     }
 
     #[test]

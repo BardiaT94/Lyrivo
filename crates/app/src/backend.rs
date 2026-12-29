@@ -10,11 +10,12 @@ use std::process::{Command as Program, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use model::{Account, Playlist, Track};
+use model::{Account, Lyrics, Playlist, Track};
 use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
 
+use crate::deck::{self, Deck, Event, Order};
 use crate::pictures::{self, Line};
 
 /// The argument that makes the program only prepare YouTube's player script: from its
@@ -35,6 +36,7 @@ pub enum Command {
     /// The library again, and what is open.
     Refresh,
     Open(String),
+    Play(Order),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -72,10 +74,12 @@ pub struct Snapshot {
     pub lists: Arc<Vec<Playlist>>,
     pub reading: Reading,
     pub songs: HashMap<String, Songs>,
+    pub deck: Deck,
 }
 
 pub struct Backend {
     to: UnboundedSender<Command>,
+    deck: UnboundedSender<Event>,
     shown: Arc<Mutex<Arc<Snapshot>>>,
 }
 
@@ -125,13 +129,15 @@ impl Backend {
     /// `wake` asks the window for a new picture.
     pub fn start(folders: Folders, line: Arc<Line>, wake: impl Fn() + Send + Sync + 'static) -> Backend {
         let (to, from) = unbounded_channel();
+        let (deck, events) = deck::line();
+        let deck_too = deck.clone();
         let shown = Arc::new(Mutex::new(Arc::default()));
         let show = shown.clone();
         let work = move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("backend").enable_all().build();
             let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), Arc::new(wake))?)));
             match ready {
-                Ok((r, w)) => r.block_on(Arc::new(w).run(from, line)),
+                Ok((r, w)) => r.block_on(Arc::new(w).run(from, line, (deck_too, events))),
                 Err(e) => {
                     log::error!("the backend did not start: {e:#}");
                     let reading = Reading::Failed(format!("Lyrivo could not start its engine: {e:#}"));
@@ -142,11 +148,23 @@ impl Backend {
         if let Err(e) = std::thread::Builder::new().name("backend".into()).spawn(work) {
             log::error!("the backend did not start: {e}");
         }
-        Backend { to, shown }
+        Backend { to, deck, shown }
     }
 
     pub fn send(&self, c: Command) {
-        let _ = self.to.send(c);
+        // The deck listens by itself: a slow answer from the network does not hold up Pause.
+        let _ = match c {
+            Command::Play(o) => self.deck.send(Event::Order(o)).map_err(drop),
+            c => self.to.send(c).map_err(drop),
+        };
+    }
+
+    /// Before the program ends: the place in the song is kept.
+    pub fn close(&self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.deck.send(Event::Close(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(1));
+        }
     }
 
     pub fn now(&self) -> Arc<Snapshot> {
@@ -155,16 +173,17 @@ impl Backend {
 }
 
 /// A thread that died while holding it left whole values behind.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Worker {
-    yt: Arc<YouTube>,
-    store: Mutex<Store>,
+pub struct Worker {
+    pub yt: Arc<YouTube>,
+    pub store: Mutex<Store>,
     shown: Arc<Mutex<Arc<Snapshot>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    covers: Arc<Covers>,
+    pub covers: Arc<Covers>,
+    lrclib: lyrics::Lrclib,
     /// The session as the keyring has it.
     saved: Mutex<Option<ytm::Session>>,
     /// The lists being read now, and when each was read last.
@@ -184,12 +203,13 @@ impl Worker {
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let rules = folders.rules();
         yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, wake, covers, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
     }
 
-    async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>) {
+    async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
         self.show_kept();
         tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.wake.clone()));
+        tokio::spawn(deck::run(self.clone(), deck.0, deck.1));
         let me = self.clone();
         tokio::spawn(async move { me.begin().await });
         while let Some(c) = from.recv().await {
@@ -200,13 +220,14 @@ impl Worker {
                     Command::SignOut => me.sign_out().await,
                     Command::Refresh => me.refresh().await,
                     Command::Open(id) => me.open(&id).await,
+                    Command::Play(_) => {}
                 }
                 me.keep_session().await;
             });
         }
     }
 
-    fn change(&self, f: impl FnOnce(&mut Snapshot)) {
+    pub fn change(&self, f: impl FnOnce(&mut Snapshot)) {
         f(Arc::make_mut(&mut lock(&self.shown)));
         (self.wake)();
     }
@@ -284,7 +305,7 @@ impl Worker {
         match result {
             Ok(true) => {
                 self.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), ..Default::default() });
+                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), deck: std::mem::take(&mut s.deck), ..Default::default() });
                 self.arrive().await;
             }
             Ok(false) => self.change(|s| s.who = before),
@@ -303,7 +324,7 @@ impl Worker {
             log::warn!("the library is still on disk: {e:#}");
         }
         lock(&self.read).clear();
-        self.change(|s| *s = Snapshot { who: Who::Nobody, ..Default::default() });
+        self.change(|s| *s = Snapshot { who: Who::Nobody, deck: std::mem::take(&mut s.deck), ..Default::default() });
     }
 
     fn shown_who(&self) -> Who {
@@ -323,6 +344,40 @@ impl Worker {
         if let Err(e) = tokio::task::spawn_blocking(move || login::save(&now)).await.map_err(anyhow::Error::from).flatten() {
             log::warn!("the session is not kept: {e:#}");
         }
+    }
+
+    /// The words of a song: from disk, from YouTube Music, or from LRCLIB when it has no
+    /// times for them.
+    pub async fn lyrics(&self, song: &Track) -> Option<Lyrics> {
+        const FOUND_S: u64 = 28 * 24 * 3600;
+        const NOTHING_S: u64 = 3 * 24 * 3600;
+        let kept = lock(&self.store).lyrics(&song.id).ok().flatten();
+        if let Some((found, at)) = kept
+            && now().saturating_sub(at) < if found.as_ref().is_some_and(|l| l.timed) { FOUND_S } else { NOTHING_S }
+        {
+            return found;
+        }
+        let theirs = self.yt.lyrics(&song.id).await;
+        let mut answered = theirs.is_ok();
+        let mut found = theirs.unwrap_or_else(|e| {
+            log::warn!("no lyrics from YouTube: {e:#}");
+            None
+        });
+        if !found.as_ref().is_some_and(|l| l.timed) {
+            match self.lrclib.find(song).await {
+                Ok(other) => found = other.filter(|l| l.timed || found.is_none()).or(found),
+                Err(e) => {
+                    log::warn!("no lyrics from LRCLIB: {e:#}");
+                    answered = false;
+                }
+            }
+        }
+        log::info!("lyrics: {}", found.as_ref().map_or("none".into(), |l| format!("{} lines, timed: {}, {:?}", l.lines.len(), l.timed, l.from)));
+        // What a failed request left out is looked for again next time.
+        if answered && let Err(e) = lock(&self.store).set_lyrics(&song.id, found.as_ref(), now(), FOUND_S) {
+            log::warn!("the lyrics are not kept: {e:#}");
+        }
+        found
     }
 
     // ---- playlists
@@ -450,12 +505,12 @@ fn same_list(kept: &Kept, first: &[Track], said: Option<usize>, more: bool) -> b
     length && kept.tracks.len() >= first.len() && kept.tracks.iter().zip(first).all(|(a, b)| entry(a) == entry(b))
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// An error in words that help.
-fn words(e: &anyhow::Error) -> String {
+pub fn words(e: &anyhow::Error) -> String {
     if ytm::offline(e) {
         return "There is no connection to YouTube Music. Check the internet, then try again.".into();
     }
