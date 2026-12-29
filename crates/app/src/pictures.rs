@@ -67,6 +67,11 @@ impl Pictures {
         self.line.clone()
     }
 
+    /// The window goes, and the pictures on its card with it.
+    pub fn forget(&mut self) {
+        self.all.clear();
+    }
+
     /// Once for each picture of the window, before anything asks.
     pub fn arrive(&mut self, ctx: &Context) {
         self.turn += 1;

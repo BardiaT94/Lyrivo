@@ -20,6 +20,7 @@ use crate::accounts::{Accounts, Secrets};
 use crate::deck::{self, Deck, Event, Order};
 use crate::edits::{AddList, Edit, Going, News};
 use crate::pages::{Home, Look, More, Sheet};
+use crate::window::{Wake, Waker};
 use crate::pictures::{self, Line};
 
 /// The argument that makes the program only prepare YouTube's player script: from its
@@ -120,8 +121,11 @@ pub struct Snapshot {
     pub artists: HashMap<String, Sheet<Artist>>,
     pub albums: HashMap<String, Sheet<Album>>,
     pub look: Look,
+    /// There is an icon in the tray, so the window can go without the music.
+    pub tray: bool,
 }
 
+#[derive(Clone)]
 pub struct Backend {
     to: UnboundedSender<Command>,
     deck: UnboundedSender<Event>,
@@ -134,12 +138,14 @@ pub struct Folders {
     pub config: PathBuf,
     /// Use the sign-in in the keyring. Not in tests, nor where the demo is to be nobody.
     pub keyring: bool,
+    /// Be there for the tray and the media keys. Not in tests: the desktop has one Lyrivo.
+    pub outside: bool,
 }
 
 impl Folders {
     pub fn usual() -> Option<Folders> {
         let d = directories::ProjectDirs::from("", "", "lyrivo")?;
-        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into(), keyring: true })
+        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into(), keyring: true, outside: true })
     }
 
     fn rules(&self) -> PathBuf {
@@ -173,18 +179,34 @@ fn prepare_elsewhere(rules: &Path, base: &str) -> anyhow::Result<String> {
 }
 
 impl Backend {
-    /// `wake` asks the window for a new picture.
-    pub fn start(folders: Folders, line: Arc<Line>, wake: impl Fn() + Send + Sync + 'static) -> Backend {
+    /// `wake` tells the window what happens outside of it.
+    pub fn start(folders: Folders, line: Arc<Line>, wake: Waker) -> Backend {
         let (to, from) = unbounded_channel();
         let (deck, events) = deck::line();
         let deck_too = deck.clone();
         let shown = Arc::new(Mutex::new(Arc::default()));
         let show = shown.clone();
+        let backend = Backend { to, deck, shown };
+        let ours = backend.clone();
         let work = move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("backend").enable_all().build();
-            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), deck_too.clone(), Arc::new(wake))?)));
+            let changed = Arc::new(tokio::sync::Notify::new());
+            let (tell, changes) = (wake.clone(), changed.clone());
+            let news = Arc::new(move || {
+                changes.notify_one();
+                tell(Wake::Changed);
+            });
+            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), deck_too.clone(), news)?)));
             match ready {
-                Ok((r, w)) => r.block_on(Arc::new(w).run(from, line, (deck_too, events))),
+                Ok((r, w)) => {
+                    #[cfg(target_os = "linux")]
+                    if folders.outside {
+                        r.spawn(crate::desktop::run(ours, changed, wake));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    drop((ours, changed, wake, folders.outside));
+                    r.block_on(Arc::new(w).run(from, line, (deck_too, events)))
+                }
                 Err(e) => {
                     log::error!("the backend did not start: {e:#}");
                     let reading = Reading::Failed(format!("Lyrivo could not start its engine: {e:#}"));
@@ -195,7 +217,7 @@ impl Backend {
         if let Err(e) = std::thread::Builder::new().name("backend".into()).spawn(work) {
             log::error!("the backend did not start: {e}");
         }
-        Backend { to, deck, shown }
+        backend
     }
 
     pub fn send(&self, c: Command) {
@@ -216,6 +238,11 @@ impl Backend {
 
     pub fn now(&self) -> Arc<Snapshot> {
         lock(&self.shown).clone()
+    }
+
+    /// The tray says whether it is there.
+    pub fn set_tray(&self, there: bool) {
+        Arc::make_mut(&mut lock(&self.shown)).tray = there;
     }
 }
 
@@ -290,7 +317,14 @@ impl Worker {
     }
 
     pub fn change(&self, f: impl FnOnce(&mut Snapshot)) {
-        f(Arc::make_mut(&mut lock(&self.shown)));
+        {
+            let mut shown = lock(&self.shown);
+            let s = Arc::make_mut(&mut shown);
+            let tray = s.tray;
+            f(s);
+            // An account that goes takes everything with it but this.
+            s.tray = tray;
+        }
         (self.wake)();
     }
 

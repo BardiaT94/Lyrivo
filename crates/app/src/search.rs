@@ -34,6 +34,13 @@ pub struct Typed {
     pub focus: bool,
 }
 
+impl Typed {
+    /// Its time is that of a window.
+    pub fn no_window(&mut self) {
+        self.since = None;
+    }
+}
+
 impl App {
     /// Opens the search with these words in it.
     pub fn search_for(&mut self, words: &str) {

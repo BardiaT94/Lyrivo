@@ -65,23 +65,79 @@ impl App {
         let look = self.look;
         let line = |ui: &Ui, y: f32, s: &str| kit::lines(ui.painter(), pos2(at.x, y), width.min(560.0), 6, s, &fonts::body(15.0), look.sub);
         match self.now.who {
-            Who::Nobody => {
-                let mut y = line(ui, at.y + 14.0, "Sign in with Google to see your playlists here. Lyrivo keeps the sign-in in your computer's keyring.");
-                if kit::button(ui, &look, Rect::from_min_size(pos2(at.x, y + 18.0), vec2(190.0, 44.0)), "Sign in with Google", true) {
-                    self.ask(Command::SignIn);
-                }
-                y += 62.0;
-                if let Reading::Failed(why) = &self.now.reading {
-                    y = line(ui, y + 14.0, why);
-                }
-                y
-            }
+            Who::Nobody => self.welcome(ui, at, width),
             Who::SigningIn => line(ui, at.y + 14.0, "Google's page is open in its own window. Sign in there."),
             _ => match self.now.reading.clone() {
                 Reading::Failed(why) => self.trouble(ui, pos2(at.x, at.y + 14.0), width, &why, Command::Refresh),
-                _ => at.y,
+                _ => self.first_list(ui, at, width),
             },
         }
+    }
+
+    /// The first start, or after somebody signed out: what to do first, in one place.
+    fn welcome(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
+        const PAD: f32 = 26.0;
+        let look = self.look;
+        let trouble = if let Reading::Failed(why) = &self.now.reading { Some(why.clone()) } else { None };
+        let icon = if width >= 560.0 { 132.0 } else { 0.0 };
+        let x = at.x + PAD + if icon > 0.0 { icon + 26.0 } else { 0.0 };
+        let room = (at.x + width - PAD - x).min(560.0);
+        let text = "Sign in with Google to have your playlists, likes and mixes here. Google's own page opens for it, and Lyrivo keeps the sign-in only in this computer's keyring. Without an account you can search and look around.";
+        let unseen = ui.painter().with_clip_rect(Rect::NOTHING);
+        let measure = |s: &str| kit::lines(&unseen, pos2(0.0, 0.0), room, 8, s, &fonts::body(15.0), look.sub);
+        let words = 40.0 + measure(text) + 20.0 + 44.0 + trouble.as_ref().map_or(0.0, |t| measure(t) + 14.0);
+        let r = Rect::from_min_size(pos2(at.x, at.y + 18.0), vec2(width, words.max(icon) + 2.0 * PAD));
+        kit::fill(ui.painter(), r, 24.0, look.veil(0.07));
+        if icon > 0.0 {
+            let place = Rect::from_center_size(pos2(r.left() + PAD + icon / 2.0, r.center().y), vec2(icon, icon));
+            let t = self.own_icon(ui.ctx());
+            egui::Image::new(&t).paint_at(ui, place);
+        }
+        let mut y = r.center().y - words / 2.0;
+        kit::line(ui.painter(), pos2(x, y + 14.0), room, "Welcome to Lyrivo", fonts::bold(23.0), look.text);
+        y = kit::lines(ui.painter(), pos2(x, y + 40.0), room, 8, text, &fonts::body(15.0), look.sub) + 20.0;
+        if kit::button(ui, &look, Rect::from_min_size(pos2(x, y), vec2(190.0, 44.0)), "Sign in with Google", true) {
+            self.ask(Command::SignIn);
+        }
+        if let Some(why) = trouble {
+            kit::lines(ui.painter(), pos2(x, y + 58.0), room, 8, &why, &fonts::body(15.0), look.text);
+        }
+        r.bottom()
+    }
+
+    /// Lyrivo's icon, put on the card the first time it is drawn.
+    fn own_icon(&self, ctx: &egui::Context) -> egui::TextureHandle {
+        let id = egui::Id::unique("Lyrivo's icon");
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return t;
+        }
+        let img = image::load_from_memory(include_bytes!("../assets/icon/256.png")).map(|i| i.into_rgba8()).unwrap_or_default();
+        let img = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+        let t = ctx.load_texture("icon", img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    }
+
+    /// Signed in, but Add does not know yet where to put songs.
+    fn first_list(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
+        const MOST: usize = 10;
+        let own: Vec<_> = self.now.lists.iter().filter(|l| l.own).take(MOST).cloned().collect();
+        if self.now.add_list.is_some() || own.is_empty() {
+            return at.y;
+        }
+        let y = self.heading(ui, at, width, "Where should one click on Add put songs?");
+        let mut spot = pos2(at.x, y);
+        for l in own {
+            let wide = kit::chip_size(ui, &l.title).x + 24.0;
+            if spot.x > at.x && spot.x + wide > at.x + width {
+                spot = pos2(at.x, spot.y + 46.0);
+            }
+            if kit::chip(ui, &self.look, spot, Some(icons::PIN), &l.title).1 {
+                self.edit(crate::edits::Edit::AddHere(l.id.clone()));
+            }
+            spot.x += wide + 8.0;
+        }
+        spot.y + 38.0
     }
 
     /// The song from last time. It goes once something plays: the bar has it then.

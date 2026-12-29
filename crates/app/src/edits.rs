@@ -366,7 +366,7 @@ mod tests {
     /// A worker nobody signed in to: what it asks YouTube for fails before it leaves.
     fn worker(name: &str) -> (Arc<Worker>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("edits-test-{name}-{}", std::process::id()));
-        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false };
+        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false, outside: false };
         let w = Worker::new(&folders, Default::default(), crate::deck::line().0, Arc::new(|| ())).unwrap();
         let song = |id: &str| Track { id: id.into(), title: id.into(), set_id: Some(format!("s-{id}")), ..Default::default() };
         let list = Playlist { id: "L".into(), title: "Ours".into(), own: true, ..Default::default() };

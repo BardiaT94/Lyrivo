@@ -88,7 +88,7 @@ impl App {
         let song = || Arc::new(t.clone());
         let anchor = |c| Rect::from_center_size(c, vec2(38.0, 38.0));
         if kit::round(ui, &look, spot, icons::MORE, ("more", k), "More", false, look.sub).clicked() {
-            self.open_menu(Menu::Song { song: song(), list: how.list.map(str::to_owned) }, anchor(spot));
+            self.open_menu(Menu::Song { song: song(), list: how.list.map(str::to_owned), bar: false }, anchor(spot));
         }
         spot.x -= 40.0;
         let has = self.in_add_list(&t.id);

@@ -8,7 +8,7 @@ use model::{Rating, Track};
 
 use crate::app::App;
 use crate::backend::Command;
-use crate::deck::Order;
+use crate::deck::{Order, Sleep, Stops};
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
 use crate::theme::Panel;
@@ -24,11 +24,15 @@ const LIST: f32 = 44.0;
 pub enum Menu {
     Volume,
     /// `list`: the playlist it was opened in, which it can be taken out of.
-    Song { song: Arc<Track>, list: Option<String> },
+    /// `bar`: the one that plays, with what is about the playing.
+    Song { song: Arc<Track>, list: Option<String>, bar: bool },
     Pick(Arc<Track>),
     Details(Arc<Track>),
     /// Whose charts Home shows.
     Countries,
+    Sleep,
+    /// Which playlist gets songs with one click.
+    AddList,
 }
 
 pub struct Open {
@@ -39,6 +43,13 @@ pub struct Open {
     /// The name of a new playlist, while somebody types it.
     name: Option<String>,
 }
+
+const fn minutes(n: u64) -> Option<Sleep> {
+    Some(Sleep::In(std::time::Duration::from_secs(n * 60)))
+}
+
+const SLEEPS: [(&str, Option<Sleep>); 5] =
+    [("In 15 minutes", minutes(15)), ("In 30 minutes", minutes(30)), ("In an hour", minutes(60)), ("After this song", Some(Sleep::AfterSong)), ("Never", None)];
 
 /// Artists of one song that the menu names.
 const ARTISTS: usize = 2;
@@ -106,11 +117,13 @@ impl App {
         let height = match what {
             Menu::Volume => return vec2(250.0, 84.0),
             Menu::Details(song) => return vec2(320.0, 2.0 * PAD + 46.0 + self.details(song).len() as f32 * 24.0),
-            Menu::Song { song, list } => {
+            Menu::Song { song, list, bar } => {
                 let playing = self.now.deck.song.as_ref().is_some_and(|s| s.id == song.id);
                 let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.own && p.id == *l));
-                TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + leads(song)) as f32 + RULE * 2.0
+                TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
             }
+            Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
+            Menu::AddList => 56.0 + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
             Menu::Countries => 48.0 + 8.0 + (all.height() * 0.6).min(420.0),
             Menu::Pick(_) => {
                 let most = all.height() * 0.72 - 130.0;
@@ -141,10 +154,12 @@ impl App {
             self.pane(ui, all, r, 1, 20.0, Panel::Menu);
             keep = match what {
                 Menu::Volume => self.volume_menu(ui, r),
-                Menu::Song { song, list } => self.song_menu(ui, r, anchor, &song, list.as_deref()),
+                Menu::Song { song, list, bar } => self.song_menu(ui, r, anchor, &song, list.as_deref(), bar),
                 Menu::Pick(song) => self.pick_menu(ui, r, &song),
                 Menu::Details(song) => self.details_menu(ui, r, &song),
                 Menu::Countries => self.countries_menu(ui, r),
+                Menu::Sleep => self.sleep_menu(ui, r),
+                Menu::AddList => self.add_list_menu(ui, r),
             };
         });
         let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && !anchor.contains(p)));
@@ -183,7 +198,7 @@ impl App {
         ui.painter().hline(r.left() + 10.0..=r.right() - 10.0, y, egui::Stroke::new(1.0, self.look.veil(0.12)));
     }
 
-    fn song_menu(&mut self, ui: &Ui, r: Rect, anchor: Rect, song: &Arc<Track>, list: Option<&str>) -> bool {
+    fn song_menu(&mut self, ui: &Ui, r: Rect, anchor: Rect, song: &Arc<Track>, list: Option<&str>, bar: bool) -> bool {
         let look = self.look;
         let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
         let rating = self.now.ratings.get(&song.id).copied().unwrap_or_default();
@@ -246,6 +261,13 @@ impl App {
             keep = false;
         }
         self.rule(ui, c.take(RULE));
+        if bar {
+            let name = self.stops_in().map_or("Sleep timer".to_owned(), |s| format!("Sleep timer, stops {s}"));
+            if self.item(ui, c.take(ITEM), icons::MOON, &name) {
+                self.open_menu(Menu::Sleep, anchor);
+                return true;
+            }
+        }
         if self.item(ui, c.take(ITEM), icons::INFO, "Song details") {
             self.open_menu(Menu::Details(song.clone()), anchor);
             return true;
@@ -325,6 +347,84 @@ impl App {
                 }
             }
         }
+        keep
+    }
+
+    /// "in 12 min", or "after this song", when the music stops by itself.
+    pub fn stops_in(&self) -> Option<String> {
+        Some(match self.now.deck.stops? {
+            Stops::AfterSong => "after this song".into(),
+            Stops::At(t) => match t.saturating_duration_since(std::time::Instant::now()).as_secs() {
+                s @ 0..60 => format!("in {s} s"),
+                s => format!("in {} min", s.div_ceil(60)),
+            },
+        })
+    }
+
+    fn sleep_menu(&mut self, ui: &Ui, r: Rect) -> bool {
+        let look = self.look;
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(40.0);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.center().y), head.width() - 24.0, "Stop the music", fonts::semi(15.0), look.text);
+        let now = self.now.deck.stops;
+        for (name, sleep) in SLEEPS {
+            let r = c.take(ITEM);
+            let on = match (now, sleep) {
+                (None, None) => true,
+                (Some(Stops::AfterSong), s) => s == Some(Sleep::AfterSong),
+                _ => false,
+            };
+            let press = kit::choose(ui, r, name, name, on);
+            kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+            kit::line(ui.painter(), pos2(r.left() + 12.0, r.center().y), r.width() - 50.0, name, fonts::body(14.0), look.text);
+            if on {
+                kit::icon(ui.painter(), icons::TICK, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+            }
+            kit::focus(ui, &look, &press, 13.0);
+            if press.clicked() {
+                self.ask(Command::Play(Order::Sleep(sleep)));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn add_list_menu(&mut self, ui: &mut Ui, r: Rect) -> bool {
+        let look = self.look;
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(56.0);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Add list", fonts::semi(15.0), look.text);
+        let lists = self.own_lists();
+        let note = if lists.is_empty() { "You have no playlist of your own yet." } else { "One click on Add puts songs there." };
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
+        let rows = Rect::from_min_max(c.at, r.max - vec2(PAD, PAD));
+        let now = self.now.add_list.as_ref().map(|a| a.id.clone());
+        let mut keep = true;
+        let mut inner = kit::part(ui, rows, "add list");
+        inner.set_clip_rect(rows.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+            let top = ui.max_rect().min;
+            ui.allocate_rect(Rect::from_min_size(top, vec2(rows.width(), lists.len() as f32 * LIST)), Sense::hover());
+            for (k, l) in lists.iter().enumerate() {
+                let r = Rect::from_min_size(top + vec2(0.0, k as f32 * LIST), vec2(rows.width(), LIST));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let on = now.as_ref() == Some(&l.id);
+                let press = kit::choose(ui, r, &l.id, &l.title, on);
+                kit::fill(ui.painter(), r.shrink2(vec2(0.0, 1.0)), 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+                self.cover(ui, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(32.0, 32.0)), 8.0, l.cover.as_deref());
+                kit::line(ui.painter(), pos2(r.left() + 52.0, r.center().y), r.width() - 92.0, &l.title, fonts::body(14.0), look.text);
+                if on {
+                    kit::icon(ui.painter(), icons::PIN, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                }
+                kit::focus(ui, &look, &press, 13.0);
+                if press.clicked() {
+                    self.edit(Edit::AddHere(l.id.clone()));
+                    keep = false;
+                }
+            }
+        });
         keep
     }
 

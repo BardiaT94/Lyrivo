@@ -24,22 +24,44 @@ use crate::damage::Damage;
 use crate::glass;
 
 #[cfg(target_os = "linux")]
-const APP_ID: &str = "io.github.bardiat94.Lyrivo";
+pub const APP_ID: &str = "io.github.bardiat94.Lyrivo";
 
 type Fault = Box<dyn std::error::Error>;
-type Start = Box<dyn FnOnce(&egui::Context) -> App>;
+type Start = Box<dyn FnOnce(&egui::Context, Waker) -> App>;
 
-pub fn run(size: [f32; 2], start: impl FnOnce(&egui::Context) -> App + 'static) -> Result<(), Fault> {
-    let events = EventLoop::<Duration>::with_user_event().build()?;
+/// What reaches the window's thread from others.
+pub enum Wake {
+    /// A new picture after this long.
+    Paint(Duration),
+    /// The backend has something new to show.
+    Changed,
+    /// Somebody wants to see the window. The desktop may give a token with which it is
+    /// allowed to come forward.
+    Show(Option<String>),
+    /// An item of the tray's menu, by its place.
+    #[cfg(target_os = "macos")]
+    Item(usize),
+    Exit,
+}
+
+pub type Waker = Arc<dyn Fn(Wake) + Send + Sync>;
+
+pub fn run(size: [f32; 2], start: impl FnOnce(&egui::Context, Waker) -> App + 'static) -> Result<(), Fault> {
+    let events = EventLoop::<Wake>::with_user_event().build()?;
     let mut r = Runner {
         size,
         start: Some(Box::new(start)),
         proxy: events.create_proxy(),
         ctx: egui::Context::default(),
         parts: None,
+        app: None,
+        #[cfg(target_os = "macos")]
+        desktop: None,
         repaint_at: None,
         covered: false,
         fault: None,
+        #[cfg(target_os = "linux")]
+        token: None,
     };
     events.run_app(&mut r)?;
     r.fault.map_or(Ok(()), Err)
@@ -48,7 +70,6 @@ pub fn run(size: [f32; 2], start: impl FnOnce(&egui::Context) -> App + 'static) 
 /// The order is the order things are dropped in: the surface and the context have to go
 /// before the window they draw into.
 struct Parts {
-    app: App,
     painter: egui_glow::Painter,
     input: egui_winit::State,
     viewport: egui::ViewportInfo,
@@ -66,13 +87,21 @@ struct Parts {
 struct Runner {
     size: [f32; 2],
     start: Option<Start>,
-    proxy: EventLoopProxy<Duration>,
+    proxy: EventLoopProxy<Wake>,
     ctx: egui::Context,
+    /// None while there is only the icon in the tray.
     parts: Option<Parts>,
+    /// It lives on without a window.
+    app: Option<App>,
+    #[cfg(target_os = "macos")]
+    desktop: Option<crate::desktop::Desktop>,
     repaint_at: Option<Instant>,
     /// Nobody can see the window: nothing is drawn.
     covered: bool,
     fault: Option<Fault>,
+    /// What the tray gave with a click, for the next window.
+    #[cfg(target_os = "linux")]
+    token: Option<String>,
 }
 
 /// The icon for X11 and Windows. Wayland and macOS take it from how the app is installed.
@@ -111,9 +140,9 @@ fn attributes(size: [f32; 2]) -> winit::window::WindowAttributes {
 }
 
 impl Parts {
-    fn paint(&mut self, plan: &crate::damage::Plan, size: [u32; 2], ppp: f32, tex: &mut egui::TexturesDelta) {
+    fn paint(&mut self, back: egui::Color32, plan: &crate::damage::Plan, size: [u32; 2], ppp: f32, tex: &mut egui::TexturesDelta) {
         let runs = self.damage.runs(plan);
-        let [r, g, b] = crate::theme::rgb(self.app.look.crust);
+        let [r, g, b] = crate::theme::rgb(back);
         for (id, parts) in tex.set.drain() {
             for part in parts {
                 self.painter.set_texture(id, &part);
@@ -173,7 +202,8 @@ impl Runner {
             use winit::platform::startup_notify::{
                 EventLoopExtStartupNotify as _, WindowAttributesExtStartupNotify as _, reset_activation_token_env,
             };
-            if let Some(t) = el.read_token_from_env() {
+            let given = self.token.take().map(winit::window::ActivationToken::from_raw);
+            if let Some(t) = given.or_else(|| el.read_token_from_env()) {
                 attrs = attrs.with_activation_token(t);
             }
             reset_activation_token_env();
@@ -217,18 +247,24 @@ impl Runner {
             egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, el, Some(scale), el.system_theme(), Some(most));
         let proxy = self.proxy.clone();
         self.ctx.set_request_repaint_callback(move |info| {
-            let _ = proxy.send_event(info.delay);
+            let _ = proxy.send_event(Wake::Paint(info.delay));
         });
         let mut viewport = egui::ViewportInfo::default();
         egui_winit::update_viewport_info(&mut viewport, &self.ctx, &window, true);
-        let start = self.start.take().ok_or("the window was opened twice")?;
-        let app = start(&self.ctx);
+        match (&mut self.app, self.start.take()) {
+            (Some(app), _) => app.new_window(&self.ctx),
+            (none, Some(start)) => {
+                let proxy = self.proxy.clone();
+                *none = Some(start(&self.ctx, Arc::new(move |w| drop(proxy.send_event(w)))));
+            }
+            (None, None) => return Err("the window was opened twice".into()),
+        }
         window.request_redraw();
-        Ok(Parts { app, painter, input, viewport, damage: Damage::default(), wayland, shown: false, gl, surface, context, window })
+        Ok(Parts { painter, input, viewport, damage: Damage::default(), wayland, shown: false, gl, surface, context, window })
     }
 
     fn draw(&mut self, el: &ActiveEventLoop) {
-        let Some(p) = self.parts.as_mut() else { return };
+        let (Some(p), Some(app)) = (self.parts.as_mut(), self.app.as_mut()) else { return };
         if self.covered && p.shown {
             return;
         }
@@ -236,11 +272,12 @@ impl Runner {
         egui_winit::update_viewport_info(&mut p.viewport, &self.ctx, &p.window, false);
         let mut input = p.input.take_egui_input(&p.window);
         input.viewports.insert(egui::ViewportId::ROOT, p.viewport.clone());
-        let mut out = self.ctx.run_ui(input, |ui| p.app.frame(ui));
+        let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
         for (_, v) in out.viewport_output {
             egui_winit::process_viewport_commands(&self.ctx, &mut p.viewport, v.commands, &p.window, &mut Default::default());
         }
-        let close = p.viewport.events.iter().any(|e| matches!(e, egui::ViewportEvent::Close)) || p.app.quit;
+        let leave = p.viewport.events.iter().any(|e| matches!(e, egui::ViewportEvent::Close));
+        let quit = app.quit;
         p.viewport.events.clear();
         p.input.handle_platform_output(&p.window, out.platform_output);
 
@@ -250,16 +287,16 @@ impl Runner {
         // macOS and Windows never know the age: there everything is drawn each time.
         let age = if p.shown { p.surface.buffer_age() } else { 0 };
         let plan = p.damage.plan(shapes, &out.textures_delta, size, ppp, age);
-        p.paint(&plan, size, ppp, &mut out.textures_delta);
+        p.paint(app.look.crust, &plan, size, ppp, &mut out.textures_delta);
         #[cfg(feature = "demo")]
-        if p.app.demo.check {
+        if app.demo.check {
             let part = p.painter.read_screen_rgba(size);
             let whole = crate::damage::Plan { draw: None, new: None, same_below: vec![false; plan.same_below.len()] };
-            p.paint(&whole, size, ppp, &mut Default::default());
-            p.app.demo.compare(&part, &p.painter.read_screen_rgba(size), plan.draw.is_some());
+            p.paint(app.look.crust, &whole, size, ppp, &mut Default::default());
+            app.demo.compare(&part, &p.painter.read_screen_rgba(size), plan.draw.is_some());
         }
         #[cfg(feature = "demo")]
-        if p.app.demo.flat_out() {
+        if app.demo.flat_out() {
             // The same picture again and again, so that the card runs at its full clock.
             const ROUNDS: u32 = 200;
             let whole = crate::damage::Plan { draw: None, new: None, same_below: vec![false; plan.same_below.len()] };
@@ -269,16 +306,16 @@ impl Runner {
                     unsafe { p.gl.finish() };
                     t = Instant::now();
                 }
-                p.paint(&whole, size, ppp, &mut Default::default());
+                p.paint(app.look.crust, &whole, size, ppp, &mut Default::default());
                 unsafe { p.gl.flush() };
             }
             unsafe { p.gl.finish() };
             println!("{:.2} ms for one whole picture of {}x{}", t.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64, size[0], size[1]);
-            p.app.quit = true;
+            app.quit = true;
             self.redraw_soon();
             return;
         }
-        p.app.painted(&p.painter, size, begun);
+        app.painted(&p.painter, size, begun);
         if p.wayland {
             p.window.pre_present_notify();
         }
@@ -289,17 +326,73 @@ impl Runner {
             p.window.set_visible(true);
             p.shown = true;
         }
-        if close {
+        if quit {
             self.close(el);
+        } else if leave {
+            self.leave(el);
+        }
+    }
+
+    /// Somebody closed the window: the program goes with it, or stays in the tray.
+    fn leave(&mut self, el: &ActiveEventLoop) {
+        if self.app.as_ref().is_some_and(App::stays) { self.hide() } else { self.close(el) }
+    }
+
+    /// Lets go of the window and all that belongs to it. Wayland has no way to only hide one,
+    /// and without it the music needs far less memory.
+    fn hide(&mut self) {
+        let Some(mut p) = self.parts.take() else { return };
+        p.window.set_visible(false);
+        let scale = p.window.scale_factor();
+        let s = p.window.inner_size().to_logical::<f32>(scale);
+        if !p.window.is_maximized() && s.width > 0.0 {
+            self.size = [s.width, s.height];
+        }
+        p.painter.destroy();
+        glass::forget();
+        drop(p);
+        (self.ctx, self.repaint_at, self.covered) = (egui::Context::default(), None, false);
+        if let Some(a) = &mut self.app {
+            a.no_window();
+        }
+    }
+
+    fn show(&mut self, el: &ActiveEventLoop, token: Option<String>) {
+        if let Some(p) = &self.parts {
+            if p.window.has_focus() {
+                return;
+            }
+            p.window.set_minimized(false);
+            p.window.focus_window();
+            if !p.wayland {
+                return;
+            }
+            // There a window can't come forward by itself; a new one opens where the user is.
+            self.hide();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.token = token;
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop(token);
+        match self.open(el) {
+            Ok(p) => self.parts = Some(p),
+            // The music goes on, and the next click tries again.
+            Err(e) => log::error!("the window did not open: {e}"),
         }
     }
 
     fn close(&mut self, el: &ActiveEventLoop) {
         if let Some(mut p) = self.parts.take() {
             p.window.set_visible(false);
-            p.app.close();
             p.painter.destroy();
             drop(p);
+        }
+        if let Some(a) = self.app.take() {
+            a.close();
+            // egui's things go before the window's system does.
+            drop(a);
         }
         el.exit();
     }
@@ -309,6 +402,20 @@ impl Runner {
             crate::memory::idle();
         }
         el.set_control_flow(self.repaint_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    /// The menu bar's icon and Now Playing. They belong to the main thread there.
+    #[cfg(target_os = "macos")]
+    fn tell_desktop(&mut self) {
+        let Some(b) = self.app.as_ref().and_then(App::backend) else { return };
+        if self.desktop.is_none() {
+            let proxy = self.proxy.clone();
+            let wake: Waker = Arc::new(move |w| drop(proxy.send_event(w)));
+            self.desktop = Some(crate::desktop::Desktop::new(b, wake));
+        }
+        if let Some(d) = &mut self.desktop {
+            d.update(&b.now());
+        }
     }
 
     fn redraw_soon(&self) {
@@ -322,9 +429,10 @@ fn whole(s: winit::dpi::PhysicalSize<u32>) -> (NonZeroU32, NonZeroU32) {
     (NonZeroU32::new(s.width).unwrap_or(NonZeroU32::MIN), NonZeroU32::new(s.height).unwrap_or(NonZeroU32::MIN))
 }
 
-impl ApplicationHandler<Duration> for Runner {
+impl ApplicationHandler<Wake> for Runner {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.parts.is_some() {
+        // On a desktop this comes once, at the start.
+        if self.parts.is_some() || self.app.is_some() {
             return;
         }
         match self.open(el) {
@@ -338,7 +446,7 @@ impl ApplicationHandler<Duration> for Runner {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match &event {
-            WindowEvent::CloseRequested => return self.close(el),
+            WindowEvent::CloseRequested => return self.leave(el),
             WindowEvent::RedrawRequested => {
                 self.repaint_at = None;
                 self.draw(el);
@@ -361,13 +469,32 @@ impl ApplicationHandler<Duration> for Runner {
         }
     }
 
-    /// egui, or another thread through it, wants a new picture after this long.
-    fn user_event(&mut self, el: &ActiveEventLoop, after: Duration) {
-        if after.is_zero() {
-            self.redraw_soon();
-        } else if let Some(t) = Instant::now().checked_add(after) {
-            self.repaint_at = Some(self.repaint_at.map_or(t, |c| c.min(t)));
-            self.wait(el);
+    fn user_event(&mut self, el: &ActiveEventLoop, wake: Wake) {
+        match wake {
+            Wake::Paint(after) if after.is_zero() => self.redraw_soon(),
+            Wake::Paint(after) => {
+                // One from a window that is gone would wake the program for nothing.
+                if let Some(t) = Instant::now().checked_add(after).filter(|_| self.parts.is_some()) {
+                    self.repaint_at = Some(self.repaint_at.map_or(t, |c| c.min(t)));
+                    self.wait(el);
+                }
+            }
+            Wake::Changed => {
+                self.redraw_soon();
+                #[cfg(target_os = "macos")]
+                self.tell_desktop();
+                if self.parts.is_none() {
+                    self.wait(el);
+                }
+            }
+            Wake::Show(token) => self.show(el, token),
+            #[cfg(target_os = "macos")]
+            Wake::Item(k) => {
+                if let (Some(d), Some(b)) = (&self.desktop, self.app.as_ref().and_then(App::backend)) {
+                    d.clicked(k, b);
+                }
+            }
+            Wake::Exit => self.close(el),
         }
     }
 

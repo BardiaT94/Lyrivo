@@ -117,7 +117,13 @@ impl App {
         let p = ui.painter().with_clip_rect(strip.expand2(vec2(3.0, 0.0)));
         let long = deck.length_ms >= 3_600_000;
         let label = if long { 60.0 } else { 40.0 };
-        let line = Rect::from_min_max(pos2(strip.left() + label, strip.top()), pos2(strip.right() - label, strip.bottom()));
+        // When the music stops by itself, said where the song's end is.
+        let stops = self.stops_in().map(|s| format!("stops {s}"));
+        let beside = stops.as_ref().map_or(0.0, |s| p.layout_no_wrap(s.clone(), fonts::body(12.5), look.sub).size().x + 12.0);
+        if let Some(s) = stops {
+            p.text(pos2(strip.right() - label, y), Align2::RIGHT_CENTER, s, fonts::body(12.5), look.sub);
+        }
+        let line = Rect::from_min_max(pos2(strip.left() + label, strip.top()), pos2(strip.right() - label - beside, strip.bottom()));
         let length = deck.length_ms.min(u32::MAX as u64) as u32;
         let ms = deck.clock.ms().min(length as u64) as u32;
         let drawn = verses::line(ui, &p, &look, line, deck.lyrics.as_deref(), length, ms);
@@ -157,7 +163,7 @@ impl App {
         let at = pos2(x - 19.0, mid);
         if kit::round(ui, &look, at, icons::MORE, "more", "More", false, look.text).clicked() {
             let list = self.now.deck.list.clone();
-            self.open_menu(Menu::Song { song: song.clone(), list }, Rect::from_center_size(at, vec2(38.0, 38.0)));
+            self.open_menu(Menu::Song { song: song.clone(), list, bar: true }, Rect::from_center_size(at, vec2(38.0, 38.0)));
         }
         x -= 38.0 + GAP;
         if all.width() >= WIDE {

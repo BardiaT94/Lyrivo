@@ -29,6 +29,9 @@ const FAILS: u32 = 3;
 /// Times one song is begun again where it stopped.
 const AGAIN: u32 = 2;
 
+/// The sleep timer lets the music fade for this long, rather than cutting it off.
+const FADE: Duration = Duration::from_secs(12);
+
 const QUEUE: &str = "queue";
 const PLACE: &str = "place";
 const VOLUME: &str = "volume";
@@ -58,6 +61,21 @@ pub enum Order {
     Repeat(Repeat),
     /// 0 to 1, as the slider shows it.
     Volume(f32),
+    /// Silence after a while, or never.
+    Sleep(Option<Sleep>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    In(Duration),
+    AfterSong,
+}
+
+/// When the music stops by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stops {
+    At(Instant),
+    AfterSong,
 }
 
 /// Where a song is, now and until somebody touches it.
@@ -116,6 +134,7 @@ pub struct Deck {
     /// The songs after this one, the first of them.
     pub next: Arc<Vec<Track>>,
     pub light: Option<Arc<Light>>,
+    pub stops: Option<Stops>,
 }
 
 /// What reaches the deck: from the window, and from its own songs.
@@ -180,6 +199,7 @@ pub struct Desk {
     changed: Instant,
     /// When the song was asked for, until it sounds.
     asked: Option<Instant>,
+    stops: Option<Stops>,
 }
 
 /// How loud the slider's place is. Loudness is felt in steps, not in sums.
@@ -213,6 +233,7 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
         counted: false,
         changed: Instant::now(),
         asked: None,
+        stops: None,
     };
     d.remember();
     let mut kept = Instant::now();
@@ -222,6 +243,10 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
             Some(SETTLED.saturating_sub(d.changed.elapsed()).max(Duration::from_millis(50)))
         } else {
             (d.going == Going::Yes).then_some(KEEP_EVERY)
+        };
+        let wait = match d.until_sleep() {
+            Some(s) => Some(wait.map_or(s, |w| w.min(s))),
+            None => wait,
         };
         let event = match wait {
             Some(t) => tokio::time::timeout(t, events.recv()).await,
@@ -253,6 +278,7 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
             d.fetch_next();
         }
         d.count();
+        d.doze();
         d.ask_for_more();
         if kept.elapsed() >= KEEP_EVERY && d.going == Going::Yes {
             kept = Instant::now();
@@ -276,6 +302,7 @@ impl Desk {
                 (d.lyrics, d.lyrics_read) = (None, false);
             }
             (d.song, d.clock, d.length_ms, d.going) = (song, clock, length, self.going);
+            d.stops = self.stops;
             (d.shuffled, d.repeat, d.volume, d.list) = (self.queue.shuffled(), self.queue.repeat, self.volume, self.list.clone());
         });
     }
@@ -476,6 +503,17 @@ impl Desk {
                 self.touched();
                 self.keep_queue();
             }
+            Order::Sleep(s) => {
+                self.stops = s.map(|s| match s {
+                    Sleep::In(d) => Stops::At(Instant::now() + d),
+                    Sleep::AfterSong => Stops::AfterSong,
+                });
+                // It may have been fading already.
+                if let Some(l) = &self.on {
+                    l.player.set_volume(gain(self.volume));
+                }
+                self.show();
+            }
             Order::Volume(v) => {
                 self.volume = v.clamp(0.0, 1.0);
                 for l in self.on.iter().chain(&self.next) {
@@ -486,6 +524,33 @@ impl Desk {
                     log::warn!("the volume is not kept: {e:#}");
                 }
             }
+        }
+    }
+
+    /// How long until the sleep timer has something to do.
+    fn until_sleep(&self) -> Option<Duration> {
+        let Some(Stops::At(t)) = self.stops else { return None };
+        let left = t.saturating_duration_since(Instant::now());
+        Some(if left > FADE { left - FADE } else { left.min(Duration::from_millis(200)) })
+    }
+
+    /// The sleep timer: softer and softer, then silence. The volume is as before then.
+    fn doze(&mut self) {
+        let Some(Stops::At(t)) = self.stops else { return };
+        let left = t.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            self.stops = None;
+            if self.going != Going::Not {
+                self.order(Order::Toggle);
+            }
+            for l in self.on.iter().chain(&self.next) {
+                l.player.set_volume(gain(self.volume));
+            }
+            self.show();
+        } else if left < FADE
+            && let Some(l) = &self.on
+        {
+            l.player.set_volume(gain(self.volume) * left.as_secs_f32() / FADE.as_secs_f32());
         }
     }
 
@@ -674,7 +739,12 @@ impl Desk {
             }
             State::Ended => {
                 self.count();
-                if self.queue.go_on(false) {
+                if self.stops == Some(Stops::AfterSong) {
+                    self.stops = None;
+                    self.going = Going::Not;
+                    self.queue.go_on(false);
+                    self.begin(false);
+                } else if self.queue.go_on(false) {
                     self.begin(true);
                 } else {
                     // The end of the queue: its last song, ready to be played again.

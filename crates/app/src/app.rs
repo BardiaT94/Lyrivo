@@ -11,6 +11,7 @@ use crate::glass::{self, Baked, Kept, Pane, Plate, Rim, Room};
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
 use crate::kit;
+use crate::menus::Menu;
 use crate::cards::HEAD;
 use crate::rows::Rows;
 use crate::light::{Light, toward};
@@ -23,6 +24,8 @@ use crate::fonts;
 const GAP: f32 = 10.0;
 const SIDE: f32 = 240.0;
 const BAR: f32 = 103.0;
+/// The line above the page with the window's buttons.
+const STRIP: f32 = 30.0;
 /// From one song's light to the next, in seconds.
 const FADE: f64 = 0.5;
 
@@ -71,6 +74,8 @@ pub struct App {
     pub sheet: crate::sheet::Sheet,
     /// Something played since the start: Home no longer offers to go on.
     pub sounded: bool,
+    /// The desktop draws no buttons around windows, and its users miss them.
+    bare: bool,
     /// None in the demo.
     backend: Option<Backend>,
     /// What the backend has to show, as of this picture.
@@ -95,7 +100,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &Context, #[cfg(feature = "demo")] demo: crate::demo::Demo) -> App {
+    pub fn new(ctx: &Context, wake: crate::window::Waker, #[cfg(feature = "demo")] demo: crate::demo::Demo) -> App {
         fonts::install(ctx);
         fonts::more(ctx);
         #[allow(unused_mut)]
@@ -112,10 +117,7 @@ impl App {
         let folders = Folders::usual();
         #[cfg(feature = "demo")]
         let folders = demo.folders(folders);
-        let backend = folders.filter(|_| real).map(|f| {
-            let ctx = ctx.clone();
-            Backend::start(f, pictures.line(), move || ctx.request_repaint())
-        });
+        let backend = folders.filter(|_| real).map(|f| Backend::start(f, pictures.line(), wake));
         App {
             look,
             quit: false,
@@ -126,6 +128,7 @@ impl App {
             search: Default::default(),
             sheet: Default::default(),
             sounded: false,
+            bare: needs_buttons(),
             backend,
             now: Arc::default(),
             pictures,
@@ -143,6 +146,41 @@ impl App {
             #[cfg(feature = "demo")]
             demo,
         }
+    }
+
+    /// A new window, for an app that is there already.
+    pub fn new_window(&mut self, ctx: &Context) {
+        self.no_window();
+        fonts::install(ctx);
+        fonts::more(ctx);
+        dress(ctx, &self.look);
+        self.ctx = ctx.clone();
+        if let Some(b) = &self.backend {
+            // What was said meanwhile is old by now.
+            self.heard = b.now().news.as_ref().map_or(self.heard, |n| n.number);
+        }
+        self.arrived();
+        self.search.focus = false;
+    }
+
+    /// The window is gone: so is everything that was on its card, and its clock.
+    pub fn no_window(&mut self) {
+        self.ctx = Context::default();
+        self.pictures.forget();
+        (self.lit, self.menu, self.said) = (None, None, None);
+        (self.room, self.panes) = Default::default();
+        self.sheet.no_window();
+        self.search.no_window();
+    }
+
+    /// Whether the music goes on without the window.
+    pub fn stays(&self) -> bool {
+        self.settings.stay && self.backend.as_ref().is_some_and(|b| b.now().tray)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn backend(&self) -> Option<&Backend> {
+        self.backend.as_ref()
     }
 
     fn take_light(&mut self) {
@@ -183,9 +221,14 @@ impl App {
         edges(&ctx, all);
         let inner = all.shrink(GAP);
         let side = Rect::from_min_size(inner.min, vec2(SIDE, inner.height()));
-        let page = Rect::from_min_max(pos2(side.right() + GAP, inner.top()), inner.max);
+        // Where the desktop gives the window no buttons, ours stand above the page.
+        let strip = if self.settings.buttons.unwrap_or(self.bare) { STRIP } else { 0.0 };
+        let page = Rect::from_min_max(pos2(side.right() + GAP, inner.top() + strip), inner.max);
         self.panels(ui, all, side, page);
         self.side(ui, side);
+        if strip > 0.0 {
+            self.window_buttons(ui, Rect::from_min_max(pos2(page.left(), all.top()), pos2(all.right(), page.top())));
+        }
         self.page(ui, page);
         let bar = Rect::from_min_max(
             pos2(page.left() + 26.0, all.bottom() - 26.0 - BAR),
@@ -265,19 +308,32 @@ impl App {
         ui.painter().add(self.room.shape(all, room, glass::room));
     }
 
+    /// Minimize, maximize and close, with room beside them to move the window by.
+    fn window_buttons(&mut self, ui: &Ui, r: Rect) {
+        let look = self.look;
+        grip(ui, r, "strip");
+        let mid = r.center().y + 2.0;
+        for (k, (icon, name)) in [(icons::CLOSE, "Close"), (icons::MAXIMIZE, "Maximize"), (icons::MINIMIZE, "Minimize")].into_iter().enumerate() {
+            let b = Rect::from_center_size(pos2(r.right() - 26.0 - k as f32 * 36.0, mid), vec2(34.0, 28.0));
+            let press = kit::press(ui, b, name, name);
+            kit::fill(ui.painter(), b, 14.0, look.veil(0.14 * kit::warmth(ui, &press)));
+            kit::icon(ui.painter(), icon, b.center(), 18.0, if press.hovered() { look.text } else { look.sub });
+            kit::focus(ui, &look, &press, 14.0);
+            if press.clicked() {
+                ui.ctx().send_viewport_cmd(match k {
+                    0 => ViewportCommand::Close,
+                    1 => ViewportCommand::Maximized(!ui.input(|i| i.viewport().maximized.unwrap_or(false))),
+                    _ => ViewportCommand::Minimized(true),
+                });
+            }
+        }
+    }
+
     fn side(&mut self, ui: &mut Ui, side: Rect) {
         let look = self.look;
         // macOS puts its three buttons in this corner.
         let top = side.top() + if cfg!(target_os = "macos") { 34.0 } else { 14.0 };
-        let grip = Rect::from_min_max(side.min, pos2(side.right(), top + 34.0));
-        let r = ui.interact(grip, ui.scope_id().with("grip"), Sense::click_and_drag());
-        if r.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if r.double_clicked() {
-            let big = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!big));
-        }
+        grip(ui, Rect::from_min_max(side.min, pos2(side.right(), top + 34.0)), "grip");
         let p = ui.painter();
         icons::logo(p, Rect::from_min_size(pos2(side.left() + 18.0, top), vec2(26.0, 26.0)), look.accent);
         p.text(pos2(side.left() + 54.0, top + 13.0), Align2::LEFT_CENTER, "Lyrivo", fonts::bold(19.0), look.text);
@@ -535,6 +591,15 @@ impl App {
         self.rows(ui, pos2(at.x, y), width, "songs", &songs.tracks, Rows { list: Some(id), shared, ..Default::default() })
     }
 
+    /// What a setting is now, at the right end of its line; a click opens the choices.
+    fn chosen(&mut self, ui: &Ui, right_top: egui::Pos2, icon: Icon, name: &str, menu: Menu) {
+        let wide = kit::chip_size(ui, name).x + 24.0;
+        let (r, clicked) = kit::chip(ui, &self.look, right_top - vec2(wide, 0.0), Some(icon), name);
+        if clicked {
+            self.open_menu(menu, r);
+        }
+    }
+
     /// Who is signed in here, one of them on; how to change to another, and how to leave.
     fn accounts(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
         const ROW: f32 = 60.0;
@@ -647,6 +712,34 @@ impl App {
         }
         y += if beside { 56.0 } else { 60.0 + 15usize.div_ceil(in_row) as f32 * 36.0 };
 
+        y = heading(ui, y, "Playing");
+        option(ui, y, "Add list", "Where one click on Add puts a song");
+        let name = self.now.add_list.as_ref().map_or("Choose one".to_owned(), |a| a.title.clone());
+        self.chosen(ui, pos2(at.x + width, y + 9.0), icons::PIN, &name, Menu::AddList);
+        y += 56.0;
+        option(ui, y, "Sleep timer", "The music fades out and stops");
+        let name = self.stops_in().map_or("Off".to_owned(), |s| format!("Stops {s}"));
+        self.chosen(ui, pos2(at.x + width, y + 9.0), icons::MOON, &name, Menu::Sleep);
+        y += 56.0;
+
+        y = heading(ui, y, "Window");
+        let note = if self.now.tray { "An icon in the tray brings the window back" } else { "This desktop has no tray: closing the window stops the music" };
+        option(ui, y, "When you close it", note);
+        let (_, picked) = kit::segments(ui, &look, "stay", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["Keep playing", "Quit"], !self.settings.stay as usize);
+        if let Some(k) = picked {
+            self.change(&ctx, |s| s.stay = k == 0);
+        }
+        y += 56.0;
+        if !cfg!(target_os = "macos") {
+            option(ui, y, "Window buttons", "Close, maximize and minimize, above the page");
+            let hidden = !self.settings.buttons.unwrap_or(self.bare) as usize;
+            let (_, picked) = kit::segments(ui, &look, "buttons", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["Show", "Hide"], hidden);
+            if let Some(k) = picked {
+                self.change(&ctx, |s| s.buttons = Some(k == 0));
+            }
+            y += 56.0;
+        }
+
         y = heading(ui, y, "Account");
         y = self.accounts(ui, pos2(at.x, y), width);
 
@@ -681,6 +774,26 @@ impl App {
         }
         y + (list.len() as f32 / columns).ceil() * (size.y + 10.0)
     }
+}
+
+/// A place to move the window by; a double click makes it as large as the screen.
+fn grip(ui: &Ui, r: Rect, name: &str) {
+    let r = ui.interact(r, ui.scope_id().with(name), Sense::click_and_drag());
+    if r.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if r.double_clicked() {
+        let big = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!big));
+    }
+}
+
+/// Whether windows here are closed with a button. Under a tiling compositor they are closed
+/// with a key, and macOS has its own three.
+fn needs_buttons() -> bool {
+    const TILING: [&str; 9] = ["niri", "sway", "hyprland", "river", "i3", "dwl", "qtile", "bspwm", "awesome"];
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    !cfg!(target_os = "macos") && !desktop.split(':').any(|d| TILING.contains(&d))
 }
 
 fn look(s: &Settings) -> Look {

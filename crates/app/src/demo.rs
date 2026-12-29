@@ -3,7 +3,7 @@
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries]
-//!        [--sheet words|next [--at MS] [--free POINTS]]
+//!        [--outside] [--buttons] [--welcome] [--sheet words|next [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
@@ -21,7 +21,7 @@ use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
 use crate::backend::{Command, Folders, Reading, Snapshot, Songs, Who};
-use crate::deck::{Clock, Deck, Going, Order};
+use crate::deck::{Clock, Deck, Going, Order, Sleep, Stops};
 use crate::edits::{AddList, Edit, Undo};
 use crate::icons;
 use crate::light::Light;
@@ -90,6 +90,12 @@ pub struct Demo {
     id: Option<String>,
     song: usize,
     full: bool,
+    /// With the tray and the media keys.
+    outside: bool,
+    /// The window's own buttons.
+    buttons: bool,
+    /// As at the first start.
+    welcome: bool,
     /// See `flat_out`.
     flat: bool,
     /// Draw every picture twice, in part and whole, and compare them.
@@ -117,6 +123,8 @@ pub struct Demo {
     /// In a build with the network: the song of the open list to play, and how loud.
     start: Option<usize>,
     volume: Option<f32>,
+    /// When to close the window, as with its button.
+    close: Option<f32>,
     /// What to press, and after how many seconds.
     then: Vec<(f32, Command)>,
     scroll: bool,
@@ -186,6 +194,10 @@ impl Demo {
                 "--do" => {
                     for step in next().split(',') {
                         let mut w = step.split(':');
+                        if let Some(at) = step.strip_suffix(":close").and_then(|t| t.parse().ok()) {
+                            d.close = Some(at);
+                            continue;
+                        }
                         let (at, what, n) = (w.next().and_then(|t| t.parse().ok()), w.next(), w.next().and_then(|n| n.parse().ok()));
                         // The song that is on, for the orders that need one.
                         let edit = |e| Command::Edit(e);
@@ -202,6 +214,7 @@ impl Demo {
                             Some("next") => Command::Play(Order::Next),
                             Some("previous") => Command::Play(Order::Previous),
                             Some("toggle") => Command::Play(Order::Toggle),
+                            Some("sleep") => Command::Play(Order::Sleep(Some(Sleep::In(Duration::from_secs(n.unwrap_or(600)))))),
                             Some("shuffle") => Command::Play(Order::Shuffle(true)),
                             Some("seek") => Command::Play(Order::Seek(n.unwrap_or(0) * 1000)),
                             _ => continue,
@@ -215,6 +228,9 @@ impl Demo {
                 "--at" => d.at = next().parse().ok(),
                 "--check" => d.check = true,
                 "--flat-out" => d.flat = true,
+                "--outside" => d.outside = true,
+                "--buttons" => d.buttons = true,
+                "--welcome" => d.welcome = true,
                 "--full" => d.full = true,
                 "--play" => d.playing = true,
                 "--scroll" => d.scroll = true,
@@ -238,14 +254,17 @@ impl Demo {
         if let Some(g) = self.glass {
             s.glass = g;
         }
+        if self.buttons {
+            s.buttons = Some(true);
+        }
     }
 
     pub fn folders(&self, usual: Option<Folders>) -> Option<Folders> {
         if !self.nobody {
-            return usual.map(|f| Folders { data: self.data.clone().unwrap_or(f.data), ..f });
+            return usual.map(|f| Folders { data: self.data.clone().unwrap_or(f.data), outside: self.outside, ..f });
         }
         let dir = std::env::temp_dir().join("lyrivo-nobody");
-        Some(Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false })
+        Some(Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false, outside: self.outside })
     }
 
     pub fn order(&self, o: &Order) {
@@ -332,6 +351,12 @@ impl Demo {
                 Order::Shuffle(on) => deck.shuffled = on,
                 Order::Repeat(r) => deck.repeat = r,
                 Order::Volume(v) => deck.volume = v,
+                Order::Sleep(s) => {
+                    deck.stops = s.map(|s| match s {
+                        Sleep::In(d) => Stops::At(Instant::now() + d),
+                        Sleep::AfterSong => Stops::AfterSong,
+                    })
+                }
                 // These come from pages the demo does not have.
                 Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::Jump(_) | Order::Rest { .. } | Order::After(_) => {}
             }
@@ -475,6 +500,9 @@ impl Demo {
                 let lists = Self::lists();
                 let next = lists.home.recent.clone();
                 app.now = Arc::new(Snapshot { deck: Deck { next, ..Self::deck(app.demo.song, clock, going) }, ..lists });
+                if app.demo.welcome {
+                    app.now = Arc::new(Snapshot { who: Who::Nobody, charts: app.now.charts.clone(), ..Default::default() });
+                }
                 for (k, s) in SONGS.iter().enumerate() {
                     app.pictures.put(ctx, &format!("made-up:{k}"), cover(s.4, s.5));
                 }
@@ -485,9 +513,16 @@ impl Demo {
             app.demo.then.remove(0);
             let o = Self::filled(app, o);
             let on = app.now.deck.song.as_ref().map_or("nothing", |s| &s.title);
-            println!("on: {on}, {} songs found, news: {:?}", app.now.look.found.it.as_ref().map_or(0, |f| f.songs.len()), app.now.news.as_ref().map(|n| &n.text));
+            println!("{:?} on: {on}, {} songs found, news: {:?}", app.now.deck.going, app.now.look.found.it.as_ref().map_or(0, |f| f.songs.len()), app.now.news.as_ref().map(|n| &n.text));
             println!("{gone:5.1} s: {}, at {} ms", format!("{o:?}").chars().take(60).collect::<String>(), app.now.deck.clock.ms());
             app.ask(o);
+        }
+        if let Some(at) = app.demo.close {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            if at <= gone {
+                app.demo.close = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         if let Some((at, _)) = app.demo.then.first() {
             ctx.request_repaint_after(Duration::from_secs_f32((at - gone).max(0.01)));
@@ -505,7 +540,9 @@ impl Demo {
                 "pick" => Menu::Pick(song),
                 "details" => Menu::Details(song),
                 "countries" => Menu::Countries,
-                _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()) },
+                "sleep" => Menu::Sleep,
+                "addlist" => Menu::AddList,
+                _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()), bar: true },
             };
             let corner = ctx.content_rect().right_bottom();
             app.open_menu(what, Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0)));

@@ -328,7 +328,7 @@ mod tests {
     #[tokio::test]
     async fn two_accounts_keep_apart_what_is_theirs() {
         let dir = std::env::temp_dir().join(format!("accounts-test-{}", std::process::id()));
-        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false };
+        let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false, outside: false };
         let (deck, mut events) = crate::deck::line();
         let w = Arc::new(Worker::new(&folders, Default::default(), deck, Arc::new(|| ())).unwrap());
         // Stands in for the deck, which answers before the account may change.

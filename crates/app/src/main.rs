@@ -8,6 +8,7 @@ mod bar;
 mod cards;
 mod damage;
 mod deck;
+mod desktop;
 mod edits;
 #[cfg(feature = "demo")]
 mod demo;
@@ -67,9 +68,15 @@ fn main() -> std::process::ExitCode {
     let size = demo.size;
     #[cfg(not(feature = "demo"))]
     let size = [1240.0, 800.0];
-    let run = window::run(size, move |ctx| {
+    // A second start only brings the first one's window back.
+    #[cfg(not(feature = "demo"))]
+    if desktop::is_running() {
+        return Default::default();
+    }
+    let run = window::run(size, move |ctx, wake| {
         app::App::new(
             ctx,
+            wake,
             #[cfg(feature = "demo")]
             demo,
         )

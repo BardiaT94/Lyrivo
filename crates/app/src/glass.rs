@@ -129,11 +129,17 @@ pub fn pane(screen: Rect, p: Pane) -> Shape {
     call(p.reach().intersect(screen), move |gpu, gl, info, target| gpu.pane(gl, info, target, &p))
 }
 
+static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+
+/// The window goes, and what was made on the card for it with it.
+pub fn forget() {
+    *GPU.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn call(
     area: Rect,
     f: impl Fn(&mut Gpu, &glow::Context, &egui::PaintCallbackInfo, Option<glow::Framebuffer>) + Send + Sync + 'static,
 ) -> Shape {
-    static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
     let run = move |info: egui::PaintCallbackInfo, painter: &egui_glow::Painter| {
         if !works() {
             return;

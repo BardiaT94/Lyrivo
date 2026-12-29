@@ -50,7 +50,12 @@ pub struct Sheet {
 impl Sheet {
     pub fn toggle(&mut self) {
         self.open = !self.open;
-        (self.free, self.song) = (None, String::new());
+        self.no_window();
+    }
+
+    /// Its times are those of a window.
+    pub fn no_window(&mut self) {
+        (self.free, self.song, self.broken) = (None, String::new(), None);
     }
 }
 
