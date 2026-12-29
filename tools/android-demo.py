@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Made-up songs for the debug build of the Android app, to look at screens without an account.
 
-    tools/android-demo.py [playing] [ms=59000] [song=2] [--serial emulator-5580]
+    tools/android-demo.py [playing] [bench] [nolyrics] [ms=59000] [song=2] [--serial emulator-5580]
 
 The songs, their covers and their words are invented; covers are drawn here and served from
 files of the app itself.
@@ -69,7 +69,7 @@ if __name__ == "__main__":
         k = args.index("--serial")
         serial = args[k + 1]
         del args[k : k + 2]
-    app = "io.github.bardiat94.lyrivo.debug"
+    app = "io.github.bardiat94.lyrivo." + ("bench" if "bench" in args else "debug")
     adb = ["adb", "-s", serial, "shell"]
-    subprocess.run(adb + [f"run-as {app} sh -c 'cat > files/demo.json'"], input=json.dumps(demo(args), ensure_ascii=False).encode(), check=True)
+    subprocess.run(adb + [f"cat > /sdcard/Android/data/{app}/files/demo.json"], input=json.dumps(demo(args), ensure_ascii=False).encode(), check=True)
     subprocess.run(adb + [f"am broadcast -n {app}/io.github.bardiat94.lyrivo.Demo"], check=True, stdout=subprocess.DEVNULL)

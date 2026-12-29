@@ -2,8 +2,8 @@
 
 # Lyrivo
 
-Lyrivo is a music player for the desktop, for Linux, macOS and Windows. It plays from YouTube
-Music with your own account, is written in Rust, and has no web browser inside.
+Lyrivo is a music player for Linux, macOS, Windows and Android. It plays from YouTube Music with your
+own account, its engine is written in Rust, and it is no web page in a window.
 
 ![Lyrivo's window: playlists on the left, the song from last time and mixes in the middle, and the player bar below](assets/home.png)
 
@@ -37,6 +37,10 @@ not signed, so Windows warns the first time: **More info**, then **Run anyway**.
 **Linux**: unpack `lyrivo-linux-x86_64.tar.gz` from the [releases](https://github.com/BardiaT94/Lyrivo/releases) and run
 `install.sh` in it. It needs WebKitGTK 4.1 for the sign-in page.
 
+**Android** 8 or newer: `lyrivo-android.apk` from the [releases](https://github.com/BardiaT94/Lyrivo/releases). Open it on the
+phone and allow your browser to install apps when Android asks. The same file is for televisions with Android TV or
+Google TV, where you sign in with your phone; that part has not been tried on a real television yet.
+
 ### From the source, on Linux
 
 You need [Rust](https://rustup.rs) and the development files of WebKitGTK 4.1, ALSA and D-Bus:
@@ -68,15 +72,14 @@ cargo run --release -p lyrivo --features demo
 
 ### From the source, on Android
 
-An app for phones and televisions is on its way; it has no release yet. You need the Android SDK with its NDK, and the
-Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`:
+You need the Android SDK with its NDK, and the Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`:
 
 ```sh
 tools/android-engine.sh
 cd android && ./gradlew :app:assembleDebug
 ```
 
-Your sign-in happens on Google's own page and is kept in your system's keyring.
+Your sign-in happens on Google's own page and is kept in your system's keyring, on Android sealed by its Keystore.
 
 ## How it is laid out
 

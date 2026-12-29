@@ -21,7 +21,7 @@ android {
         applicationId = "io.github.bardiat94.lyrivo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = "0.1.0"
     }
     signingConfigs {
@@ -44,10 +44,20 @@ android {
         }
         // Beside the real one, with the engine of the emulator as well.
         debug { applicationIdSuffix = ".debug" }
+        // As fast as a release, with the made-up songs of the debug build: to measure how smooth it is.
+        create("bench") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".bench"
+            matchingFallbacks += "release"
+        }
     }
     buildFeatures { compose = true }
     // The fonts and the icon are the desktop's: one copy of each in the project.
     sourceSets["main"].assets.directories.add("../../crates/app/assets")
+    sourceSets["bench"].run {
+        java.directories.add("src/debug/java")
+        manifest.srcFile("src/debug/AndroidManifest.xml")
+    }
     androidResources { ignoreAssetsPatterns.addAll(listOf("!*.ico", "!*.svg", "!16.png", "!24.png", "!32.png", "!48.png", "!64.png", "!128.png", "!512.png")) }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

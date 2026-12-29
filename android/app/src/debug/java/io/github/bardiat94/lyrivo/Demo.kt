@@ -18,7 +18,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 
-/** Only in debug builds: shows made-up songs from a file, as if the engine had told them. `tools/android-demo.py` makes it. */
+/** Only in the debug and bench builds: shows made-up songs from a file, as if the engine had told them. `tools/android-demo.py` makes it. */
 class Demo : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val television = intent.getIntExtra("television", 0)
@@ -27,7 +27,7 @@ class Demo : BroadcastReceiver() {
         Ask.engine = {}
         covers()
         thread {
-            Now.tell(File(context.filesDir, "demo.json").readBytes())
+            Now.tell(File(context.getExternalFilesDir(null), "demo.json").readBytes())
             val (deck, since) = Now.deck to SystemClock.elapsedRealtime()
             Now.clock = { deck.ms + if (deck.on) SystemClock.elapsedRealtime() - since else 0 }
         }

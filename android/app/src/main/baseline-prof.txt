@@ -1,0 +1,3 @@
+# Compiled when the app is installed: the first minutes are as smooth as the later ones.
+HSPLio/github/bardiat94/lyrivo/**->**(**)**
+Lio/github/bardiat94/lyrivo/**;
