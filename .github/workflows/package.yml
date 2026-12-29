@@ -1,0 +1,79 @@
+name: Packages
+
+# By hand for a try, and for each version: a tag puts the files into a draft of a release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # An older system: what is built here also runs on newer ones.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libasound2-dev libdbus-1-dev desktop-file-utils
+      - run: desktop-file-validate packaging/linux/io.github.bardiat94.Lyrivo.desktop
+      - run: cargo build --locked --release -p lyrivo -p sign-in
+      - name: Pack
+        run: |
+          d=lyrivo-linux-x86_64
+          mkdir -p "$d/icons"
+          cp target/release/lyrivo target/release/lyrivo-sign-in packaging/linux/* LICENSE THIRD-PARTY-NOTICES.md "$d/"
+          cp crates/app/assets/icon/*.png "$d/icons/"
+          tar czf "$d.tar.gz" "$d"
+      - name: Install it and take it away
+        run: |
+          HOME=$RUNNER_TEMP/home lyrivo-linux-x86_64/install.sh
+          "$RUNNER_TEMP/home/.local/bin/lyrivo" --version
+          HOME=$RUNNER_TEMP/home lyrivo-linux-x86_64/install.sh --remove
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: lyrivo-linux-x86_64.tar.gz
+
+  macos:
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo build --locked --release -p lyrivo -p sign-in --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Pack
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lyrivo").version')
+          packaging/macos/bundle.sh "$version" . target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release
+          Lyrivo.app/Contents/MacOS/lyrivo --version
+          ditto -c -k --keepParent Lyrivo.app lyrivo-macos.zip
+          sum=$(shasum -a 256 lyrivo-macos.zip | cut -d ' ' -f 1)
+          sed "s/@VERSION@/$version/; s/@SHA256@/$sum/" packaging/homebrew/lyrivo.rb > lyrivo.rb
+          ruby -c lyrivo.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            lyrivo-macos.zip
+            lyrivo.rb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Draft
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Lyrivo ${GITHUB_REF_NAME#v}" linux/*.tar.gz macos/*.zip
+        env:
+          GH_TOKEN: ${{ github.token }}

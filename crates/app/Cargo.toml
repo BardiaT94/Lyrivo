@@ -53,3 +53,6 @@ mpris-server = { version = "0.11", default-features = false, features = ["tokio"
 # The same on macOS.
 souvlaki = { version = "0.9", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
+# The Dock's click on a program without a window.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager"] }

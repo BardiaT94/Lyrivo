@@ -2729,6 +2729,8 @@ dependencies = [
  "memmap2",
  "model",
  "mpris-server",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "player",
  "png",
  "serde",
@@ -4635,6 +4637,7 @@ name = "sign-in"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "muda",
  "tao",
  "wry",
 ]

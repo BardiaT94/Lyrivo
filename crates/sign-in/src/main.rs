@@ -32,6 +32,8 @@ fn main() -> std::process::ExitCode {
 fn window(profile: PathBuf) -> anyhow::Result<()> {
     let mut events = EventLoopBuilder::<()>::with_user_event().build();
     let window = WindowBuilder::new().with_title("Sign in with Google").with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0)).build(&events)?;
+    #[cfg(target_os = "macos")]
+    let _menu = edit_menu();
     let arrived = events.create_proxy();
     let mut context = WebContext::new(Some(profile));
     let builder = WebViewBuilder::new_with_web_context(&mut context).with_url(START).with_on_page_load_handler(move |event, url| {
@@ -82,6 +84,20 @@ fn window(profile: PathBuf) -> anyhow::Result<()> {
     drop(view);
     println!("{answer}");
     Ok(())
+}
+
+/// macOS hands Copy and Paste to a web page only through the program's Edit menu: without it
+/// nobody could paste a password.
+#[cfg(target_os = "macos")]
+fn edit_menu() -> Option<muda::Menu> {
+    use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    // The first menu always has the program's name.
+    let app = Submenu::with_items("", true, &[&Item::close_window(None)]).ok()?;
+    let edit = [Item::undo(None), Item::redo(None), Item::separator(), Item::cut(None), Item::copy(None), Item::paste(None), Item::select_all(None)];
+    let edit = Submenu::with_items("Edit", true, &edit.each_ref().map(|i| i as &dyn muda::IsMenuItem)).ok()?;
+    let menu = Menu::with_items(&[&app, &edit]).ok()?;
+    menu.init_for_nsapp();
+    Some(menu)
 }
 
 /// The cookies the browser would send to YouTube Music.

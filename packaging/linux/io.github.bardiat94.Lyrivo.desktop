@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Lyrivo
+GenericName=Music Player
+Comment=Play music from YouTube Music, with its lyrics
+Exec=lyrivo
+Icon=io.github.bardiat94.Lyrivo
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;songs;lyrics;youtube;playlist;mix;
+StartupNotify=true
+StartupWMClass=io.github.bardiat94.Lyrivo
+SingleMainWindow=true

@@ -1,29 +1,28 @@
+<img src="crates/app/assets/icon/128.png" alt="" width="96">
+
 # Lyrivo
 
-Lyrivo is a music player for the desktop, for Linux, macOS and Windows. It plays from YouTube
+Lyrivo is a music player for the desktop, for Linux and macOS, with Windows to come. It plays from YouTube
 Music with your own account, is written in Rust, and has no web browser inside.
 
-![The design of Lyrivo's window: playlists on the left, mixes in the middle, and the player bar below](assets/design-preview.png)
-
-*This is the design. The app itself is being built now, and there is nothing to install yet.*
-
-## What it will do
+![Lyrivo's window: playlists on the left, the song from last time and mixes in the middle, and the player bar below](assets/home.png)
 
 - **Lyrics at the center.** The seek bar is made of the song's own lines, so you see its verses and jump to
-  any of them. Lyrics follow the song and can be translated.
+  any of them. On the lyrics page the words light up as they are sung.
 - **Start a mix from any song** with one large button.
 - **Add with one click** to the playlist you always use, and take a song out the same way.
-- **Your playlists, artists and albums** always one click away, with concerts near you.
-- **Light on the computer.** It is built and measured on a small laptop.
-- **Your colors.** Light and dark themes, with glass if you like it and without if you don't.
+- **Home, search, artists and albums**, with the charts of 70 countries. A search takes a mood as well as a name.
+- **Light on the computer.** It is built and measured on a small laptop, and does nothing while nothing moves.
+- **Your colors.** 122 themes, light and dark, with glass if you like it and without if you don't.
+- **There when you need it.** Media keys, an icon in the tray, a sleep timer, and several accounts.
 
-## What works today
+![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)
 
-The part that talks to YouTube Music and the part that plays: searching, mixes, playlists, adding songs, and
-sound in the best quality your account has. A small terminal program, `probe`, tries them out.
+*The songs in these pictures are made up. Lyrivo is young: there is no release yet, and nobody has tried the Mac version.*
 
-You need [Rust](https://rustup.rs). On Linux you also need the development files of WebKitGTK 4.1, ALSA
-and D-Bus:
+## Install on Linux
+
+You need [Rust](https://rustup.rs) and the development files of WebKitGTK 4.1, ALSA and D-Bus:
 
 ```sh
 # Arch
@@ -35,12 +34,16 @@ sudo apt install libwebkit2gtk-4.1-dev libasound2-dev libdbus-1-dev
 ```sh
 git clone https://github.com/BardiaT94/Lyrivo.git
 cd Lyrivo
-cargo build --release
-target/release/probe
+packaging/linux/install.sh
 ```
 
-The app itself, `target/release/lyrivo`, shows your playlists, plays them, starts mixes and changes your lists. To look at the window without an
-account, with made-up songs in it:
+It needs no root: the program goes to `~/.local/bin` and into your menu of programs.
+`packaging/linux/install.sh --remove` takes it away again.
+
+GNOME shows icons in the tray only with the extension
+[AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
+
+To look at the window without an account, with made-up songs in it:
 
 ```sh
 cargo run --release -p lyrivo --features demo

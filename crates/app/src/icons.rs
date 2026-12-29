@@ -79,6 +79,12 @@ pub fn logo(p: &Painter, rect: Rect, color: Color32) {
     draw(p, Icon(LOGO, ""), 3.0, rect, color);
 }
 
+/// The three lines alone, for the menu bar of macOS, which colors them itself.
+#[cfg(target_os = "macos")]
+pub fn mark(side: u16) -> ColorImage {
+    raster(Icon(LOGO, ""), 3.0, side)
+}
+
 fn draw(p: &Painter, icon: Icon, width: f64, rect: Rect, color: Color32) {
     let ctx = p.ctx();
     let side = (rect.width() * ctx.pixels_per_point()).round().clamp(1.0, 512.0) as u16;
