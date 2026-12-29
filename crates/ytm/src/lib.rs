@@ -1,6 +1,7 @@
 //! YouTube Music, as its own web page talks to it. Nothing here knows of a UI or of a
 //! desktop, so a phone app can use it too. What YouTube changes often is in `rules`.
 
+mod pages;
 mod parse;
 pub mod rules;
 mod session;
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use model::{Account, Address, Lyrics, Playlist, Rating, Stream, Track};
+use model::{Account, Address, Album, Artist, Charts, Found, Lyrics, Playlist, Rating, Shelf, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -49,6 +50,16 @@ pub struct Page {
     pub tracks: Vec<Track>,
     /// For [`YouTube::playlist_next`]; `None` on the last page.
     pub next: Option<String>,
+}
+
+/// A playlist as its first page tells of it.
+pub struct Start {
+    pub title: String,
+    pub cover: Option<String>,
+    /// How many songs it says it has.
+    pub count: Option<usize>,
+    /// The first hundred or so.
+    pub page: Page,
 }
 
 pub struct YouTube {
@@ -253,6 +264,11 @@ impl YouTube {
         self.radio(format!("{}{playlist}", self.rules.mix_list_prefix)).await
     }
 
+    /// A mix YouTube names itself, as an artist's.
+    pub async fn mix_named(&self, id: &str) -> anyhow::Result<Vec<Track>> {
+        self.radio(id.to_owned()).await
+    }
+
     async fn radio(&self, id: String) -> anyhow::Result<Vec<Track>> {
         let body = json!({"playlistId": id, "params": self.rules.mix_params, "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"});
@@ -290,6 +306,50 @@ impl YouTube {
         Ok((!lines.is_empty()).then_some(Lyrics { lines, timed: false, from: model::LyricsFrom::YouTube }))
     }
 
+    // ---- pages
+
+    /// Songs, videos, artists, albums and playlists for some words, in one request.
+    pub async fn search(&self, words: &str) -> anyhow::Result<Found> {
+        Ok(pages::found(&self.call("search", json!({"query": words}), false).await?))
+    }
+
+    /// What YouTube suggests, a few shelves at a time, and how to ask for more.
+    pub async fn home(&self, more: Option<&str>) -> anyhow::Result<(Vec<Shelf>, Option<String>)> {
+        let body = more.map_or_else(|| json!({"browseId": "FEmusic_home"}), |t| json!({"continuation": t}));
+        Ok(pages::home(&self.call("browse", body, false).await?))
+    }
+
+    /// The songs heard with this account anywhere, the last one first, under YouTube's
+    /// headings: "Today", "Last week".
+    pub async fn history(&self) -> anyhow::Result<Vec<(String, Vec<Track>)>> {
+        Ok(pages::history(&self.call("browse", json!({"browseId": "FEmusic_history"}), true).await?))
+    }
+
+    /// The charts of a country, by its two letters; `ZZ` is the whole world.
+    pub async fn charts(&self, country: Option<&str>) -> anyhow::Result<Charts> {
+        let mut body = json!({"browseId": "FEmusic_charts"});
+        if let Some(c) = country {
+            body["formData"] = json!({"selectedValues": [c]});
+        }
+        let charts = pages::charts(&self.call("browse", body, false).await?);
+        anyhow::ensure!(!charts.lists.is_empty(), "YouTube has no charts for this country");
+        Ok(charts)
+    }
+
+    pub async fn artist(&self, id: &str) -> anyhow::Result<Artist> {
+        pages::artist(&self.call("browse", json!({"browseId": id}), false).await?).ok_or_else(|| anyhow::anyhow!("YouTube has no page for this artist"))
+    }
+
+    pub async fn album(&self, id: &str) -> anyhow::Result<Album> {
+        pages::album(&self.call("browse", json!({"browseId": id}), false).await?, id).ok_or_else(|| anyhow::anyhow!("YouTube has no page for this album"))
+    }
+
+    /// Follows an artist, or stops it. It is the same as subscribing to their channel.
+    pub async fn follow(&self, channel: &str, on: bool) -> anyhow::Result<()> {
+        let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
+        self.call(endpoint, json!({"channelIds": [channel]}), true).await.map(drop)
+    }
+
     pub async fn library_playlists(&self) -> anyhow::Result<Vec<Playlist>> {
         let (mut all, mut next) = parse::library(&self.call("browse", json!({"browseId": "FEmusic_liked_playlists"}), true).await?);
         for _ in 0..PAGES_AT_MOST {
@@ -304,11 +364,10 @@ impl YouTube {
         Ok(all)
     }
 
-    /// A playlist's title, how many songs it says it has, and the first hundred or so.
-    pub async fn playlist_start(&self, id: &str) -> anyhow::Result<(String, Option<usize>, Page)> {
+    pub async fn playlist_start(&self, id: &str) -> anyhow::Result<Start> {
         let first = self.call("browse", json!({"browseId": format!("VL{id}")}), false).await?;
         let (title, (tracks, next)) = parse::playlist(&first).ok_or_else(|| anyhow::anyhow!("no such playlist, or it is private"))?;
-        Ok((title, parse::playlist_count(&first), Page { tracks, next }))
+        Ok(Start { title, cover: parse::playlist_cover(&first), count: parse::playlist_count(&first), page: Page { tracks, next } })
     }
 
     pub async fn playlist_next(&self, token: &str) -> anyhow::Result<Page> {
@@ -322,7 +381,7 @@ impl YouTube {
 
     /// A playlist's title and all its songs.
     pub async fn playlist(&self, id: &str) -> anyhow::Result<(String, Vec<Track>)> {
-        let (title, _, mut page) = self.playlist_start(id).await?;
+        let Start { title, mut page, .. } = self.playlist_start(id).await?;
         let mut tracks = std::mem::take(&mut page.tracks);
         for _ in 0..PAGES_AT_MOST {
             let Some(token) = page.next.take() else { break };
@@ -380,7 +439,9 @@ impl YouTube {
         let host = url.host_str().unwrap_or_default();
         let theirs = ["googleusercontent.com", "ggpht.com", "ytimg.com", "gstatic.com"];
         let known = theirs.iter().any(|h| host == *h || host.strip_suffix(h).is_some_and(|rest| rest.ends_with('.')));
-        anyhow::ensure!(url.scheme() == "https" && known, "not a cover's address");
+        // Its own mixes have pictures that YouTube Music draws itself.
+        let drawn = host == "music.youtube.com" && url.path().starts_with("/image/");
+        anyhow::ensure!(url.scheme() == "https" && (known || drawn), "not a cover's address");
         let resp = self.http.get(url).header("User-Agent", &self.rules.browser_ua).send().await?.error_for_status()?;
         anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MOST), "the cover is too large");
         Ok(resp.bytes().await?.into())

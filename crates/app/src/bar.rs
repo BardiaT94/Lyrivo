@@ -94,11 +94,16 @@ impl App {
         let place = Rect::from_min_max(pos2(cover.left(), mid - 25.0), pos2(x + room, mid + 25.0));
         let over = ui.interact(place, ui.scope_id().with("who"), Sense::hover());
         kit::name(ui, &over, pos2(x, mid - 10.0), room, &song.title, fonts::semi(15.0), look.text);
-        let mut by = song.artist_names();
-        if let Some(a) = &song.album {
-            by = format!("{by}  /  {}", a.name);
+        // Both names lead somewhere. Where there is too little room, the album gives way first.
+        let y = mid + 11.0;
+        let most = if song.album.is_some() { (room - 60.0).max(room * 0.62) } else { room };
+        let used = self.artists(ui, pos2(x, y), most, &song.artists, 12.5, "bar's artist");
+        if let Some(a) = &song.album
+            && room - used > 50.0
+        {
+            let slash = kit::line(ui.painter(), pos2(x + used + 6.0, y), 10.0, "/", fonts::body(12.5), look.sub);
+            self.album_link(ui, pos2(slash.right() + 6.0, y), x + room - slash.right() - 6.0, a, 12.5, "bar's album");
         }
-        kit::line(ui.painter(), pos2(x, mid + 11.0), room, &by, fonts::body(12.5), look.sub);
 
         // The line. Cut out on its own, so that its moving draws nothing else again.
         let y = inside.bottom() - 10.0;

@@ -240,6 +240,33 @@ impl Store {
         Ok(())
     }
 
+    /// Songs heard here, the last one first, each once with the moment it was last heard.
+    pub fn heard(&self, most: usize) -> anyhow::Result<Vec<(Track, u64)>> {
+        self.songs("JOIN (SELECT song, max(at) AS at FROM play GROUP BY song) p ON p.song = s.id ORDER BY p.at DESC LIMIT ?", "p.at", most)
+    }
+
+    /// Liked songs, in no order.
+    pub fn liked(&self) -> anyhow::Result<Vec<Track>> {
+        Ok(self.songs("JOIN rating r ON r.song = s.id WHERE r.value = 1 LIMIT ?", "0", usize::MAX >> 1)?.into_iter().map(|s| s.0).collect())
+    }
+
+    /// Every song of the library's playlists, once.
+    pub fn library_songs(&self) -> anyhow::Result<Vec<Track>> {
+        let from = "WHERE s.id IN (SELECT e.song FROM entry e JOIN playlist p ON p.id = e.playlist WHERE p.place IS NOT NULL) LIMIT ?";
+        Ok(self.songs(from, "0", usize::MAX >> 1)?.into_iter().map(|s| s.0).collect())
+    }
+
+    /// Songs and one number for each. `from` is the rest of the query, ours only.
+    fn songs(&self, from: &str, number: &str, most: usize) -> anyhow::Result<Vec<(Track, u64)>> {
+        let mut q = self.db.prepare_cached(&format!("SELECT s.id, s.title, s.artists, s.album, s.seconds, s.cover, {number} FROM song s {from}"))?;
+        let rows = q.query_map([most], |r| {
+            let album = r.get::<_, Option<String>>(3)?.map(|_| json(r, 3)).transpose()?;
+            let t = Track { id: r.get(0)?, title: r.get(1)?, artists: json(r, 2)?, album, duration_s: r.get(4)?, cover: r.get(5)?, ..Default::default() };
+            Ok((t, r.get(6)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     // ---- lyrics
 
     /// What was found for a song, and when: `Some(None)` is that there was nothing.
@@ -376,6 +403,24 @@ mod tests {
         assert_eq!((s.lyrics("a").unwrap(), s.lyrics("b").unwrap()), (Some((Some(words), 100)), Some((None, 120))));
         s.set_lyrics("c", None, 160, 50).unwrap();
         assert_eq!(s.lyrics("a").unwrap(), None);
+    }
+
+    #[test]
+    fn it_knows_what_was_heard_what_is_liked_and_what_is_in_the_library() {
+        let mut s = Store::in_memory().unwrap();
+        s.set_playlists(&[list("one")]).unwrap();
+        for (id, song_id) in [("one", "a"), ("visited", "b")] {
+            s.set_playlist(id, &Kept { title: id.into(), tracks: vec![song(song_id)], read_at: 1, said: None }).unwrap();
+        }
+        for (id, at) in [("a", 5), ("b", 6), ("a", 9), ("c", 7)] {
+            s.played(&song(id), at).unwrap();
+        }
+        let ids = |t: Vec<Track>| t.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let heard = s.heard(2).unwrap();
+        assert_eq!(heard.iter().map(|(t, at)| (t.id.as_str(), *at)).collect::<Vec<_>>(), [("a", 9), ("c", 7)]);
+        assert_eq!(heard[0].0.artists.len(), 2);
+        s.set_ratings([("a", Rating::Dislike), ("b", Rating::Like)]).unwrap();
+        assert_eq!((ids(s.liked().unwrap()), ids(s.library_songs().unwrap())), (vec!["b".to_owned()], vec!["a".to_owned()]));
     }
 
     #[test]

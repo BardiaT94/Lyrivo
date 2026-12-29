@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use model::{Account, Lyrics, Playlist, Rating, Track};
+use model::{Account, Album, Artist, Card, Charts, Lyrics, Playlist, Rating, Track};
 use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
 
 use crate::deck::{self, Deck, Event, Order};
 use crate::edits::{AddList, Edit, Going, News};
+use crate::pages::{Home, Look, More, Sheet};
 use crate::pictures::{self, Line};
 
 /// The argument that makes the program only prepare YouTube's player script: from its
@@ -44,6 +45,22 @@ pub enum Command {
     Mix(Track),
     /// Songs like those of a playlist.
     MixList(String),
+    /// What the pages show: read again only when it has grown old.
+    Home,
+    Charts(String),
+    Artist(String),
+    Album(String),
+    /// Songs of the library with these words in them: asks nobody.
+    Look(String),
+    Search(String),
+    /// More songs, or videos, for the words that were searched for.
+    More(More),
+    /// Plays a playlist, an album or a song from its card.
+    PlayCard { card: Card, shuffled: bool },
+    /// A mix of an artist: its id, and the name.
+    MixNamed(String, String),
+    /// Follows an artist by the id of their page, or stops it.
+    Follow(String, bool),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,6 +86,8 @@ pub enum Reading {
 #[derive(Clone, Default)]
 pub struct Songs {
     pub title: String,
+    /// For a list that is not in the library.
+    pub cover: Option<String>,
     pub tracks: Arc<Vec<Track>>,
     /// How many there are, once YouTube has said so.
     pub total: Option<usize>,
@@ -87,6 +106,11 @@ pub struct Snapshot {
     /// A song somebody asked about, and the playlists that have it.
     pub holding: Option<(String, Arc<HashSet<String>>)>,
     pub news: Option<News>,
+    pub home: Arc<Home>,
+    pub charts: Sheet<Charts>,
+    pub artists: HashMap<String, Sheet<Artist>>,
+    pub albums: HashMap<String, Sheet<Album>>,
+    pub look: Look,
 }
 
 pub struct Backend {
@@ -99,12 +123,14 @@ pub struct Folders {
     pub cache: PathBuf,
     pub data: PathBuf,
     pub config: PathBuf,
+    /// Use the sign-in in the keyring. Not in tests, nor where the demo is to be nobody.
+    pub keyring: bool,
 }
 
 impl Folders {
     pub fn usual() -> Option<Folders> {
         let d = directories::ProjectDirs::from("", "", "lyrivo")?;
-        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into() })
+        Some(Folders { cache: d.cache_dir().into(), data: d.data_dir().into(), config: d.config_dir().into(), keyring: true })
     }
 
     fn rules(&self) -> PathBuf {
@@ -193,7 +219,7 @@ pub struct Worker {
     pub yt: Arc<YouTube>,
     pub store: Mutex<Store>,
     pub shown: Arc<Mutex<Arc<Snapshot>>>,
-    deck: UnboundedSender<Event>,
+    pub deck: UnboundedSender<Event>,
     /// Songs taken out here and not yet at YouTube.
     pub going: Mutex<Vec<Going>>,
     numbers: AtomicU64,
@@ -203,8 +229,11 @@ pub struct Worker {
     /// The session as the keyring has it.
     saved: Mutex<Option<ytm::Session>>,
     /// The lists being read now, and when each was read last.
-    busy: Mutex<HashSet<String>>,
-    read: Mutex<HashMap<String, std::time::Instant>>,
+    pub busy: Mutex<HashSet<String>>,
+    pub read: Mutex<HashMap<String, std::time::Instant>>,
+    /// The account is known, or that there is none: the pages can be asked for.
+    pub ready: std::sync::atomic::AtomicBool,
+    keyring: bool,
     /// Goes up with every sign-in and sign-out: an answer for the account before is dropped.
     turn: AtomicU64,
 }
@@ -219,7 +248,7 @@ impl Worker {
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let rules = folders.rules();
         yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), keyring: folders.keyring, turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -240,6 +269,7 @@ impl Worker {
                     Command::Edit(e) => me.edit(e).await,
                     Command::Mix(song) => me.mix(song).await,
                     Command::MixList(id) => me.mix_list(&id).await,
+                    c => me.page(c).await,
                 }
                 me.keep_session().await;
             });
@@ -256,7 +286,7 @@ impl Worker {
         self.numbers.fetch_add(1, Relaxed) + 1
     }
 
-    fn turn(&self) -> u64 {
+    pub fn turn(&self) -> u64 {
         self.turn.load(Relaxed)
     }
 
@@ -274,11 +304,14 @@ impl Worker {
         drop(store);
         self.change(|s| (s.lists, s.who, s.ratings) = (lists.into(), who, ratings.into()));
         self.show_add_list();
+        self.show_kept_pages();
     }
 
     async fn begin(&self) {
         // The keyring can ask the user for a password first: that waits on a thread for waiting.
-        let session = tokio::task::spawn_blocking(login::load).await.map_err(anyhow::Error::from).flatten();
+        let keyring = self.keyring;
+        let load = move || if keyring { login::load() } else { Ok(None) };
+        let session = tokio::task::spawn_blocking(load).await.map_err(anyhow::Error::from).flatten();
         let trouble = session.as_ref().err().map(|e| format!("{e:#}"));
         let session = session.ok().flatten();
         if session.is_none() {
@@ -286,6 +319,7 @@ impl Worker {
                 s.who = Who::Nobody;
                 s.reading = trouble.map_or(Reading::No, |t| Reading::Failed(format!("Your sign-in could not be read: {t}.")));
             });
+            self.pages_ready().await;
             return;
         }
         *lock(&self.saved) = session.clone();
@@ -318,6 +352,7 @@ impl Worker {
         if let Some(id) = add {
             self.open(&id).await;
         }
+        self.pages_ready().await;
     }
 
     async fn sign_in(&self) {
@@ -356,6 +391,7 @@ impl Worker {
         }
         lock(&self.read).clear();
         self.change(|s| *s = Snapshot { who: Who::Nobody, deck: std::mem::take(&mut s.deck), news: s.news.take(), ..Default::default() });
+        self.pages_ready().await;
     }
 
     fn shown_who(&self) -> Who {
@@ -452,6 +488,7 @@ impl Worker {
         for id in open {
             self.open(&id).await;
         }
+        self.pages_ready().await;
     }
 
     async fn library(&self) {
@@ -501,7 +538,7 @@ impl Worker {
         });
         let tracks = kept.as_ref().map(|k| Arc::new(k.tracks.clone()));
         let start = match (&kept, tracks) {
-            (Some(k), Some(tracks)) => Songs { title: k.title.clone(), total: Some(tracks.len()), tracks, reading: Reading::Yes },
+            (Some(k), Some(tracks)) => Songs { title: k.title.clone(), total: Some(tracks.len()), tracks, reading: Reading::Yes, cover: None },
             _ => Songs { title: self.title(id), reading: Reading::Yes, ..Default::default() },
         };
         self.change(|s| drop(s.songs.insert(id.to_owned(), start)));
@@ -531,7 +568,7 @@ impl Worker {
     /// once. Where a kept list is on the screen already, it stays until the new one is whole.
     async fn read_songs(&self, id: &str, kept: Option<&Kept>, turn: u64) -> anyhow::Result<()> {
         let asked = std::time::Instant::now();
-        let (title, total, mut page) = self.yt.playlist_start(id).await?;
+        let ytm::Start { title, cover, count: total, mut page } = self.yt.playlist_start(id).await?;
         log::info!("the first songs after {:?}", asked.elapsed());
         let mut all = std::mem::take(&mut page.tracks);
         let known = |t: &[Track]| self.know(t.iter().filter_map(|t| Some((t.id.as_str(), t.rating?))));
@@ -542,7 +579,10 @@ impl Worker {
             && now().saturating_sub(kept.read_at) < WHOLE_AGAIN
         {
             log::info!("the list on disk is still right");
-            self.change(|s| s.songs.entry(id.to_owned()).or_default().title = title);
+            self.change(|s| {
+                let songs = s.songs.entry(id.to_owned()).or_default();
+                (songs.title, songs.cover) = (title, cover);
+            });
             return Ok(());
         }
         let show = |all: &Vec<Track>, whole: bool| {
@@ -551,6 +591,7 @@ impl Worker {
             }
             let songs = Songs {
                 title: title.clone(),
+                cover: cover.clone(),
                 tracks: Arc::new(all.clone()),
                 total: if whole { Some(all.len()) } else { total },
                 reading: if whole { Reading::No } else { Reading::Yes },

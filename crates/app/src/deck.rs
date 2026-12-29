@@ -43,6 +43,8 @@ pub enum Order {
     Follow { song: String, songs: Vec<Track> },
     /// A mix from its first song.
     Mix(Vec<Track>),
+    /// The songs of a playlist that came after it began to play.
+    Rest { list: String, songs: Vec<Track> },
     /// This one next.
     After(Track),
     /// Play if it stands, stand if it plays.
@@ -314,6 +316,7 @@ impl Desk {
             if let Err(e) = lock(&self.worker.store).played(&l.song, now()) {
                 log::warn!("the play is not kept: {e:#}");
             }
+            self.worker.show_recent();
         }
     }
 
@@ -366,6 +369,13 @@ impl Desk {
                 self.fails = 0;
                 self.begin(true);
                 self.keep_queue();
+            }
+            Order::Rest { list, songs } => {
+                if self.list.as_ref() == Some(&list) {
+                    self.queue.append(songs);
+                    self.touched();
+                    self.keep_queue();
+                }
             }
             Order::After(song) => {
                 let first = self.queue.is_empty();

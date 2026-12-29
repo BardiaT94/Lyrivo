@@ -46,6 +46,11 @@ pub const MORE: Icon = Icon(
     "",
     "M3.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M10.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M17.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z",
 );
+pub const BACK: Icon = Icon("M15 6l-6 6 6 6", "");
+pub const FORWARD: Icon = Icon("M9 6l6 6-6 6", "");
+pub const ARTIST: Icon = Icon("M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z M4.5 20c.8-4 3.8-6 7.5-6s6.700 2 7.500 6", "");
+pub const ALBUM: Icon = Icon("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0z M9.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0z", "");
+pub const PLACE: Icon = Icon("M12 21c4.5-4.600 7-8.200 7-11a7 7 0 1 0-14 0c0 2.800 2.500 6.400 7 11z M9.5 10a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0z", "");
 pub const DOWN: Icon = Icon("M6 9l6 6 6-6", "");
 pub const LIKE: Icon = Icon("M7 11v8H4v-8zM7 11l4-7c1.7 0 2.5 1.2 2.2 2.7L12.5 10H18c1.3 0 2.2 1.2 1.9 2.5l-1.4 5A2 2 0 0 1 16.5 19H7", "");
 /// The hand is full where the song is liked, so that it shows without its color.
@@ -124,7 +129,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

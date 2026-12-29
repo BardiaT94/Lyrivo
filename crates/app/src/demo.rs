@@ -1,7 +1,8 @@
 //! Made-up songs, and the measuring. Only in builds with the `demo` feature.
 //!
-//! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page settings] [--song N]
-//!        [--real [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details]
+//! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
+//!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
@@ -14,16 +15,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Rect, vec2};
-use model::{Added, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Track};
+use model::{Added, Album, Artist, Card, Charts, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track};
 use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
-use crate::backend::{Command, Reading, Snapshot, Songs, Who};
+use crate::backend::{Command, Folders, Reading, Snapshot, Songs, Who};
 use crate::deck::{Clock, Deck, Going, Order};
 use crate::edits::{AddList, Edit, Undo};
 use crate::icons;
 use crate::light::Light;
 use crate::menus::Menu;
+use crate::pages::{Home, Look, Mix, Sheet};
 use crate::settings::Settings;
 use crate::theme::{Glass, mix};
 
@@ -69,6 +71,10 @@ pub struct Demo {
     accent: Option<String>,
     glass: Option<Glass>,
     page: Option<Page>,
+    /// To search for, once the pages can be asked for.
+    words: Option<String>,
+    /// The artist or album to open in place of the made-up one.
+    id: Option<String>,
     song: usize,
     full: bool,
     /// See `flat_out`.
@@ -77,9 +83,15 @@ pub struct Demo {
     pub check: bool,
     /// With the account and the network, as without the demo.
     pub real: bool,
+    /// With the network, but without the account, and with a library of its own.
+    nobody: bool,
+    /// Another folder for the library: a copy, while the real one is in use.
+    data: Option<PathBuf>,
     /// The menu to open: volume, song, pick or details.
     menu: String,
     open: Option<usize>,
+    asked: bool,
+    drawn: u32,
     checked: [usize; 3],
     playing: bool,
     /// Pressed since the last picture.
@@ -129,7 +141,18 @@ impl Demo {
                 }
                 "--theme" => d.theme = Some(next()),
                 "--accent" => d.accent = Some(next()),
-                "--page" => d.page = (next() == "settings").then_some(Page::Settings),
+                "--page" => {
+                    d.page = match next().as_str() {
+                        "settings" => Some(Page::Settings),
+                        "search" => Some(Page::Search),
+                        "recent" => Some(Page::Recent),
+                        "artist" => Some(Page::Artist("UC-Nora Vale".into())),
+                        "album" => Some(Page::Album("MPRE-Low Tide".into())),
+                        _ => None,
+                    }
+                }
+                "--words" => d.words = Some(next()),
+                "--id" => d.id = Some(next()),
                 "--song" => d.song = next().parse().unwrap_or(0) % SONGS.len(),
                 "--size" => {
                     if let Some((Ok(w), Ok(h))) = next().split_once('x').map(|(w, h)| (w.parse(), h.parse())) {
@@ -137,6 +160,8 @@ impl Demo {
                     }
                 }
                 "--real" => d.real = true,
+                "--data" => d.data = Some(next().into()),
+                "--nobody" => (d.real, d.nobody) = (true, true),
                 "--open" => d.open = next().parse().ok(),
                 "--start" => d.start = next().parse().ok(),
                 "--volume" => d.volume = next().parse().ok(),
@@ -152,6 +177,9 @@ impl Demo {
                             Some("undo") => edit(Edit::Undo(Undo::Keep(0))),
                             Some("here") => edit(Edit::AddHere(n.unwrap_or(0).to_string())),
                             Some("mix") => Command::Mix(Track::default()),
+                            Some("card") => Command::PlayCard { card: card(Kind::Playlist, "", "", 0), shuffled: false },
+                            Some("album") => Command::PlayCard { card: card(Kind::Album, "", "", 0), shuffled: false },
+                            Some("moresongs") => Command::More(crate::pages::More::Songs),
                             Some("mixlist") => Command::MixList(String::new()),
                             Some("next") => Command::Play(Order::Next),
                             Some("previous") => Command::Play(Order::Previous),
@@ -191,6 +219,14 @@ impl Demo {
         }
     }
 
+    pub fn folders(&self, usual: Option<Folders>) -> Option<Folders> {
+        if !self.nobody {
+            return usual.map(|f| Folders { data: self.data.clone().unwrap_or(f.data), ..f });
+        }
+        let dir = std::env::temp_dir().join("lyrivo-nobody");
+        Some(Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config"), keyring: false })
+    }
+
     pub fn order(&self, o: &Order) {
         self.orders.borrow_mut().push(o.clone());
     }
@@ -198,12 +234,12 @@ impl Demo {
     /// The deck as the backend would show it, with one of the made-up songs.
     fn deck(n: usize, clock: Clock, going: Going) -> Deck {
         let s = SONGS[n];
-        let link = |name: &str| Link { name: name.into(), id: None };
+        let link = |kind: &str, name: &str| Link { name: name.into(), id: Some(format!("{kind}-{name}")) };
         let song = Track {
             id: n.to_string(),
             title: s.0.into(),
-            artists: vec![link(s.1)],
-            album: Some(link(s.2)),
+            artists: vec![link("UC", s.1)],
+            album: Some(link("MPRE", s.2)),
             duration_s: Some(s.3),
             cover: Some(format!("made-up:{n}")),
             set_id: None,
@@ -233,6 +269,12 @@ impl Demo {
         let list = app.now.add_list.as_ref().map(|a| a.id.clone()).unwrap_or_default();
         match c {
             Command::Mix(_) => Command::Mix(song),
+            // The first list, or album, of the charts.
+            Command::PlayCard { card, shuffled } => {
+                let charts = app.now.charts.it.clone().unwrap_or_default();
+                let all = if card.kind == Kind::Album { &charts.albums } else { &charts.lists };
+                Command::PlayCard { card: all.first().cloned().unwrap_or(card), shuffled }
+            }
             Command::MixList(_) => Command::MixList(app.now.lists.last().map(|l| l.id.clone()).unwrap_or_default()),
             Command::Edit(Edit::Add { .. }) => Command::Edit(Edit::Add { list, song }),
             Command::Edit(Edit::TakeOut { .. }) => Command::Edit(Edit::TakeOut { list, song: song.id }),
@@ -269,7 +311,7 @@ impl Demo {
                 Order::Repeat(r) => deck.repeat = r,
                 Order::Volume(v) => deck.volume = v,
                 // These come from pages the demo does not have.
-                Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::After(_) => {}
+                Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::Rest { .. } | Order::After(_) => {}
             }
         }
         app.now = Arc::new(Snapshot { deck, ..(*app.now).clone() });
@@ -291,7 +333,7 @@ impl Demo {
             own: true,
         };
         let tracks: Vec<Track> = (0..24).map(song).collect();
-        let songs = Songs { title: "Ours".into(), total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
+        let songs = Songs { title: "Ours".into(), cover: None, total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
         let ids = ["0", "2", "4"].map(str::to_owned).into();
         Snapshot {
             who: Who::Someone(Default::default()),
@@ -299,8 +341,80 @@ impl Demo {
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
             ratings: Arc::new([("0".to_owned(), Rating::Like)].into()),
+            home: Self::home(&song).into(),
+            charts: Sheet { it: Some(Self::charts().into()), reading: Reading::No },
+            artists: [("UC-Nora Vale".to_owned(), Sheet { it: Some(Self::artist(&song).into()), reading: Reading::No })].into(),
+            albums: [("MPRE-Low Tide".to_owned(), Sheet { it: Some(Self::album(&song).into()), reading: Reading::No })].into(),
+            look: Look {
+                words: "nora".into(),
+                own: Arc::new(crate::pages::matching((0..SONGS.len()).map(song).collect(), "nora")),
+                asked: "nora".into(),
+                found: Sheet {
+                    it: Some(Arc::new(Found {
+                        best: Some(card(Kind::Artist, "Nora Vale", "1.2M listeners each month", 0)),
+                        songs: (0..6).map(song).collect(),
+                        videos: (2..5).map(song).collect(),
+                        albums: vec![card(Kind::Album, "Low Tide", "Nora Vale", 0)],
+                        ..Default::default()
+                    })),
+                    reading: Reading::No,
+                },
+                ..Default::default()
+            },
             ..Default::default()
         }
+    }
+
+    fn home(song: &dyn Fn(usize) -> Track) -> Home {
+        let mix = |k: usize| Mix { song: song(k), songs: (0..SONGS.len()).map(|n| song(k + n)).collect() };
+        let shelf = |title: &str, names: &[&str]| Shelf {
+            title: title.into(),
+            cards: names.iter().enumerate().map(|(k, n)| card(Kind::Playlist, n, "Nora Vale, Mira Sol and more", k + 1)).collect(),
+        };
+        Home {
+            loved: vec![mix(3), mix(1), mix(2)],
+            recent: Arc::new((0..SONGS.len()).map(song).collect()),
+            albums: SONGS.iter().enumerate().map(|(k, s)| card(Kind::Album, s.2, s.1, k)).collect(),
+            shelves: vec![
+                shelf("Made for you", &["Discover Mix", "Replay Mix", "New Release Mix"]),
+                shelf("Slow mornings", &["Mellow Indie", "Quiet Strings", "Coffee and Rain", "Sunday Folk", "Late Breakfast", "Soft Focus", "Windows Open"]),
+            ],
+            reading: Reading::No,
+        }
+    }
+
+    fn charts() -> Charts {
+        let names = ["Top 100 Songs", "Trending 20", "Top 100 Music Videos", "Top 50 Jazz", "Top 50 Rock", "Top 50 Pop", "Top 50 Metal"];
+        let country = |code: &str, name: &str| Country { code: code.into(), name: name.into() };
+        Charts {
+            country: "Germany".into(),
+            countries: vec![country("AR", "Argentina"), country("DE", "Germany"), country("ZZ", "Global"), country("TR", "Turkey")],
+            lists: names.iter().enumerate().map(|(k, n)| card(Kind::Playlist, n, "YouTube Charts", k)).collect(),
+            albums: vec![],
+            artists: SONGS.iter().enumerate().map(|(k, s)| card(Kind::Artist, s.1, "2.4M subscribers", k)).collect(),
+        }
+    }
+
+    fn artist(song: &dyn Fn(usize) -> Track) -> Artist {
+        let albums = ["Low Tide", "Harbor Days", "First Light"].iter().enumerate().map(|(k, n)| card(Kind::Album, n, &(2026 - 2 * k).to_string(), k)).collect();
+        let similar = SONGS.iter().enumerate().skip(1).map(|(k, s)| card(Kind::Artist, s.1, "2.4M listeners each month", k)).collect();
+        Artist {
+            name: "Nora Vale".into(),
+            known_by: "1.2M listeners each month".into(),
+            picture: Some("made-up:0".into()),
+            songs: vec![song(0), song(4)],
+            mix: Some("mix".into()),
+            shelves: vec![Shelf { title: "Albums".into(), cards: albums }, Shelf { title: "Fans might also like".into(), cards: similar }],
+            about: "Nora Vale grew up between two harbors and wrote a first record on a borrowed tape machine. Four albums later the songs are still short, quiet and mostly about leaving and coming back.".into(),
+            from_wikipedia: true,
+            channel: Some("channel".into()),
+            ..Default::default()
+        }
+    }
+
+    fn album(song: &dyn Fn(usize) -> Track) -> Album {
+        let first = song(0);
+        Album { title: "Low Tide".into(), about: "Album, 2026".into(), artists: first.artists.clone(), cover: first.cover.clone(), list: Some("list".into()), songs: vec![first, song(4)] }
     }
 
     pub fn frame(app: &mut App, ctx: &Context) {
@@ -310,7 +424,12 @@ impl Demo {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             if let Some(p) = app.demo.page.take() {
-                app.page = p;
+                app.page = match (p, app.demo.id.take()) {
+                    (Page::Artist(_), Some(id)) => Page::Artist(id),
+                    (Page::Album(_), Some(id)) => Page::Album(id),
+                    (p, _) => p,
+                };
+                app.back = vec![Page::Home];
             }
             if let Some(v) = app.demo.volume {
                 app.ask(Command::Play(Order::Volume(v)));
@@ -328,6 +447,8 @@ impl Demo {
         while let Some((_, o)) = app.demo.then.first().filter(|s| s.0 <= gone).cloned() {
             app.demo.then.remove(0);
             let o = Self::filled(app, o);
+            let on = app.now.deck.song.as_ref().map_or("nothing", |s| &s.title);
+            println!("on: {on}, {} songs found, news: {:?}", app.now.look.found.it.as_ref().map_or(0, |f| f.songs.len()), app.now.news.as_ref().map(|n| &n.text));
             println!("{gone:5.1} s: {}, at {} ms", format!("{o:?}").chars().take(60).collect::<String>(), app.now.deck.clock.ms());
             app.ask(o);
         }
@@ -341,6 +462,7 @@ impl Demo {
                 "volume" => Menu::Volume,
                 "pick" => Menu::Pick(song),
                 "details" => Menu::Details(song),
+                "countries" => Menu::Countries,
                 _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()) },
             };
             let corner = ctx.content_rect().right_bottom();
@@ -358,11 +480,20 @@ impl Demo {
         if app.demo.scroll || app.demo.shot.is_some() {
             ctx.request_repaint();
         }
+        // What a page shows can be asked for once it is known who is there.
+        if !app.demo.asked && (!app.demo.real || !matches!(app.now.who, Who::Unknown) && gone > 2.0) {
+            app.demo.asked = true;
+            match app.demo.words.take() {
+                Some(w) => app.search_for(&w),
+                None => app.arrived(),
+            }
+        } else if !app.demo.asked {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         // The Nth playlist, as soon as there is one.
         if let Some(l) = app.demo.open.and_then(|n| app.now.lists.get(n)).cloned() {
             app.demo.open = None;
-            app.ask(Command::Open(l.id.clone()));
-            app.page = Page::List(l.id);
+            app.go(Page::List(l.id));
         }
         app.quit |= app.demo.done;
         let Some(started) = app.demo.started else { return };
@@ -428,8 +559,11 @@ impl Demo {
                 m.between.push((begun - last).as_secs_f64() * 1000.0);
             }
         }
-        // The first pictures are still finding their sizes and lighting up.
-        if self.started.is_some_and(|s| s.elapsed().as_secs_f32() > self.after)
+        // The first pictures are still finding their sizes and lighting up, and the very
+        // first one can take longer than all of `after`.
+        self.drawn += 1;
+        if self.drawn > 20
+            && self.started.is_some_and(|s| s.elapsed().as_secs_f32() > self.after)
             && let Some(path) = self.shot.take()
         {
             if let Err(e) = save(&painter.read_screen_rgba(size), &path) {
@@ -438,6 +572,15 @@ impl Demo {
             self.done = true;
         }
     }
+}
+
+fn card(kind: Kind, title: &str, subtitle: &str, k: usize) -> Card {
+    let id = match kind {
+        Kind::Artist => format!("UC-{title}"),
+        Kind::Album => format!("MPRE-{title}"),
+        _ => title.to_owned(),
+    };
+    Card { kind, id, title: title.into(), subtitle: subtitle.into(), cover: Some(format!("made-up:{}", k % SONGS.len())), song: None }
 }
 
 /// The design's five invented covers.

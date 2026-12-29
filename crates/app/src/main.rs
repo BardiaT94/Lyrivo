@@ -2,7 +2,9 @@
 
 mod app;
 mod backend;
+mod artist;
 mod bar;
+mod cards;
 mod damage;
 mod deck;
 mod edits;
@@ -10,12 +12,16 @@ mod edits;
 mod demo;
 mod fonts;
 mod glass;
+mod home;
 mod icons;
 mod kit;
 mod light;
 mod memory;
 mod menus;
+mod pages;
 mod pictures;
+mod rows;
+mod search;
 mod settings;
 mod theme;
 mod themes;

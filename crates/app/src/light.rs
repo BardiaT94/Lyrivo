@@ -46,6 +46,14 @@ impl Light {
         Light(blur(&across, SIDE, 1).into_iter().map(|c| saturate(c, 1.35)).collect())
     }
 
+    /// The cover's color, all of it together.
+    pub fn color(&self) -> egui::Color32 {
+        let n = self.0.len().max(1) as f32;
+        let sum = self.0.iter().fold([0.0; 3], |s, c| std::array::from_fn(|i| s[i] + c[i]));
+        let [r, g, b] = sum.map(|v| (v / n * 255.0).clamp(0.0, 255.0) as u8);
+        egui::Color32::from_rgb(r, g, b)
+    }
+
     /// The window's background lit by this cover, then what the side and the page make of it,
     /// as three pictures one after another. No spot is so bright (or, in a light theme, so
     /// dark) that text on the panels gets hard to read.

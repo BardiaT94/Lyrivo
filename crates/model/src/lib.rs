@@ -70,6 +70,97 @@ pub struct Playlist {
     pub own: bool,
 }
 
+/// What a card stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Playlist,
+    Album,
+    Artist,
+    Song,
+}
+
+/// Something with a picture that can be opened, or played.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub kind: Kind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub cover: Option<String>,
+    /// The song itself, where it is one.
+    #[serde(default)]
+    pub song: Option<Box<Track>>,
+}
+
+/// Cards under one heading.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shelf {
+    pub title: String,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Artist {
+    pub name: String,
+    /// "503M listeners each month", as far as YouTube says.
+    pub known_by: String,
+    pub picture: Option<String>,
+    pub songs: Vec<Track>,
+    /// The playlist with more of their songs than those.
+    pub all_songs: Option<String>,
+    /// What a mix of this artist is asked for with.
+    pub mix: Option<String>,
+    pub shelves: Vec<Shelf>,
+    pub about: String,
+    /// The text is Wikipedia's, which has to be said.
+    pub from_wikipedia: bool,
+    /// The channel to follow, and whether the account does.
+    pub channel: Option<String>,
+    pub followed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Album {
+    pub title: String,
+    /// "Album", "Single" or "EP", and the year.
+    pub about: String,
+    pub artists: Vec<Link>,
+    pub cover: Option<String>,
+    /// The album as a playlist, for a mix of it.
+    pub list: Option<String>,
+    pub songs: Vec<Track>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Country {
+    pub code: String,
+    pub name: String,
+}
+
+/// What is heard most in a country.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Charts {
+    /// The name of the country, as in `countries`.
+    pub country: String,
+    pub countries: Vec<Country>,
+    pub lists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub artists: Vec<Card>,
+}
+
+/// What a search found, by kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    /// What YouTube thinks was meant.
+    pub best: Option<Card>,
+    pub songs: Vec<Track>,
+    pub videos: Vec<Track>,
+    pub artists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub playlists: Vec<Card>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub name: String,

@@ -25,6 +25,33 @@ pub fn press(ui: &Ui, rect: Rect, id: impl egui::AsIdSalt, name: &str) -> Respon
     r
 }
 
+/// A part of a page, whose controls have names of their own.
+pub fn part(ui: &mut Ui, r: Rect, name: impl egui::AsIdSalt) -> Ui {
+    ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(name))
+}
+
+/// Words that lead somewhere: they light up under the mouse, with a line below. It says how
+/// wide they are, and whether somebody pressed them.
+#[expect(clippy::too_many_arguments, reason = "each is a different thing, and most calls are one line")]
+pub fn link(ui: &Ui, look: &Look, pos: egui::Pos2, width: f32, text: &str, size: f32, id: impl egui::AsIdSalt, about: &str) -> (f32, bool) {
+    let font = fonts::body(size);
+    let natural = ui.painter().layout_no_wrap(visual(text).into_owned(), font.clone(), look.sub).size().x;
+    let wide = natural.min(width).max(0.0);
+    let r = Rect::from_center_size(pos2(pos.x + wide / 2.0, pos.y), vec2(wide, 20.0));
+    let press = press(ui, r, id, &format!("{about} {text}"));
+    let color = if press.hovered() || press.has_focus() { look.text } else { look.sub };
+    line(ui.painter(), pos, width, text, font, color);
+    if press.hovered() {
+        ui.painter().hline(r.left()..=r.right(), pos.y + size * 0.62, Stroke::new(1.0, look.sub));
+    }
+    focus(ui, look, &press, 4.0);
+    let clicked = press.clicked();
+    if natural > width {
+        press.on_hover_text(visual(text));
+    }
+    (wide, clicked)
+}
+
 /// The same for one of a few choices.
 pub fn choose(ui: &Ui, rect: Rect, id: impl egui::AsIdSalt, name: &str, on: bool) -> Response {
     let r = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -140,6 +167,13 @@ fn mirrored(c: char) -> char {
 /// them from the right, but lays the runs out from the left: the words of a Persian name,
 /// and the Latin parts beside them, are put in their visual order here. From Mochi.
 pub fn visual(text: &str) -> std::borrow::Cow<'_, str> {
+    // Colored pictures among the letters: no font here can draw them, and an empty box in
+    // their place says less than nothing.
+    let picture = |c: char| matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{fe0f}');
+    if text.chars().any(picture) {
+        let plain: String = text.chars().filter(|c| !picture(*c)).collect();
+        return visual(plain.trim()).into_owned().into();
+    }
     if !text.chars().any(rtl) {
         return text.into();
     }
@@ -300,12 +334,13 @@ pub fn field(ui: &mut Ui, look: &Look, rect: Rect, i: Icon, hint: &str, text: &m
     fill(ui.painter(), rect, rect.height() / 2.0, look.veil(0.08));
     icon(ui.painter(), i, pos2(rect.left() + 24.0, rect.center().y), 20.0, look.sub);
     let inside = Rect::from_min_max(pos2(rect.left() + 44.0, rect.top()), pos2(rect.right() - 14.0, rect.bottom()));
+    let font = fonts::body(if rect.height() > 50.0 { 17.0 } else { 14.0 });
     let edit = egui::TextEdit::singleline(text)
         .id(Id::unique(hint))
         .frame(egui::Frame::NONE)
-        .font(fonts::body(14.0))
+        .font(font.clone())
         .text_color(look.text)
-        .hint_text(egui::RichText::new(hint).color(look.sub));
+        .hint_text(egui::RichText::new(hint).font(font).color(look.sub));
     let edit = edit.margin(egui::Margin::ZERO).min_size(inside.size()).align(egui::Align2::LEFT_CENTER);
     let r = ui.put(inside, edit.desired_width(inside.width()));
     if r.has_focus() {
@@ -334,7 +369,7 @@ pub fn round(ui: &Ui, look: &Look, at: egui::Pos2, i: Icon, id: impl egui::AsIdS
 
 /// How wide `icon_button` will be.
 pub fn icon_button_width(ui: &Ui, name: &str) -> f32 {
-    65.0 + ui.painter().layout_no_wrap(name.to_owned(), fonts::semi(14.0), Color32::WHITE).size().x.ceil()
+    65.0 + ui.painter().layout_no_wrap(visual(name).into_owned(), fonts::semi(14.0), Color32::WHITE).size().x.ceil()
 }
 
 /// A button with an icon before its word.
@@ -351,9 +386,51 @@ pub fn icon_button(ui: &Ui, look: &Look, at: egui::Pos2, i: Icon, name: &str, fi
     let p = ui.painter();
     fill(p, shown, 22.0, back);
     icon(p, i, pos2(shown.left() + 26.0, shown.center().y), 20.0, ink);
-    p.text(pos2(shown.left() + 45.0, shown.center().y), Align2::LEFT_CENTER, name, fonts::semi(14.0), ink);
+    p.text(pos2(shown.left() + 45.0, shown.center().y), Align2::LEFT_CENTER, visual(name), fonts::semi(14.0), ink);
     focus(ui, look, &r, 22.0);
     (rect, r.clicked())
+}
+
+/// Such buttons side by side, the first one filled, in more lines where they need them. It
+/// says which one was pressed, and where they end.
+pub fn icon_buttons(ui: &Ui, look: &Look, at: egui::Pos2, right: f32, all: &[(Icon, &str)]) -> (Option<usize>, f32) {
+    let (mut spot, mut pressed) = (at, None);
+    for (k, (icon, name)) in all.iter().enumerate() {
+        if spot.x > at.x && spot.x + icon_button_width(ui, name) > right {
+            spot = pos2(at.x, spot.y + 52.0);
+        }
+        let (r, clicked) = icon_button(ui, look, spot, *icon, name, k == 0);
+        spot.x = r.right() + 10.0;
+        if clicked {
+            pressed = Some(k);
+        }
+    }
+    (pressed, spot.y + 44.0)
+}
+
+const CHIP_PAD: f32 = 16.0;
+
+/// How large a chip without an icon will be.
+pub fn chip_size(ui: &Ui, name: &str) -> egui::Vec2 {
+    let text = ui.painter().layout_no_wrap(visual(name).into_owned(), fonts::body(14.0), Color32::WHITE);
+    vec2(text.size().x.ceil() + 2.0 * CHIP_PAD, 38.0)
+}
+
+/// A few words to pick, as wide as they are, with an icon before them where there is one.
+pub fn chip(ui: &Ui, look: &Look, at: egui::Pos2, i: Option<Icon>, name: &str) -> (Rect, bool) {
+    let left = if i.is_some() { 24.0 } else { 0.0 };
+    let r = Rect::from_min_size(at, chip_size(ui, name) + vec2(left, 0.0));
+    let press = press(ui, r, ("chip", name), name);
+    let shown = if press.is_pointer_button_down_on() { r.scale_from_center(0.96) } else { r };
+    let back = crate::theme::blend(look.veil(0.08), look.accent.gamma_multiply(0.24), warmth(ui, &press));
+    fill(ui.painter(), shown, 19.0, back);
+    if let Some(i) = i {
+        icon(ui.painter(), i, pos2(shown.left() + 22.0, shown.center().y), 18.0, look.sub);
+    }
+    let text = pos2(shown.left() + CHIP_PAD + left, shown.center().y);
+    ui.painter().text(text, Align2::LEFT_CENTER, visual(name), fonts::body(14.0), look.text);
+    focus(ui, look, &press, 19.0);
+    (r, press.clicked())
 }
 
 /// A value from 0 to 1 on a line.
@@ -406,6 +483,7 @@ mod tests {
     #[test]
     fn words_from_the_right_come_in_the_order_they_are_seen() {
         assert_eq!(visual("Low Tide"), "Low Tide");
+        assert_eq!(visual("mood 💙💙"), "mood");
         assert_eq!(visual("شب آرام"), "آرام شب");
         assert_eq!(visual("کوچه‌ی باران"), "باران کوچه‌ی");
         assert_eq!(visual("شب (Live)"), "(Live) شب");

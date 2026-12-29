@@ -27,6 +27,8 @@ pub enum Menu {
     Song { song: Arc<Track>, list: Option<String> },
     Pick(Arc<Track>),
     Details(Arc<Track>),
+    /// Whose charts Home shows.
+    Countries,
 }
 
 pub struct Open {
@@ -36,6 +38,14 @@ pub struct Open {
     since: f64,
     /// The name of a new playlist, while somebody types it.
     name: Option<String>,
+}
+
+/// Artists of one song that the menu names.
+const ARTISTS: usize = 2;
+
+/// How many items lead to its artists and its album.
+fn leads(song: &Track) -> usize {
+    song.artists.len().min(ARTISTS) + song.album.is_some() as usize
 }
 
 /// Draws one thing under another.
@@ -89,7 +99,7 @@ impl App {
     }
 
     fn own_lists(&self) -> Vec<model::Playlist> {
-        self.now.lists.iter().filter(|l| l.own).cloned().collect()
+        self.lists_in_order().into_iter().filter(|l| l.own).collect()
     }
 
     fn menu_size(&self, what: &Menu, all: Rect) -> egui::Vec2 {
@@ -99,8 +109,9 @@ impl App {
             Menu::Song { song, list } => {
                 let playing = self.now.deck.song.as_ref().is_some_and(|s| s.id == song.id);
                 let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.own && p.id == *l));
-                TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize) as f32 + RULE
+                TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + leads(song)) as f32 + RULE * 2.0
             }
+            Menu::Countries => 48.0 + 8.0 + (all.height() * 0.6).min(420.0),
             Menu::Pick(_) => {
                 let most = all.height() * 0.72 - 130.0;
                 56.0 + (self.own_lists().len() as f32 * LIST).min(most) + RULE + LIST
@@ -133,6 +144,7 @@ impl App {
                 Menu::Song { song, list } => self.song_menu(ui, r, anchor, &song, list.as_deref()),
                 Menu::Pick(song) => self.pick_menu(ui, r, &song),
                 Menu::Details(song) => self.details_menu(ui, r, &song),
+                Menu::Countries => self.countries_menu(ui, r),
             };
         });
         let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && !anchor.contains(p)));
@@ -149,6 +161,19 @@ impl App {
         kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
         kit::icon(ui.painter(), icon, pos2(r.left() + 22.0, r.center().y), 20.0, look.sub);
         kit::line(ui.painter(), pos2(r.left() + 44.0, r.center().y), r.width() - 56.0, name, fonts::body(14.0), look.text);
+        kit::focus(ui, &look, &press, 13.0);
+        press.clicked()
+    }
+
+    /// An item that says what it is before its name.
+    fn named(&self, ui: &Ui, r: Rect, icon: Icon, what: &str, name: &str) -> bool {
+        const WHAT: f32 = 50.0;
+        let look = self.look;
+        let press = kit::press(ui, r, (what, name), &format!("{what} {name}"));
+        kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+        kit::icon(ui.painter(), icon, pos2(r.left() + 22.0, r.center().y), 20.0, look.sub);
+        kit::line(ui.painter(), pos2(r.left() + 44.0, r.center().y), WHAT, what, fonts::body(13.0), look.sub);
+        kit::name(ui, &press, pos2(r.left() + 44.0 + WHAT, r.center().y), r.width() - 56.0 - WHAT, name, fonts::body(14.0), look.text);
         kit::focus(ui, &look, &press, 13.0);
         press.clicked()
     }
@@ -205,6 +230,19 @@ impl App {
             && self.item(ui, c.take(ITEM), icons::TAKE_OUT, &format!("Take out of {}", l.title))
         {
             self.edit(Edit::TakeOut { list: l.id, song: song.id.clone() });
+            keep = false;
+        }
+        self.rule(ui, c.take(RULE));
+        for a in song.artists.iter().take(ARTISTS) {
+            if self.named(ui, c.take(ITEM), icons::ARTIST, "Artist", &a.name) {
+                self.open_artist(a);
+                keep = false;
+            }
+        }
+        if let Some(a) = &song.album
+            && self.named(ui, c.take(ITEM), icons::ALBUM, "Album", &a.name)
+        {
+            self.open_album(a);
             keep = false;
         }
         self.rule(ui, c.take(RULE));
@@ -288,6 +326,57 @@ impl App {
             }
         }
         keep
+    }
+
+    fn countries_menu(&mut self, ui: &mut Ui, r: Rect) -> bool {
+        const HINT: &str = "Find a country";
+        let look = self.look;
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let Some(charts) = self.now.charts.it.clone() else { return false };
+        let field = c.take(40.0);
+        let Some(open) = &mut self.menu else { return false };
+        if open.name.is_none() {
+            ui.ctx().memory_mut(|m| m.request_focus(egui::Id::unique(HINT)));
+        }
+        let wanted = open.name.get_or_insert_default();
+        kit::field(ui, &look, field, icons::SEARCH, HINT, wanted);
+        let wanted = wanted.trim().to_lowercase();
+        c.take(8.0);
+        let mut all: Vec<_> = charts.countries.iter().filter(|c| c.name.to_lowercase().contains(&wanted)).collect();
+        // The whole world first, the others by name.
+        all.sort_by_key(|c| (c.code != "ZZ", &c.name));
+        let rows = Rect::from_min_max(c.at, r.max - vec2(PAD, PAD));
+        let enter = !wanted.is_empty() && ui.input(|i| i.key_pressed(Key::Enter));
+        let mut picked = all.first().filter(|_| enter).map(|c| c.code.clone());
+        let mut inner = kit::part(ui, rows, "countries");
+        inner.set_clip_rect(rows.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+            let top = ui.max_rect().min;
+            ui.allocate_rect(Rect::from_min_size(top, vec2(rows.width(), all.len() as f32 * ITEM)), Sense::hover());
+            for (k, country) in all.iter().enumerate() {
+                let r = Rect::from_min_size(top + vec2(0.0, k as f32 * ITEM), vec2(rows.width() - 10.0, ITEM));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let on = country.name == charts.country;
+                let press = kit::choose(ui, r, &country.code, &country.name, on);
+                kit::fill(ui.painter(), r, 13.0, look.veil(0.10 * kit::warmth(ui, &press)));
+                kit::line(ui.painter(), pos2(r.left() + 14.0, r.center().y), r.width() - 54.0, &country.name, fonts::body(14.0), look.text);
+                if on {
+                    kit::icon(ui.painter(), icons::TICK, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                }
+                kit::focus(ui, &look, &press, 13.0);
+                if press.clicked() {
+                    picked = Some(country.code.clone());
+                }
+            }
+        });
+        if all.is_empty() {
+            kit::lines(ui.painter(), rows.min + vec2(14.0, 10.0), rows.width() - 28.0, 3, "YouTube has no charts for a country with this name.", &fonts::body(14.0), look.sub);
+        }
+        let Some(code) = picked else { return true };
+        self.ask(Command::Charts(code));
+        false
     }
 
     /// What is known about a song, as pairs of words.

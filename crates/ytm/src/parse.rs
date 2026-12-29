@@ -36,7 +36,7 @@ pub(crate) fn find_all<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
 }
 
 /// "3:22" or "1:02:03", in seconds.
-fn duration(s: &str) -> Option<u32> {
+pub(crate) fn duration(s: &str) -> Option<u32> {
     let parts: Vec<&str> = s.trim().split(':').collect();
     if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || p.len() > 2) {
         return None;
@@ -45,13 +45,13 @@ fn duration(s: &str) -> Option<u32> {
 }
 
 /// The widest picture on offer.
-fn cover(v: &Value) -> Option<String> {
+pub(crate) fn cover(v: &Value) -> Option<String> {
     let thumbs = arr(&v["thumbnail"]["thumbnails"]);
     thumbs.iter().max_by_key(|t| t["width"].as_u64().unwrap_or(0))?["url"].as_str().map(str::to_owned)
 }
 
 /// The artists, album and length in a line of linked words: "A & B • Album • 3:22".
-fn byline(line: &[Value], track: &mut Track) {
+pub(crate) fn byline(line: &[Value], track: &mut Track) {
     for run in line {
         let words = run["text"].as_str().unwrap_or_default();
         let browse = &run["navigationEndpoint"]["browseEndpoint"];
@@ -65,14 +65,14 @@ fn byline(line: &[Value], track: &mut Track) {
 }
 
 /// The artist of a line where nobody is linked: its first part that isn't a kind of item.
-fn unlinked_artist(line: &[Value]) -> Option<Link> {
+pub(crate) fn unlinked_artist(line: &[Value]) -> Option<Link> {
     let all: String = line.iter().filter_map(|r| r["text"].as_str()).collect();
-    let name = all.split('•').map(str::trim).find(|p| !p.is_empty() && !matches!(*p, "Song" | "Video" | "Episode"))?;
+    let name = all.split('•').map(str::trim).find(|p| !p.is_empty() && !matches!(*p, "Song" | "Video" | "Episode") && duration(p).is_none())?;
     Some(Link { name: name.to_owned(), id: None })
 }
 
 /// A song row of a playlist or a search.
-fn row(r: &Value) -> Option<Track> {
+pub(crate) fn row(r: &Value) -> Option<Track> {
     let cols: Vec<&Value> = arr(&r["flexColumns"]).iter().map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]).collect();
     let first = cols.first()?;
     let data = &r["playlistItemData"];
@@ -165,7 +165,7 @@ fn rows(items: &[Value]) -> Page {
     (tracks, next.map(str::to_owned))
 }
 
-fn next_of(shelf: &Value) -> Option<String> {
+pub(crate) fn next_of(shelf: &Value) -> Option<String> {
     shelf["continuations"][0]["nextContinuationData"]["continuation"].as_str().map(str::to_owned)
 }
 
@@ -236,6 +236,10 @@ pub(crate) fn playlist(v: &Value) -> Option<(String, Page)> {
     let list = &v["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]["contents"][0];
     let list = if list["musicPlaylistShelfRenderer"].is_null() { &list["musicShelfRenderer"] } else { &list["musicPlaylistShelfRenderer"] };
     Some((text(&playlist_header(v)["title"])?, shelf(list)))
+}
+
+pub(crate) fn playlist_cover(v: &Value) -> Option<String> {
+    cover(&playlist_header(v)["thumbnail"]["musicThumbnailRenderer"])
 }
 
 /// The "2,457 songs" (or "tracks") under the title. We always ask in English.

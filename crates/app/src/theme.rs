@@ -198,6 +198,13 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
+/// The same for colors one can see through.
+pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let (a, b) = (a.to_array(), b.to_array());
+    let [r, g, b, alpha] = std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8);
+    Color32::from_rgba_premultiplied(r, g, b, alpha)
+}
+
 pub fn rgb(c: Color32) -> [f32; 3] {
     [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0)
 }
