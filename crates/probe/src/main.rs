@@ -1,0 +1,231 @@
+//! Tries the engine from a terminal, before there is a window.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use model::{Address, Track};
+use player::{Media, Player, Source, State};
+use ytm::YouTube;
+
+const HELP: &str = "\
+probe login | logout | account | playlists
+probe playlist ID | search WORDS | videos WORDS | mix SONG
+probe stream SONG...                    the audio on offer, with times
+(--segments: as where YouTube cuts files off; --anonymous: without your account)
+probe play SONG [--volume 0.3] [--seconds N] [--seek S]
+probe file PATH...                       plays a .webm or .m4a, or .aac segments of 5 s
+probe solver                            does the solver work on today's player script
+These change your account and need --yes:
+probe new-playlist NAME --yes | add PLAYLIST SONG --yes | remove PLAYLIST SONG --yes";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == login::FLAG) {
+        let profile = args.get(1).expect("the profile folder").into();
+        if login::window(profile).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ytm=info")).format_timestamp_millis().init();
+    let start = Instant::now();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+    if let Err(e) = runtime.block_on(run(&args, start)) {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn option<T: std::str::FromStr>(args: &[String], name: &str) -> anyhow::Result<Option<T>> {
+    let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
+    let value = args.get(i + 1).and_then(|v| v.parse().ok());
+    value.map(Some).ok_or_else(|| anyhow::anyhow!("{name} needs a value"))
+}
+
+async fn run(args: &[String], start: Instant) -> anyhow::Result<()> {
+    let dirs = directories::ProjectDirs::from("", "", "lyrivo").ok_or_else(|| anyhow::anyhow!("no home folder"))?;
+    let yt = Arc::new(YouTube::new(dirs.cache_dir(), &dirs.config_dir().join("rules"))?);
+    let words: Vec<&str> = args.iter().map(String::as_str).take_while(|a| !a.starts_with("--")).collect();
+    let agreed = args.iter().any(|a| a == "--yes");
+    let anonymous = args.iter().any(|a| a == "--anonymous");
+
+    if args.iter().any(|a| a == "--segments") {
+        yt.prefer_segments();
+    }
+    let before = if anonymous { None } else { login::load()? };
+    yt.set_session(before.clone()).await;
+    let result = command(&yt, &words, args, agreed, start, dirs.cache_dir()).await;
+    // Google may have replaced cookies meanwhile, and wants the new ones next time.
+    let after = yt.session();
+    if words.first() != Some(&"logout")
+        && let Some(session) = after.filter(|a| Some(a) != before.as_ref())
+    {
+        login::save(&session)?;
+    }
+    result
+}
+
+async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: bool, start: Instant, cache: &std::path::Path) -> anyhow::Result<()> {
+    let consent = || agreed.then_some(()).ok_or_else(|| anyhow::anyhow!("this changes your account; add --yes to do it"));
+    match words {
+        ["login"] => {
+            let Some(cookie) = login::ask(cache)? else { anyhow::bail!("the window was closed before signing in") };
+            yt.sign_in(&cookie).await?;
+            println!("signed in");
+        }
+        ["logout"] => {
+            login::delete()?;
+            println!("signed out");
+        }
+        ["account"] => {
+            let a = yt.account().await?;
+            println!("{} | Premium: {}", a.name, if a.premium { "yes" } else { "no" });
+        }
+        ["playlists"] => {
+            let t = Instant::now();
+            let all = yt.library_playlists().await?;
+            all.iter().for_each(|p| println!("{} | {} | {}", p.id, p.title, p.subtitle));
+            println!("{} playlists in {:?}", all.len(), t.elapsed());
+        }
+        ["raw", endpoint, body] => {
+            // For reading only: the commands that change the account have their own names.
+            anyhow::ensure!(["browse", "next", "search", "music/get_search_suggestions"].contains(endpoint), "not an endpoint that only reads");
+            println!("{}", yt.raw(endpoint, serde_json::from_str(body)?).await?);
+        }
+        ["playlist", id] => {
+            let t = Instant::now();
+            let (title, tracks) = yt.playlist(id).await?;
+            print(&tracks);
+            println!("{title}: {} songs in {:?}", tracks.len(), t.elapsed());
+        }
+        ["search", rest @ ..] if !rest.is_empty() => print(&yt.search_songs(&rest.join(" ")).await?),
+        ["videos", rest @ ..] if !rest.is_empty() => print(&yt.search_videos(&rest.join(" ")).await?),
+        ["mix", song] => {
+            let t = Instant::now();
+            let tracks = yt.mix(song).await?;
+            print(&tracks);
+            println!("{} songs in {:?}", tracks.len(), t.elapsed());
+        }
+        ["solver"] => {
+            for _ in 0..2 {
+                let t = Instant::now();
+                let n = yt.check_solver().await?;
+                println!("solved to {} characters in {:?}", n.len(), t.elapsed());
+            }
+        }
+        ["stream", songs @ ..] if !songs.is_empty() => for song in songs {
+            let t = Instant::now();
+            let s = yt.stream(song).await?;
+            println!("address in {:?}", t.elapsed());
+            println!("{} itag {} | {} kbps | {} s | loudness {:?} dB", s.client, s.itag, s.bitrate / 1000, s.duration_ms / 1000, s.loudness_db);
+            match &s.address {
+                // Refused songs give their first MiB and stop there.
+                Address::File { size, .. } => {
+                    for from in [0, 1_100_000, size.saturating_sub(65_536)] {
+                        let t = Instant::now();
+                        let got = yt.bytes(&s, from, (from + 65_535).min(size - 1)).await?;
+                        println!("{} bytes from {from} of {size} in {:?}", got.len(), t.elapsed());
+                    }
+                }
+                Address::Segments(all) => {
+                    for i in [0, all.len() / 2, all.len() - 1] {
+                        let t = Instant::now();
+                        println!("segment {i} of {}: {} bytes in {:?}", all.len(), yt.segment(&s, i).await?.len(), t.elapsed());
+                    }
+                }
+            }
+        }
+        ["play", song] => play(yt, song, args, start).await?,
+        ["file", paths @ ..] if !paths.is_empty() => {
+            let read = |p: &str| std::fs::read(p).map_err(|e| anyhow::anyhow!("{p}: {e}"));
+            let files = paths.iter().map(|p| read(p)).collect::<anyhow::Result<Vec<_>>>()?;
+            let media = if paths[0].ends_with(".aac") {
+                Media::Segments { starts: (0..files.len() as u64).map(|i| i * 5000).collect(), fetch: Arc::new(move |i| Ok(files[i].clone())) }
+            } else {
+                let file = files.into_iter().next().unwrap_or_default();
+                Media::File { size: file.len() as u64, opus: paths[0].ends_with(".webm"), fetch: Arc::new(move |a, b| Ok(file[a as usize..=b as usize].to_vec())) }
+            };
+            listen(Source { media, loudness_db: None }, args, start, start).await?;
+        }
+        ["new-playlist", name @ ..] if !name.is_empty() => {
+            consent()?;
+            println!("{}", yt.create_playlist(&name.join(" ")).await?);
+        }
+        ["add", playlist, song] => {
+            consent()?;
+            yt.add_to_playlist(playlist, song).await?;
+            println!("added");
+        }
+        ["remove", playlist, song] => {
+            consent()?;
+            let (_, tracks) = yt.playlist(playlist).await?;
+            let set_id = tracks.iter().find(|t| t.id == *song).and_then(|t| t.set_id.as_deref());
+            yt.remove_from_playlist(playlist, song, set_id.ok_or_else(|| anyhow::anyhow!("the song is not in this playlist"))?).await?;
+            println!("removed");
+        }
+        _ => println!("{HELP}"),
+    }
+    Ok(())
+}
+
+async fn play(yt: &Arc<YouTube>, song: &str, args: &[String], start: Instant) -> anyhow::Result<()> {
+    let asked = Instant::now();
+    let stream = yt.stream(song).await?;
+    println!("{} itag {} | {} kbps | address after {:?}", stream.client, stream.itag, stream.bitrate / 1000, asked.elapsed());
+    let (opus, loudness_db) = (stream.opus, stream.loudness_db);
+    let (yt, handle) = (yt.clone(), tokio::runtime::Handle::current());
+    let media = match &stream.address {
+        Address::File { size, .. } => {
+            let size = *size;
+            Media::File { size, opus, fetch: Arc::new(move |from, to| {
+                let t = Instant::now();
+                let got = handle.block_on(yt.bytes(&stream, from, to));
+                log::debug!("bytes {from}-{to} in {:?}, {}", t.elapsed(), if got.is_ok() { "whole" } else { "failed" });
+                got.map_err(|e| format!("{e:#}"))
+            }) }
+        }
+        Address::Segments(all) => {
+            let starts = all.iter().map(|(at, _)| *at).collect();
+            Media::Segments { starts, fetch: Arc::new(move |i| handle.block_on(yt.segment(&stream, i)).map_err(|e| format!("{e:#}"))) }
+        }
+    };
+    listen(Source { media, loudness_db }, args, asked, start).await
+}
+
+async fn listen(source: Source, args: &[String], asked: Instant, start: Instant) -> anyhow::Result<()> {
+    let volume = option::<f32>(args, "--volume")?.unwrap_or(0.3);
+    let seconds = option::<u64>(args, "--seconds")?;
+    let seek = option::<u64>(args, "--seek")?;
+    let player = Player::start(source, volume)?;
+    let mut told = false;
+    let mut jumped = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Some(t) = player.first_sound().filter(|_| !told) {
+            println!("first sound {:?} after asking, {:?} after the program started", t - asked, t - start);
+            told = true;
+        }
+        if let Some(s) = seek.filter(|_| told && !jumped) {
+            player.seek(s * 1000);
+            jumped = true;
+        }
+        match player.state() {
+            State::Ended => break println!("played to the end"),
+            State::Failed => anyhow::bail!(player.error().unwrap_or_default()),
+            _ if seconds.is_some_and(|s| asked.elapsed() > Duration::from_secs(s)) => break,
+            _ => {}
+        }
+    }
+    println!("at {:.1} s | {} underruns", player.position_ms() as f64 / 1000.0, player.underruns());
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        status.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS")).for_each(|l| println!("{l}"));
+    }
+    Ok(())
+}
+
+fn print(tracks: &[Track]) {
+    for t in tracks {
+        let (m, s) = t.duration_s.map_or((0, 0), |d| (d / 60, d % 60));
+        println!("{} | {} | {} | {m}:{s:02}", t.id, t.title, t.artist_names());
+    }
+}

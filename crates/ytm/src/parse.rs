@@ -1,0 +1,296 @@
+//! Reads YouTube Music's answers. The shapes follow Aeri (GPL-3.0), src/ytm.rs at 730d6a0.
+
+use model::{Link, Playlist, Track};
+use serde_json::Value;
+
+pub(crate) type Page = (Vec<Track>, Option<String>);
+
+pub(crate) fn arr(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub(crate) fn text(v: &Value) -> Option<String> {
+    let s: String = arr(&v["runs"]).iter().filter_map(|r| r["text"].as_str()).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Every value under `key`, however deep.
+pub(crate) fn find_all<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
+    fn walk<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+        match v {
+            Value::Object(o) => o.iter().for_each(|(k, v)| {
+                if k == key {
+                    out.push(v);
+                }
+                walk(v, key, out);
+            }),
+            Value::Array(a) => a.iter().for_each(|v| walk(v, key, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, key, &mut out);
+    out
+}
+
+/// "3:22" or "1:02:03", in seconds.
+fn duration(s: &str) -> Option<u32> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || p.len() > 2) {
+        return None;
+    }
+    parts.iter().try_fold(0u32, |all, p| Some(all * 60 + p.parse::<u32>().ok()?))
+}
+
+/// The widest picture on offer.
+fn cover(v: &Value) -> Option<String> {
+    let thumbs = arr(&v["thumbnail"]["thumbnails"]);
+    thumbs.iter().max_by_key(|t| t["width"].as_u64().unwrap_or(0))?["url"].as_str().map(str::to_owned)
+}
+
+/// The artists, album and length in a line of linked words: "A & B • Album • 3:22".
+fn byline(line: &[Value], track: &mut Track) {
+    for run in line {
+        let words = run["text"].as_str().unwrap_or_default();
+        let browse = &run["navigationEndpoint"]["browseEndpoint"];
+        let link = || Link { name: words.to_owned(), id: browse["browseId"].as_str().map(str::to_owned) };
+        match browse["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]["pageType"].as_str() {
+            Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => track.artists.push(link()),
+            Some("MUSIC_PAGE_TYPE_ALBUM") => track.album = Some(link()),
+            _ => track.duration_s = track.duration_s.or_else(|| duration(words)),
+        }
+    }
+}
+
+/// The artist of a line where nobody is linked: its first part that isn't a kind of item.
+fn unlinked_artist(line: &[Value]) -> Option<Link> {
+    let all: String = line.iter().filter_map(|r| r["text"].as_str()).collect();
+    let name = all.split('•').map(str::trim).find(|p| !p.is_empty() && !matches!(*p, "Song" | "Video" | "Episode"))?;
+    Some(Link { name: name.to_owned(), id: None })
+}
+
+/// A song row of a playlist or a search.
+fn row(r: &Value) -> Option<Track> {
+    let cols: Vec<&Value> = arr(&r["flexColumns"]).iter().map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]).collect();
+    let first = cols.first()?;
+    let data = &r["playlistItemData"];
+    let id = data["videoId"].as_str().or_else(|| arr(&first["runs"]).iter().find_map(|r| r["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()))?;
+    let mut track = Track {
+        id: id.to_owned(),
+        title: text(first)?,
+        cover: cover(&r["thumbnail"]["musicThumbnailRenderer"]),
+        set_id: data["playlistSetVideoId"].as_str().map(str::to_owned),
+        duration_s: text(&r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]).as_deref().and_then(duration),
+        ..Default::default()
+    };
+    for col in &cols[1..] {
+        byline(arr(&col["runs"]), &mut track);
+    }
+    if track.artists.is_empty() {
+        track.artists.extend(cols.get(1).and_then(|c| unlinked_artist(arr(&c["runs"]))));
+    }
+    Some(track)
+}
+
+/// A song of a mix.
+fn panel_row(item: &Value) -> Option<Track> {
+    let wrapped = &item["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"];
+    let r = if wrapped.is_null() { &item["playlistPanelVideoRenderer"] } else { wrapped };
+    let mut track = Track {
+        id: r["videoId"].as_str()?.to_owned(),
+        title: text(&r["title"])?,
+        duration_s: text(&r["lengthText"]).as_deref().and_then(duration),
+        cover: cover(r),
+        ..Default::default()
+    };
+    let line = arr(&r["longBylineText"]["runs"]);
+    byline(line, &mut track);
+    if track.artists.is_empty() {
+        track.artists.extend(unlinked_artist(line));
+    }
+    Some(track)
+}
+
+fn rows(items: &[Value]) -> Page {
+    let tracks = items.iter().filter_map(|i| row(&i["musicResponsiveListItemRenderer"])).collect();
+    let next = items.iter().find_map(|i| {
+        let e = &i["continuationItemRenderer"]["continuationEndpoint"];
+        e["continuationCommand"]["token"]
+            .as_str()
+            .or_else(|| arr(&e["commandExecutorCommand"]["commands"]).iter().find_map(|c| c["continuationCommand"]["token"].as_str()))
+    });
+    (tracks, next.map(str::to_owned))
+}
+
+fn next_of(shelf: &Value) -> Option<String> {
+    shelf["continuations"][0]["nextContinuationData"]["continuation"].as_str().map(str::to_owned)
+}
+
+fn shelf(shelf: &Value) -> Page {
+    let (tracks, next) = rows(arr(&shelf["contents"]));
+    (tracks, next.or_else(|| next_of(shelf)))
+}
+
+pub(crate) fn search(v: &Value) -> Vec<Track> {
+    let sections = &v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
+    arr(sections).iter().flat_map(|s| shelf(&s["musicShelfRenderer"]).0).collect()
+}
+
+pub(crate) fn mix(v: &Value) -> Vec<Track> {
+    let tab = &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0];
+    let panel = &tab["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"];
+    arr(&panel["contents"]).iter().filter_map(panel_row).collect()
+}
+
+/// A playlist's title and first page. `None` when the answer has no playlist in it.
+pub(crate) fn playlist(v: &Value) -> Option<(String, Page)> {
+    let two = &v["contents"]["twoColumnBrowseResultsRenderer"];
+    let top = &two["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
+    let own = &top["musicEditablePlaylistDetailHeaderRenderer"]["header"]["musicResponsiveHeaderRenderer"];
+    let header = if own.is_null() { &top["musicResponsiveHeaderRenderer"] } else { own };
+    let list = &two["secondaryContents"]["sectionListRenderer"]["contents"][0];
+    let list = if list["musicPlaylistShelfRenderer"].is_null() { &list["musicShelfRenderer"] } else { &list["musicPlaylistShelfRenderer"] };
+    Some((text(&header["title"])?, shelf(list)))
+}
+
+pub(crate) fn playlist_more(v: &Value) -> Option<Page> {
+    let appended = &v["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"];
+    if appended.is_array() {
+        return Some(rows(arr(appended)));
+    }
+    let more = &v["continuationContents"];
+    let more = if more["musicPlaylistShelfContinuation"].is_null() { &more["musicShelfContinuation"] } else { &more["musicPlaylistShelfContinuation"] };
+    (!more.is_null()).then(|| shelf(more))
+}
+
+fn cards(items: &[Value]) -> Vec<Playlist> {
+    items
+        .iter()
+        .map(|i| &i["musicTwoRowItemRenderer"])
+        .filter_map(|r| {
+            // "New playlist" is a card too, but opens nothing.
+            let id = r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?;
+            Some(Playlist {
+                id: id.strip_prefix("VL").unwrap_or(id).to_owned(),
+                title: text(&r["title"])?,
+                subtitle: text(&r["subtitle"]).unwrap_or_default(),
+                cover: cover(&r["thumbnailRenderer"]["musicThumbnailRenderer"]),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn library(v: &Value) -> (Vec<Playlist>, Option<String>) {
+    let more = &v["continuationContents"]["gridContinuation"];
+    if !more.is_null() {
+        return (cards(arr(&more["items"])), next_of(more));
+    }
+    let tab = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"];
+    let grids: Vec<&Value> = arr(&tab["sectionListRenderer"]["contents"]).iter().flat_map(|s| find_all(s, "gridRenderer")).collect();
+    (grids.iter().flat_map(|g| cards(arr(&g["items"]))).collect(), grids.iter().find_map(|g| next_of(g)))
+}
+
+/// Whether YouTube took the request as signed out.
+pub(crate) fn signed_out(v: &Value) -> bool {
+    arr(&v["responseContext"]["serviceTrackingParams"])
+        .iter()
+        .flat_map(|s| arr(&s["params"]))
+        .any(|p| p["key"] == "logged_in" && p["value"] == "0")
+}
+
+/// The name in the account menu; `None` when it isn't a signed-in account's.
+pub(crate) fn account_name(menu: &Value) -> Option<String> {
+    text(&find_all(menu, "activeAccountHeaderRenderer").first()?["accountName"])
+}
+
+/// Whether the account menu is a YouTube Music Premium member's: it offers "Paid
+/// memberships" and no upgrade. Told by icons and ids, never by translated words.
+pub(crate) fn music_premium(menu: &Value) -> bool {
+    let icons = find_all(menu, "iconType");
+    let pages = find_all(menu, "browseId");
+    let has = |icon: &str, page: &str| icons.iter().any(|i| **i == *icon) || pages.iter().any(|p| **p == *page);
+    account_name(menu).is_some() && !has("UNLIMITED", "SPunlimited") && has("MONETIZATION_ON", "SPmemberships")
+}
+
+/// Whether youtube.com shows its Premium logo.
+pub(crate) fn youtube_premium(home: &Value) -> bool {
+    let logo = &home["topbar"]["desktopTopbarRenderer"]["logo"]["topbarLogoRenderer"];
+    logo["iconImage"]["iconType"] == "YOUTUBE_PREMIUM_LOGO" || logo["tooltipText"].to_string().to_lowercase().contains("premium")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn link(words: &str, id: &str, kind: &str) -> Value {
+        json!({"text": words, "navigationEndpoint": {"browseEndpoint": {"browseId": id,
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": kind}}}}})
+    }
+
+    fn song_row() -> Value {
+        let col = |runs: Value| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
+        json!({"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": "vid1", "playlistSetVideoId": "SET1"},
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "small", "width": 60}, {"url": "big", "width": 120}]}}},
+            "flexColumns": [
+                col(json!([{"text": "Song one"}])),
+                col(json!([link("A", "UC1", "MUSIC_PAGE_TYPE_ARTIST"), {"text": " & "}, link("B", "UC2", "MUSIC_PAGE_TYPE_ARTIST"), {"text": " • "},
+                    link("Album", "MPRE1", "MUSIC_PAGE_TYPE_ALBUM"), {"text": " • "}, {"text": "3:22"}])),
+            ]}})
+    }
+
+    #[test]
+    fn reads_lengths_only_where_there_is_one() {
+        assert_eq!((duration("3:22"), duration("1:02:03"), duration("2:3:4:5"), duration("2021"), duration("a:10")), (Some(202), Some(3723), None, None, None));
+    }
+
+    #[test]
+    fn reads_a_song_row_whole() {
+        let t = row(&song_row()["musicResponsiveListItemRenderer"]).unwrap();
+        assert_eq!((t.id.as_str(), t.title.as_str(), t.artist_names().as_str()), ("vid1", "Song one", "A, B"));
+        assert_eq!((t.album.unwrap().name.as_str(), t.duration_s, t.cover.as_deref(), t.set_id.as_deref()), ("Album", Some(202), Some("big"), Some("SET1")));
+    }
+
+    #[test]
+    fn an_unlinked_artist_still_has_a_name() {
+        let line = json!([{"text": "Video"}, {"text": " • "}, {"text": "Some Band"}, {"text": " • "}, {"text": "4:00"}]);
+        assert_eq!(unlinked_artist(arr(&line)).unwrap().name, "Some Band");
+    }
+
+    #[test]
+    fn reads_a_playlist_and_its_next_page() {
+        let next = json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT"}}}});
+        let v = json!({"contents": {"twoColumnBrowseResultsRenderer": {
+            "tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"musicEditablePlaylistDetailHeaderRenderer": {
+                "header": {"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": "Mine"}]}}}}}]}}}}],
+            "secondaryContents": {"sectionListRenderer": {"contents": [{"musicPlaylistShelfRenderer": {"contents": [song_row(), next]}}]}}}}});
+        let (title, (tracks, token)) = playlist(&v).unwrap();
+        assert_eq!((title.as_str(), tracks.len(), token.as_deref()), ("Mine", 1, Some("NEXT")));
+        let more = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [song_row(), song_row()]}}]});
+        let (tracks, token) = playlist_more(&more).unwrap();
+        assert_eq!((tracks.len(), token), (2, None));
+        assert!(playlist(&json!({})).is_none() && playlist_more(&json!({})).is_none());
+    }
+
+    #[test]
+    fn reads_the_library_without_the_new_playlist_card() {
+        let card = json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Road"}]}, "subtitle": {"runs": [{"text": "12 songs"}]},
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1"}}}});
+        let new = json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "New playlist"}]}, "navigationEndpoint": {"createPlaylistEndpoint": {}}}});
+        let v = json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+            {"gridRenderer": {"items": [new, card], "continuations": [{"nextContinuationData": {"continuation": "T"}}]}}]}}}}]}}});
+        let (lists, token) = library(&v);
+        assert_eq!((lists.len(), lists[0].id.as_str(), lists[0].title.as_str(), token.as_deref()), (1, "PL1", "Road", Some("T")));
+    }
+
+    #[test]
+    fn the_music_only_plan_counts_as_premium() {
+        let menu = |links: Value| json!({"header": {"activeAccountHeaderRenderer": {"accountName": {"runs": [{"text": "Me"}]}}}, "links": links});
+        let link = |icon: &str, page: &str| json!({"icon": {"iconType": icon}, "browseEndpoint": {"browseId": page}});
+        assert!(music_premium(&menu(json!([link("MONETIZATION_ON", "SPmemberships")]))));
+        assert!(!music_premium(&menu(json!([link("MONETIZATION_ON", "SPmemberships"), link("UNLIMITED", "SPunlimited")]))));
+        assert!(!music_premium(&menu(json!([]))));
+        assert!(!music_premium(&json!({"links": [link("MONETIZATION_ON", "SPmemberships")]})));
+    }
+}

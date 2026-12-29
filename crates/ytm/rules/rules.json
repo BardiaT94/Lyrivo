@@ -1,0 +1,26 @@
+{
+  "version": 20261228,
+  "ejs": "0.9.0",
+  "browser_ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  "music": { "name": "WEB_REMIX", "id": "67", "version": "1.20260707.12.00" },
+  "web": { "name": "WEB", "id": "1", "version": "2.20260708.00.00" },
+  "visionos": {
+    "name": "VISIONOS",
+    "id": "101",
+    "version": "1.02",
+    "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+    "device_make": "Apple",
+    "device_model": "RealityDevice17,1",
+    "os_name": "visionOS",
+    "os_version": "26.5.23O471"
+  },
+  "player_script": {
+    "version_page": "https://www.youtube.com/iframe_api",
+    "path": "player_ias.vflset/en_US/base.js"
+  },
+  "itags": [774, 141, 251, 140, 139],
+  "search_songs": "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+  "search_videos": "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+  "mix_prefix": "RDAMVM",
+  "mix_params": "wAEB8gECeAE%3D"
+}

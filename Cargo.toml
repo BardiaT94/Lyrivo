@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+model = { path = "crates/model" }
+ytm = { path = "crates/ytm" }
+player = { path = "crates/player" }
+login = { path = "crates/login" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# The solver and the decoders are too slow without it, in debug builds too.
+[profile.dev.package."*"]
+opt-level = 2

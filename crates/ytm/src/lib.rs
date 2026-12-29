@@ -1,0 +1,425 @@
+//! YouTube Music, as its own web page talks to it. Nothing here knows of a UI or of a
+//! desktop, so a phone app can use it too. What YouTube changes often is in `rules`.
+
+mod parse;
+pub mod rules;
+mod session;
+mod solver;
+mod stream;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use model::{Account, Address, Playlist, Stream, Track};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use rules::{Client, Rules};
+pub use session::Session;
+use solver::Solver;
+
+const MUSIC: &str = "https://music.youtube.com";
+const YOUTUBE: &str = "https://www.youtube.com";
+/// Answers the cookie question of European connections before it is asked.
+const CONSENT: &str = "SOCS=CAI";
+const PAGES_AT_MOST: usize = 100;
+/// Where YouTube cuts off a file it wants a token for.
+const CUT: u64 = 1024 * 1024;
+
+/// Who we are to YouTube without an account. Kept between runs, as a browser keeps it: a
+/// new visitor at every start looks like a robot, and is soon asked to sign in.
+#[derive(Clone, Serialize, Deserialize)]
+struct Web {
+    version: String,
+    visitor: String,
+    /// When it was read, in seconds since 1970.
+    at: u64,
+}
+
+const WEB_FILE: &str = "visitor.json";
+/// After this long the page is read again, for the client version on it.
+const WEB_FOR: u64 = 7 * 24 * 3600;
+
+pub struct YouTube {
+    http: reqwest::Client,
+    rules: Arc<Rules>,
+    solver: Solver,
+    web: tokio::sync::OnceCell<Web>,
+    cache: PathBuf,
+    session: RwLock<Option<Session>>,
+    premium: tokio::sync::Mutex<Option<bool>>,
+    /// A file has been cut off in this session, so segments are taken.
+    files_cut: AtomicBool,
+}
+
+fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
+    let rest = &s[s.find(from)? + from.len()..];
+    Some(&rest[..rest.find(to)?])
+}
+
+/// `"<page>||<user>"` for a brand channel, `"<user>||"` for the account's own.
+fn brand_channel(datasync: &str) -> Option<String> {
+    let (page, user) = datasync.split_once("||")?;
+    (!user.is_empty()).then(|| page.to_owned())
+}
+
+impl YouTube {
+    /// `cache`: where prepared player scripts are kept. `rules`: where newer rules may be.
+    pub fn new(cache: &Path, rules: &Path) -> anyhow::Result<Self> {
+        let rules = Arc::new(Rules::load(rules));
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20)).build()?;
+        let cache: PathBuf = cache.to_owned();
+        Ok(Self { http, solver: Solver::new(&cache, rules.clone()), rules, web: Default::default(), cache, session: RwLock::new(None), premium: Default::default(), files_cut: AtomicBool::new(false) })
+    }
+
+    // ---- account
+
+    /// The session as it is now. Its cookies change with use, so it has to be saved again.
+    pub fn session(&self) -> Option<Session> {
+        self.session.read().unwrap().clone()
+    }
+
+    pub async fn set_session(&self, session: Option<Session>) {
+        *self.session.write().unwrap() = session;
+        *self.premium.lock().await = None;
+    }
+
+    /// Checks the cookies a sign-in window gave, and signs in with them.
+    pub async fn sign_in(&self, cookie: &str) -> anyhow::Result<()> {
+        let resp = self.http.get(format!("{YOUTUBE}/results?search_query=")).header("User-Agent", &self.rules.browser_ua).header("Cookie", cookie).send().await?;
+        let replaced = set_cookies(&resp);
+        let html = resp.error_for_status()?.text().await?;
+        let index = between(&html, "\"SESSION_INDEX\":\"", "\"").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let page = between(&html, "\"datasyncId\":\"", "\"").and_then(brand_channel);
+        let visitor = between(&html, "\"VISITOR_DATA\":\"", "\"").filter(|v| !v.is_empty()).map(str::to_owned);
+        let session = Session::new(cookie.to_owned(), index, page, visitor);
+        anyhow::ensure!(session.can_sign(), "the sign-in did not finish: Google's key cookie is missing");
+        let session = session.updated(replaced.iter().map(String::as_str)).unwrap_or(session);
+        self.set_session(Some(session)).await;
+        // The page does not always say that it is signed in; the account menu does.
+        if let Err(e) = self.account().await {
+            self.set_session(None).await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub async fn account(&self) -> anyhow::Result<Account> {
+        let menu = self.call("account/account_menu", json!({}), true).await?;
+        let name = parse::account_name(&menu).ok_or_else(|| anyhow::anyhow!("YouTube does not know this sign-in"))?;
+        // Either plan is enough: YouTube Premium, or YouTube Music Premium alone.
+        let premium = parse::music_premium(&menu) || self.youtube_premium().await?;
+        *self.premium.lock().await = Some(premium);
+        Ok(Account { name, premium })
+    }
+
+    async fn youtube_premium(&self) -> anyhow::Result<bool> {
+        let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let web = &self.rules.web;
+        let body = json!({"context": {"client": {"clientName": web.name, "clientVersion": web.version, "hl": "en", "gl": "US"}}, "browseId": "FEwhat_to_watch"});
+        Ok(parse::youtube_premium(&self.post_signed(&session, YOUTUBE, "browse", web, &body).await?))
+    }
+
+    async fn is_premium(&self) -> bool {
+        if self.session().is_none() {
+            return false;
+        }
+        if let Some(known) = *self.premium.lock().await {
+            return known;
+        }
+        self.account().await.is_ok_and(|a| a.premium)
+    }
+
+    // ---- requests
+
+    async fn web(&self) -> anyhow::Result<&Web> {
+        self.web
+            .get_or_try_init(|| async {
+                let file = self.cache.join(WEB_FILE);
+                let now = session::unix_secs();
+                let kept = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Web>(&b).ok());
+                if let Some(web) = kept.as_ref().filter(|w| now.saturating_sub(w.at) < WEB_FOR) {
+                    return Ok(web.clone());
+                }
+                let req = self.http.get(MUSIC).header("User-Agent", &self.rules.browser_ua).header("Cookie", CONSENT).header("Accept-Language", "en");
+                let html = req.send().await?.error_for_status()?.text().await?;
+                let visitor = between(&html, "\"VISITOR_DATA\":\"", "\"").ok_or_else(|| anyhow::anyhow!("YouTube Music's page has no visitor id"))?;
+                let version = between(&html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"").unwrap_or(&self.rules.music.version);
+                // The same visitor as before, where there was one.
+                let visitor = kept.map_or_else(|| visitor.to_owned(), |w| w.visitor);
+                let web = Web { version: version.to_owned(), visitor, at: now };
+                let _ = solver::write_whole(&file, &serde_json::to_vec(&web)?);
+                Ok(web)
+            })
+            .await
+    }
+
+    async fn call(&self, endpoint: &str, mut body: Value, must_sign: bool) -> anyhow::Result<Value> {
+        let web = self.web().await?;
+        let session = self.session();
+        anyhow::ensure!(!must_sign || session.is_some(), "not signed in");
+        let visitor = session.as_ref().and_then(|s| s.visitor.as_deref()).unwrap_or(&web.visitor);
+        let client = Client { version: web.version.clone(), ..self.rules.music.clone() };
+        body["context"] = json!({"client": {"clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US", "visitorData": visitor}});
+        let answer = match &session {
+            Some(s) => self.post_signed(s, MUSIC, endpoint, &client, &body).await?,
+            None => {
+                let req = self.request(MUSIC, endpoint, &client).header("Cookie", CONSENT).header("X-Goog-Visitor-Id", visitor);
+                req.json(&body).send().await?.error_for_status()?.json().await?
+            }
+        };
+        anyhow::ensure!(session.is_none() || !parse::signed_out(&answer), "the sign-in has ended; sign in again");
+        Ok(answer)
+    }
+
+    fn request(&self, origin: &str, endpoint: &str, client: &Client) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .header("User-Agent", &self.rules.browser_ua)
+            .header("Origin", origin)
+            .header("X-Origin", origin)
+            .header("Referer", format!("{origin}/"))
+            .header("X-YouTube-Client-Name", &client.id)
+            .header("X-YouTube-Client-Version", &client.version)
+    }
+
+    async fn post_signed(&self, session: &Session, origin: &str, endpoint: &str, client: &Client, body: &Value) -> anyhow::Result<Value> {
+        let mut req = session.sign(self.request(origin, endpoint, client), origin)?;
+        if let Some(v) = &session.visitor {
+            req = req.header("X-Goog-Visitor-Id", v);
+        }
+        let resp = req.json(body).send().await?;
+        self.keep(session, &set_cookies(&resp));
+        Ok(resp.error_for_status()?.json().await?)
+    }
+
+    /// Takes replaced cookies in, unless somebody signed out or in meanwhile.
+    fn keep(&self, used: &Session, replaced: &[String]) {
+        let mut now = self.session.write().unwrap();
+        if let Some(current) = now.as_mut()
+            && current.same_sign_in(used)
+            && let Some(new) = current.updated(replaced.iter().map(String::as_str))
+        {
+            *current = new;
+        }
+    }
+
+    /// Any request, for finding out what YouTube answers. The answer can hold private things.
+    pub async fn raw(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+        self.call(endpoint, body, false).await
+    }
+
+    // ---- music
+
+    pub async fn search_songs(&self, words: &str) -> anyhow::Result<Vec<Track>> {
+        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.search_songs}), false).await?))
+    }
+
+    pub async fn search_videos(&self, words: &str) -> anyhow::Result<Vec<Track>> {
+        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.search_videos}), false).await?))
+    }
+
+    /// Songs like this one, the song itself first.
+    pub async fn mix(&self, song: &str) -> anyhow::Result<Vec<Track>> {
+        let body = json!({"playlistId": format!("{}{song}", self.rules.mix_prefix), "params": self.rules.mix_params, "isAudioOnly": true,
+            "enablePersistentPlaylistPanel": true, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"});
+        let tracks = parse::mix(&self.call("next", body, false).await?);
+        anyhow::ensure!(!tracks.is_empty(), "YouTube has no mix for this song");
+        Ok(tracks)
+    }
+
+    pub async fn library_playlists(&self) -> anyhow::Result<Vec<Playlist>> {
+        let (mut all, mut next) = parse::library(&self.call("browse", json!({"browseId": "FEmusic_liked_playlists"}), true).await?);
+        for _ in 0..PAGES_AT_MOST {
+            let Some(token) = next.take() else { break };
+            let (more, after) = parse::library(&self.call("browse", json!({"continuation": token}), true).await?);
+            if more.is_empty() {
+                break;
+            }
+            all.extend(more);
+            next = after;
+        }
+        Ok(all)
+    }
+
+    /// A playlist's title and all its songs.
+    pub async fn playlist(&self, id: &str) -> anyhow::Result<(String, Vec<Track>)> {
+        let first = self.call("browse", json!({"browseId": format!("VL{id}")}), false).await?;
+        let (title, (mut tracks, mut next)) = parse::playlist(&first).ok_or_else(|| anyhow::anyhow!("no such playlist, or it is private"))?;
+        for _ in 0..PAGES_AT_MOST {
+            let Some(token) = next.take() else { break };
+            let v = self.call("browse", json!({"continuation": token}), false).await?;
+            // Taken for the end, a page of another shape would cut the list short.
+            let (more, after) = parse::playlist_more(&v).ok_or_else(|| anyhow::anyhow!("a playlist page without songs"))?;
+            if more.is_empty() {
+                break;
+            }
+            tracks.extend(more);
+            next = after;
+        }
+        Ok((title, tracks))
+    }
+
+    async fn edit(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+        let v = self.call(endpoint, body, true).await?;
+        anyhow::ensure!(!v["status"].as_str().is_some_and(|s| !s.contains("SUCCEEDED")), "YouTube Music refused the change");
+        Ok(v)
+    }
+
+    /// Makes a private playlist and returns its id.
+    pub async fn create_playlist(&self, title: &str) -> anyhow::Result<String> {
+        // YouTube refuses titles with these.
+        let title: String = title.chars().filter(|c| !matches!(c, '<' | '>')).collect();
+        let v = self.edit("playlist/create", json!({"title": title, "description": "", "privacyStatus": "PRIVATE"})).await?;
+        v["playlistId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music returned no playlist"))
+    }
+
+    /// Adds a song, unless the playlist has it already.
+    pub async fn add_to_playlist(&self, playlist: &str, song: &str) -> anyhow::Result<()> {
+        let action = json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": song, "dedupeOption": "DEDUPE_OPTION_DROP_DUPLICATE"});
+        self.edit("browse/edit_playlist", json!({"playlistId": playlist, "actions": [action]})).await.map(drop)
+    }
+
+    pub async fn remove_from_playlist(&self, playlist: &str, song: &str, set_id: &str) -> anyhow::Result<()> {
+        let action = json!({"action": "ACTION_REMOVE_VIDEO", "removedVideoId": song, "setVideoId": set_id});
+        self.edit("browse/edit_playlist", json!({"playlistId": playlist, "actions": [action]})).await.map(drop)
+    }
+
+    // ---- sound
+
+    /// The song's audio. Premium accounts ask as the web player, which has 256 kbps; the
+    /// others, and Premium when that fails, as an app that needs no sign-in.
+    pub async fn stream(&self, song: &str) -> anyhow::Result<Stream> {
+        let mut tried = Vec::new();
+        if self.is_premium().await {
+            match self.premium_stream(song).await {
+                Ok(s) => return Ok(s),
+                Err(e) => tried.push(format!("web player: {e:#}")),
+            }
+        }
+        match self.plain_stream(song).await {
+            Ok(s) => {
+                tried.iter().for_each(|t| log::warn!("{t}"));
+                Ok(s)
+            }
+            Err(e) => {
+                tried.push(format!("visionOS: {e:#}"));
+                anyhow::bail!("the song cannot be played ({})", tried.join("; "))
+            }
+        }
+    }
+
+    async fn premium_stream(&self, song: &str) -> anyhow::Result<Stream> {
+        let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let player = self.solver.player(&self.http).await?;
+        let music = &self.rules.music;
+        let body = json!({
+            "context": {"client": {"clientName": music.name, "clientVersion": music.version, "hl": "en", "gl": "US"}},
+            "videoId": song, "contentCheckOk": true, "racyCheckOk": true,
+            "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
+        });
+        let resp = self.post_signed(&session, MUSIC, "player", music, &body).await?;
+        let (stream, cipher) = stream::choose(&resp, &self.rules.itags, &self.rules.browser_ua, "web player")?;
+        stream::solved(&self.solver, &player, stream, cipher).await
+    }
+
+    async fn plain_stream(&self, song: &str) -> anyhow::Result<Stream> {
+        let visitor = &self.web().await?.visitor;
+        let d = &self.rules.visionos;
+        let body = json!({
+            "context": {"client": {"clientName": d.client.name, "clientVersion": d.client.version, "deviceMake": d.device_make, "deviceModel": d.device_model,
+                "osName": d.os_name, "osVersion": d.os_version, "userAgent": d.ua, "hl": "en", "gl": "US", "visitorData": visitor}},
+            "videoId": song, "contentCheckOk": true, "racyCheckOk": true,
+        });
+        let req = self
+            .http
+            .post(format!("{YOUTUBE}/youtubei/v1/player?prettyPrint=false"))
+            .header("User-Agent", &d.ua)
+            .header("Origin", YOUTUBE)
+            .header("X-YouTube-Client-Name", &d.client.id)
+            .header("X-YouTube-Client-Version", &d.client.version)
+            .header("X-Goog-Visitor-Id", visitor);
+        let resp: Value = req.json(&body).send().await?.error_for_status()?.json().await?;
+        let (stream, cipher) = stream::choose(&resp, &self.rules.itags, &d.ua, "visionOS")?;
+        anyhow::ensure!(cipher.is_none(), "the address has a challenge, which this client never had");
+        // In some sessions YouTube refuses files after the first MiB, but not the same song
+        // in segments. Which sessions, it does not say.
+        if !self.files_cut.load(Relaxed) {
+            let whole = match &stream.address {
+                Address::File { size, .. } if *size > CUT => self.bytes(&stream, size - 1, size - 1).await.is_ok(),
+                _ => true,
+            };
+            if whole {
+                return Ok(stream);
+            }
+            log::info!("files are cut off in this session; playing segments");
+            self.files_cut.store(true, Relaxed);
+        }
+        self.segments(&resp, stream).await
+    }
+
+    /// Plays segments from now on, as where files are cut off.
+    pub fn prefer_segments(&self) {
+        self.files_cut.store(true, Relaxed);
+    }
+
+    async fn segments(&self, resp: &Value, mut stream: Stream) -> anyhow::Result<Stream> {
+        let get = async |url: &str| {
+            let req = self.http.get(url).header("User-Agent", &stream.user_agent);
+            let resp = req.send().await.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url)?;
+            anyhow::Ok(resp.text().await.map_err(reqwest::Error::without_url)?)
+        };
+        let (master, track) = stream::hls_master(resp).ok_or_else(|| anyhow::anyhow!("no segments on offer"))?;
+        let list = stream::hls_audio(&get(&master).await?, track.as_deref()).ok_or_else(|| anyhow::anyhow!("no AAC among the segments"))?;
+        let segments = stream::hls_segments(&get(&list).await?).ok_or_else(|| anyhow::anyhow!("the list of segments is not whole"))?;
+        (stream.address, stream.opus, stream.itag, stream.bitrate) = (Address::Segments(segments), false, 234, 128_000);
+        Ok(stream)
+    }
+
+    /// Segment `i` of a stream made of them.
+    pub async fn segment(&self, stream: &Stream, i: usize) -> anyhow::Result<Vec<u8>> {
+        let Address::Segments(all) = &stream.address else { anyhow::bail!("the stream is one file") };
+        let (_, url) = all.get(i).ok_or_else(|| anyhow::anyhow!("no segment {i}"))?;
+        let resp = self.http.get(url).header("User-Agent", &stream.user_agent).send().await.map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(resp.status().is_success(), "YouTube answered {} for segment {i}", resp.status());
+        Ok(resp.bytes().await.map_err(reqwest::Error::without_url)?.into())
+    }
+
+    /// Bytes `from..=to` of a stream that is one file. Errors never quote the address.
+    pub async fn bytes(&self, stream: &Stream, from: u64, to: u64) -> anyhow::Result<Vec<u8>> {
+        let Address::File { url, .. } = &stream.address else { anyhow::bail!("the stream is not one file") };
+        let req = self.http.get(url).header("User-Agent", &stream.user_agent).header("Range", format!("bytes={from}-{to}"));
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(resp.status() == reqwest::StatusCode::PARTIAL_CONTENT, "YouTube answered {} for bytes {from}-{to}", resp.status());
+        Ok(resp.bytes().await.map_err(reqwest::Error::without_url)?.into())
+    }
+
+    /// Prepares YouTube's player script and solves a made-up challenge with it. Returns
+    /// the result, which has to differ from the input.
+    pub async fn check_solver(&self) -> anyhow::Result<String> {
+        const CHALLENGE: &str = "ZdZIqFPQK-Ty8wId";
+        let player = self.solver.player(&self.http).await?;
+        let (n, _) = self.solver.solve(&player, Some(CHALLENGE.into()), None).await?;
+        let n = n.unwrap_or_default();
+        anyhow::ensure!(!n.is_empty() && n != CHALLENGE && !n.starts_with("enhanced_except"), "the solver no longer works on YouTube's player script");
+        Ok(n)
+    }
+}
+
+fn set_cookies(resp: &reqwest::Response) -> Vec<String> {
+    resp.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok().map(str::to_owned)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brand_channel_is_told_from_the_accounts_own() {
+        assert_eq!(brand_channel("123||456").as_deref(), Some("123"));
+        assert_eq!(brand_channel("456||"), None);
+        assert_eq!(brand_channel("nothing"), None);
+    }
+}
