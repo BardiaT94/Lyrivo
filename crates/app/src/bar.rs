@@ -81,6 +81,12 @@ impl App {
         // The song.
         let cover = Rect::from_center_size(pos2(inside.left() + 24.0, mid), vec2(48.0, 48.0));
         self.cover(ui, cover, 11.0, song.cover.as_deref());
+        let opens = kit::press(ui, cover, "cover", if self.sheet.open { "Close the lyrics" } else { "Lyrics (L)" });
+        kit::fill(ui.painter(), cover, 11.0, Color32::from_white_alpha((28.0 * kit::warmth(ui, &opens)) as u8));
+        kit::focus(ui, &look, &opens, 11.0);
+        if opens.clicked() {
+            self.sheet.toggle();
+        }
         let x = cover.right() + 12.0;
         let mut room = c.x - half - 12.0 - x;
         if wide {
@@ -135,12 +141,15 @@ impl App {
         if pressed(Key::M) {
             self.ask(Command::Mix((**song).clone()));
         }
+        if pressed(Key::L) {
+            self.sheet.toggle();
+        }
         if pressed(Key::A) {
             self.add_click(song, Rect::from_center_size(pos2(inside.right() - 19.0, mid), vec2(38.0, 38.0)));
         }
     }
 
-    /// Start mix, Add, the volume and the menu, from the right. It says how wide they are.
+    /// Start mix, Add, the lyrics, the volume and the menu, from the right. It says how wide they are.
     fn bar_end(&mut self, ui: &Ui, all: Rect, inside: Rect, mid: f32, song: &Arc<Track>) -> f32 {
         const GAP: f32 = 4.0;
         let look = self.look;
@@ -166,6 +175,11 @@ impl App {
             }
             x -= 38.0 + GAP;
         }
+        let name = if self.sheet.open { "Close the lyrics (L)" } else { "Lyrics (L)" };
+        if kit::round(ui, &look, pos2(x - 19.0, mid), icons::WORDS, "lyrics", name, self.sheet.open, look.text).clicked() {
+            self.sheet.toggle();
+        }
+        x -= 38.0 + GAP;
 
         // Add, with an arrow for the other playlists.
         let words = all.width() >= WORDS;

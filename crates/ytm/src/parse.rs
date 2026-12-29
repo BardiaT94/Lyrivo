@@ -301,6 +301,14 @@ pub(crate) fn account_name(menu: &Value) -> Option<String> {
     text(&find_all(menu, "activeAccountHeaderRenderer").first()?["accountName"])
 }
 
+/// What tells the account from others of the same name, and its picture.
+pub(crate) fn account_face(menu: &Value) -> (String, Option<String>) {
+    let found = find_all(menu, "activeAccountHeaderRenderer");
+    let Some(h) = found.first() else { return Default::default() };
+    let handle = text(&h["channelHandle"]).or_else(|| text(&h["email"])).unwrap_or_default();
+    (handle, h["accountPhoto"]["thumbnails"][0]["url"].as_str().map(str::to_owned))
+}
+
 /// Whether the account menu is a YouTube Music Premium member's: it offers "Paid
 /// memberships" and no upgrade. Told by icons and ids, never by translated words.
 pub(crate) fn music_premium(menu: &Value) -> bool {
@@ -422,6 +430,14 @@ mod tests {
         assert!(timed_lyrics(&page(json!([line("0", "0", "One"), line("0", "0", "Two")]))).is_none());
         assert!(timed_lyrics(&page(json!([line("0", "", "One")]))).is_none());
         assert!(timed_lyrics(&json!({})).is_none());
+    }
+
+    #[test]
+    fn an_account_has_a_face() {
+        let menu = json!({"header": {"activeAccountHeaderRenderer": {"accountName": {"runs": [{"text": "Me"}]},
+            "channelHandle": {"runs": [{"text": "@me"}]}, "accountPhoto": {"thumbnails": [{"url": "face"}]}}}});
+        assert_eq!(account_face(&menu), ("@me".into(), Some("face".into())));
+        assert_eq!(account_face(&json!({})), (String::new(), None));
     }
 
     #[test]

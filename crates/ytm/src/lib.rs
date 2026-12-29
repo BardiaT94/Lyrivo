@@ -116,8 +116,16 @@ impl YouTube {
         *self.premium.lock().await = None;
     }
 
-    /// Checks the cookies a sign-in window gave, and signs in with them.
-    pub async fn sign_in(&self, cookie: &str) -> anyhow::Result<()> {
+    /// Signs in with the cookies a sign-in window gave.
+    pub async fn sign_in(&self, cookie: &str) -> anyhow::Result<Account> {
+        let (account, session) = self.check(cookie).await?;
+        self.set_session(Some(session)).await;
+        Ok(account)
+    }
+
+    /// Whose cookies these are. Whoever is signed in stays, and nothing is asked in the
+    /// name of the new one but who it is.
+    pub async fn check(&self, cookie: &str) -> anyhow::Result<(Account, Session)> {
         let resp = self.http.get(format!("{YOUTUBE}/results?search_query=")).header("User-Agent", &self.rules.browser_ua).header("Cookie", cookie).send().await?;
         let replaced = set_cookies(&resp);
         let html = resp.error_for_status()?.text().await?;
@@ -127,29 +135,30 @@ impl YouTube {
         let session = Session::new(cookie.to_owned(), index, page, visitor);
         anyhow::ensure!(session.can_sign(), "the sign-in did not finish: Google's key cookie is missing");
         let session = session.updated(replaced.iter().map(String::as_str)).unwrap_or(session);
-        self.set_session(Some(session)).await;
         // The page does not always say that it is signed in; the account menu does.
-        if let Err(e) = self.account().await {
-            self.set_session(None).await;
-            return Err(e);
-        }
-        Ok(())
+        Ok((self.account_of(&session).await?, session))
     }
 
     pub async fn account(&self) -> anyhow::Result<Account> {
-        let menu = self.call("account/account_menu", json!({}), true).await?;
-        let name = parse::account_name(&menu).ok_or_else(|| anyhow::anyhow!("YouTube does not know this sign-in"))?;
-        // Either plan is enough: YouTube Premium, or YouTube Music Premium alone.
-        let premium = parse::music_premium(&menu) || self.youtube_premium().await?;
-        *self.premium.lock().await = Some(premium);
-        Ok(Account { name, premium })
+        let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let account = self.account_of(&session).await?;
+        *self.premium.lock().await = Some(account.premium);
+        Ok(account)
     }
 
-    async fn youtube_premium(&self) -> anyhow::Result<bool> {
-        let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+    async fn account_of(&self, session: &Session) -> anyhow::Result<Account> {
+        let menu = self.call_as(Some(session.clone()), "account/account_menu", json!({}), true).await?;
+        let name = parse::account_name(&menu).ok_or_else(|| anyhow::anyhow!("YouTube does not know this sign-in"))?;
+        // Either plan is enough: YouTube Premium, or YouTube Music Premium alone.
+        let premium = parse::music_premium(&menu) || self.youtube_premium(session).await?;
+        let (handle, picture) = parse::account_face(&menu);
+        Ok(Account { name, premium, handle, picture })
+    }
+
+    async fn youtube_premium(&self, session: &Session) -> anyhow::Result<bool> {
         let web = &self.rules.web;
         let body = json!({"context": {"client": {"clientName": web.name, "clientVersion": web.version, "hl": "en", "gl": "US"}}, "browseId": "FEwhat_to_watch"});
-        Ok(parse::youtube_premium(&self.post_signed(&session, YOUTUBE, "browse", web, &body).await?))
+        Ok(parse::youtube_premium(&self.post_signed(session, YOUTUBE, "browse", web, &body).await?))
     }
 
     async fn is_premium(&self) -> bool {

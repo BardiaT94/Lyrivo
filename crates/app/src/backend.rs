@@ -16,6 +16,7 @@ use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
 
+use crate::accounts::{Accounts, Secrets};
 use crate::deck::{self, Deck, Event, Order};
 use crate::edits::{AddList, Edit, Going, News};
 use crate::pages::{Home, Look, More, Sheet};
@@ -34,8 +35,12 @@ const COVERS: u64 = 200 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Google's page, for the first account or for one more.
     SignIn,
-    SignOut,
+    /// This account goes from the computer, by its id.
+    SignOut(String),
+    /// Another account that is signed in here.
+    Switch(String),
     /// The library again, and what is open.
     Refresh,
     Open(String),
@@ -97,6 +102,10 @@ pub struct Songs {
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub who: Who,
+    /// Everybody who is signed in on this computer.
+    pub accounts: Accounts,
+    /// Google's page is open for one more account.
+    pub adding: bool,
     pub lists: Arc<Vec<Playlist>>,
     pub reading: Reading,
     pub songs: HashMap<String, Songs>,
@@ -227,28 +236,31 @@ pub struct Worker {
     pub covers: Arc<Covers>,
     lrclib: lyrics::Lrclib,
     /// The session as the keyring has it.
-    saved: Mutex<Option<ytm::Session>>,
+    pub saved: Mutex<Option<ytm::Session>>,
     /// The lists being read now, and when each was read last.
     pub busy: Mutex<HashSet<String>>,
     pub read: Mutex<HashMap<String, std::time::Instant>>,
     /// The account is known, or that there is none: the pages can be asked for.
     pub ready: std::sync::atomic::AtomicBool,
-    keyring: bool,
+    pub secrets: Secrets,
+    /// The folder of the libraries.
+    pub data: PathBuf,
+    /// While one account takes another's place, no session is written down.
+    pub moving: std::sync::atomic::AtomicBool,
     /// Goes up with every sign-in and sign-out: an answer for the account before is dropped.
-    turn: AtomicU64,
+    pub turn: AtomicU64,
 }
 
 impl Worker {
     pub fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, deck: UnboundedSender<Event>, wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Worker> {
-        let store = Store::open(&folders.data.join("library.db")).or_else(|e| {
-            log::warn!("nothing is kept this time: {e:#}");
-            Store::in_memory()
-        })?;
+        let accounts = Accounts::read(&folders.data);
+        let store = open_store(&folders.data, &accounts.now)?;
+        Arc::make_mut(&mut lock(&shown)).accounts = accounts;
         let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let rules = folders.rules();
         yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), keyring: folders.keyring, turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), secrets: Secrets::new(folders.keyring), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -262,7 +274,8 @@ impl Worker {
             tokio::spawn(async move {
                 match c {
                     Command::SignIn => me.sign_in().await,
-                    Command::SignOut => me.sign_out().await,
+                    Command::SignOut(id) => me.sign_out(&id).await,
+                    Command::Switch(id) => me.switch(&id).await,
                     Command::Refresh => me.refresh().await,
                     Command::Open(id) => me.open(&id).await,
                     Command::Play(_) => {}
@@ -293,7 +306,7 @@ impl Worker {
     // ---- the account
 
     /// What was there when Lyrivo was closed, before anything is asked.
-    fn show_kept(&self) {
+    pub fn show_kept(&self) {
         let store = lock(&self.store);
         let lists = store.playlists().unwrap_or_else(|e| {
             log::warn!("playlists not read from disk: {e:#}");
@@ -309,9 +322,7 @@ impl Worker {
 
     async fn begin(&self) {
         // The keyring can ask the user for a password first: that waits on a thread for waiting.
-        let keyring = self.keyring;
-        let load = move || if keyring { login::load() } else { Ok(None) };
-        let session = tokio::task::spawn_blocking(load).await.map_err(anyhow::Error::from).flatten();
+        let session = self.secrets.load(&self.account_id()).await;
         let trouble = session.as_ref().err().map(|e| format!("{e:#}"));
         let session = session.ok().flatten();
         if session.is_none() {
@@ -329,7 +340,7 @@ impl Worker {
     }
 
     /// Signed in: the account, its library, and what the first song will need.
-    async fn arrive(&self) {
+    pub async fn arrive(&self) {
         let turn = self.turn();
         let account = async {
             match self.yt.account().await {
@@ -337,6 +348,7 @@ impl Worker {
                     if let Err(e) = lock(&self.store).set_note(ACCOUNT, &a) {
                         log::warn!("the account is not kept: {e:#}");
                     }
+                    self.known(&a);
                     self.change(|s| s.who = Who::Someone(a));
                     if let Err(e) = self.yt.warm().await {
                         log::warn!("the player script is not ready: {e:#}");
@@ -355,52 +367,14 @@ impl Worker {
         self.pages_ready().await;
     }
 
-    async fn sign_in(&self) {
-        let before = self.shown_who();
-        if before == Who::SigningIn {
+    /// Google replaces cookies now and then, and wants the new ones next time.
+    pub async fn keep_session(&self) {
+        let id = self.account_id();
+        let Some(now) = self.yt.session() else { return };
+        // Between two accounts, it could be written down as the other one's.
+        if self.moving.load(Relaxed) || id != self.account_id() {
             return;
         }
-        self.change(|s| (s.who, s.reading) = (Who::SigningIn, Reading::No));
-        let profile = std::env::temp_dir().join(format!("lyrivo-{}", std::process::id()));
-        let asked = tokio::task::spawn_blocking(move || login::ask(&profile)).await.map_err(anyhow::Error::from).flatten();
-        let result = match asked {
-            Ok(Some(cookie)) => self.yt.sign_in(&cookie).await.map(|()| true),
-            Ok(None) => Ok(false),
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(true) => {
-                self.turn.fetch_add(1, Relaxed);
-                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), deck: std::mem::take(&mut s.deck), news: s.news.take(), ..Default::default() });
-                self.arrive().await;
-            }
-            Ok(false) => self.change(|s| s.who = before),
-            Err(e) => self.change(|s| (s.who, s.reading) = (before, Reading::Failed(format!("The sign-in did not work: {}", words(&e))))),
-        }
-    }
-
-    async fn sign_out(&self) {
-        self.turn.fetch_add(1, Relaxed);
-        self.yt.set_session(None).await;
-        *lock(&self.saved) = None;
-        if let Err(e) = tokio::task::spawn_blocking(login::delete).await.map_err(anyhow::Error::from).flatten() {
-            log::warn!("the session is still in the keyring: {e:#}");
-        }
-        if let Err(e) = lock(&self.store).forget_account() {
-            log::warn!("the library is still on disk: {e:#}");
-        }
-        lock(&self.read).clear();
-        self.change(|s| *s = Snapshot { who: Who::Nobody, deck: std::mem::take(&mut s.deck), news: s.news.take(), ..Default::default() });
-        self.pages_ready().await;
-    }
-
-    fn shown_who(&self) -> Who {
-        lock(&self.shown).who.clone()
-    }
-
-    /// Google replaces cookies now and then, and wants the new ones next time.
-    async fn keep_session(&self) {
-        let Some(now) = self.yt.session() else { return };
         {
             let mut saved = lock(&self.saved);
             if saved.as_ref() == Some(&now) {
@@ -408,7 +382,7 @@ impl Worker {
             }
             *saved = Some(now.clone());
         }
-        if let Err(e) = tokio::task::spawn_blocking(move || login::save(&now)).await.map_err(anyhow::Error::from).flatten() {
+        if let Err(e) = self.secrets.save(&id, now).await {
             log::warn!("the session is not kept: {e:#}");
         }
     }
@@ -570,6 +544,8 @@ impl Worker {
         let asked = std::time::Instant::now();
         let ytm::Start { title, cover, count: total, mut page } = self.yt.playlist_start(id).await?;
         log::info!("the first songs after {:?}", asked.elapsed());
+        // Another account by now has another library to write to.
+        anyhow::ensure!(turn == self.turn(), "somebody else signed in");
         let mut all = std::mem::take(&mut page.tracks);
         let known = |t: &[Track]| self.know(t.iter().filter_map(|t| Some((t.id.as_str(), t.rating?))));
         known(&all);
@@ -611,6 +587,15 @@ impl Worker {
         show(&all, true);
         lock(&self.store).set_playlist(id, &Kept { title, tracks: all, read_at: now(), said: total })
     }
+}
+
+/// The library of one account: each has a file of its own.
+pub fn open_store(data: &Path, account: &str) -> anyhow::Result<Store> {
+    let name = if account.is_empty() { "library.db".into() } else { format!("library-{account}.db") };
+    Store::open(&data.join(name)).or_else(|e| {
+        log::warn!("nothing is kept this time: {e:#}");
+        Store::in_memory()
+    })
 }
 
 /// Whether a kept list is still what YouTube has, as far as its first page tells. A song

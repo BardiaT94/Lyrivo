@@ -47,6 +47,8 @@ pub enum Order {
     Rest { list: String, songs: Vec<Track> },
     /// This one next.
     After(Track),
+    /// The song at this place of what comes next.
+    Jump(usize),
     /// Play if it stands, stand if it plays.
     Toggle,
     Next,
@@ -109,6 +111,10 @@ pub struct Deck {
     pub repeat: Repeat,
     pub volume: f32,
     pub lyrics: Option<Arc<Lyrics>>,
+    /// They were looked for: without any, there are none.
+    pub lyrics_read: bool,
+    /// The songs after this one, the first of them.
+    pub next: Arc<Vec<Track>>,
     pub light: Option<Arc<Light>>,
 }
 
@@ -121,6 +127,10 @@ pub enum Event {
     /// More of a mix, from its last song.
     More(String, Vec<Track>),
     Close(std::sync::mpsc::Sender<()>),
+    /// The account goes, and its queue with it: written down, then silence.
+    Leave(tokio::sync::oneshot::Sender<()>),
+    /// Another account is here, with a queue of its own.
+    Arrive,
 }
 
 /// A song that is here, playing or ready to.
@@ -230,6 +240,12 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
                 let _ = done.send(());
                 return;
             }
+            Ok(Some(Event::Leave(done))) => {
+                d.keep_place();
+                d.leave();
+                let _ = done.send(());
+            }
+            Ok(Some(Event::Arrive)) => d.remember(),
             Ok(None) => return,
             Err(_) => {}
         }
@@ -257,11 +273,18 @@ impl Desk {
             let d = &mut s.deck;
             if d.song.as_ref().map(|s| &s.id) != song.as_ref().map(|s| &s.id) {
                 // The light stays until the next song's is there.
-                d.lyrics = None;
+                (d.lyrics, d.lyrics_read) = (None, false);
             }
             (d.song, d.clock, d.length_ms, d.going) = (song, clock, length, self.going);
             (d.shuffled, d.repeat, d.volume, d.list) = (self.queue.shuffled(), self.queue.repeat, self.volume, self.list.clone());
         });
+    }
+
+    /// What comes after this song, for the window: only when it changed, as it is long.
+    fn show_next(&self) {
+        const MOST: usize = 100;
+        let next: Vec<Track> = self.queue.after().take(MOST).cloned().collect();
+        self.worker.change(|s| s.deck.next = Arc::new(next));
     }
 
     fn trouble(&self, what: String) {
@@ -286,7 +309,16 @@ impl Desk {
             }
         }
         self.show();
+        self.show_next();
         self.dress();
+    }
+
+    /// Nothing plays and nothing waits, as at a first start.
+    fn leave(&mut self) {
+        (self.on, self.next, self.coming, self.next_coming) = (None, None, None, None);
+        (self.queue, self.list, self.mix, self.from_ms) = (Queue::default(), None, false, 0);
+        (self.going, self.more_coming) = (Going::Not, false);
+        self.worker.change(|s| s.deck = Deck { volume: self.volume, ..Default::default() });
     }
 
     fn keep_queue(&self) {
@@ -419,6 +451,12 @@ impl Desk {
                     self.begin(self.going != Going::Not);
                 }
             }
+            Order::Jump(k) => {
+                self.fails = 0;
+                if self.queue.jump(k) {
+                    self.begin(true);
+                }
+            }
             Order::Previous => {
                 self.fails = 0;
                 if self.ms() > START_OVER_MS || !self.queue.go_back() {
@@ -477,6 +515,7 @@ impl Desk {
             self.next_coming = None;
         }
         self.show();
+        self.show_next();
     }
 
     /// A mix gets longer before it ends.
@@ -524,6 +563,7 @@ impl Desk {
             self.coming = None;
             self.touched();
         }
+        self.show_next();
         self.dress();
         self.keep_place();
     }
@@ -701,7 +741,10 @@ impl Desk {
             };
             let words = async {
                 let found = w.lyrics(&song).await.map(Arc::new);
-                set(&|d| d.lyrics.clone_from(&found));
+                set(&|d| {
+                    d.lyrics.clone_from(&found);
+                    d.lyrics_read = true;
+                });
             };
             let rating = async {
                 // Lists say it for their songs; a mix does not.

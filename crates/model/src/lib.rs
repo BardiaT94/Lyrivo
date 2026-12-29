@@ -165,6 +165,11 @@ pub struct Found {
 pub struct Account {
     pub name: String,
     pub premium: bool,
+    /// "@somebody", or the mail address: tells two accounts of one name apart.
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

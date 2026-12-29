@@ -104,6 +104,16 @@ impl<T: Clone> Queue<T> {
         true
     }
 
+    /// Goes on to the song `k` places after the next one, over those between.
+    pub fn jump(&mut self, k: usize) -> bool {
+        let there = self.at + 1 + k;
+        let ok = there < self.order.len();
+        if ok {
+            self.at = there;
+        }
+        ok
+    }
+
     pub fn go_back(&mut self) -> bool {
         if self.at > 0 {
             self.at -= 1;
@@ -247,5 +257,15 @@ mod tests {
         empty.insert(1);
         assert_eq!(empty.now(), Some(&1));
         assert!(empty.whole() && !Queue { order: vec![4], ..queue(2, 0) }.whole());
+    }
+
+    #[test]
+    fn a_song_further_down_can_be_picked() {
+        let mut q = Queue::default();
+        q.set(Arc::new(vec!["a", "b", "c", "d"]), Some(0), 0);
+        assert!(q.jump(1));
+        assert_eq!((q.now(), q.after().count()), (Some(&"c"), 1));
+        assert!(!q.jump(1));
+        assert_eq!(q.now(), Some(&"c"));
     }
 }

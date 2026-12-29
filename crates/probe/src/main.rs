@@ -8,7 +8,7 @@ use player::{Media, Player, Source, State};
 use ytm::YouTube;
 
 const HELP: &str = "\
-probe login | logout | account | playlists
+probe login | logout | account | playlists   (the first account of the app)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
 probe rating SONG
 probe stream SONG...                    the audio on offer, with times
@@ -46,7 +46,7 @@ async fn run(args: &[String], start: Instant) -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--segments") {
         yt.prefer_segments();
     }
-    let before = if anonymous { None } else { login::load()? };
+    let before = if anonymous { None } else { login::load("")? };
     yt.set_session(before.clone()).await;
     let result = command(&yt, &words, args, agreed, start, dirs.cache_dir()).await;
     // Google may have replaced cookies meanwhile, and wants the new ones next time.
@@ -54,7 +54,7 @@ async fn run(args: &[String], start: Instant) -> anyhow::Result<()> {
     if words.first() != Some(&"logout")
         && let Some(session) = after.filter(|a| Some(a) != before.as_ref())
     {
-        login::save(&session)?;
+        login::save("", &session)?;
     }
     result
 }
@@ -68,7 +68,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             println!("signed in");
         }
         ["logout"] => {
-            login::delete()?;
+            login::delete("")?;
             println!("signed out");
         }
         ["account"] => {

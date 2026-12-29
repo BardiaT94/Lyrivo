@@ -75,9 +75,17 @@ struct Runner {
     fault: Option<Fault>,
 }
 
+/// The icon for X11 and Windows. Wayland and macOS take it from how the app is installed.
+fn icon() -> Option<winit::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon/64.png")).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
 fn attributes(size: [f32; 2]) -> winit::window::WindowAttributes {
     let a = Window::default_attributes()
         .with_title("Lyrivo")
+        .with_window_icon(icon())
         .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
         .with_min_inner_size(winit::dpi::LogicalSize::new(760.0, 480.0))
         // macOS keeps its frame for the three buttons; the page is drawn under it.
@@ -374,5 +382,13 @@ impl ApplicationHandler<Duration> for Runner {
     /// Quit in the menu of macOS ends the program without asking the window.
     fn exiting(&mut self, el: &ActiveEventLoop) {
         self.close(el);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_has_an_icon() {
+        assert!(super::icon().is_some());
     }
 }

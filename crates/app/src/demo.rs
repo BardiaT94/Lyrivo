@@ -3,6 +3,7 @@
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries]
+//!        [--sheet words|next [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
@@ -27,6 +28,7 @@ use crate::light::Light;
 use crate::menus::Menu;
 use crate::pages::{Home, Look, Mix, Sheet};
 use crate::settings::Settings;
+use crate::sheet::Tab;
 use crate::theme::{Glass, mix};
 
 /// Title, artist, album, seconds, color, shape. As in the design.
@@ -61,6 +63,17 @@ const LINES: [(u32, &str, u32); 20] = [
     (170, "What the water wants to keep", 6),
     (176, "Was never mine to hold", 11),
 ];
+/// The third song's, which run from the right.
+const PERSIAN: [(u32, &str, u32); 8] = [
+    (10, "باران که می‌زند به کوچه", 6),
+    (17, "نام تو را صدا می‌کنم", 6),
+    (24, "چراغ خانه روشن است", 6),
+    (31, "و من هنوز در راهم", 7),
+    (46, "بگو که شب تمام می‌شود", 7),
+    (54, "بگو که صبح نزدیک است و پنجره‌ها دوباره باز می‌شوند", 9),
+    (64, "بگو که راه خانه را", 6),
+    (71, "هنوز یادم هست", 8),
+];
 const COVER: u16 = 288;
 const WARM: Duration = Duration::from_secs(2);
 
@@ -90,6 +103,11 @@ pub struct Demo {
     /// The menu to open: volume, song, pick or details.
     menu: String,
     open: Option<usize>,
+    /// The sheet over the page, and where in the song it is, in ms.
+    sheet: Option<Tab>,
+    at: Option<u64>,
+    /// The words scrolled by hand, in points.
+    free: Option<f32>,
     asked: bool,
     drawn: u32,
     checked: [usize; 3],
@@ -192,6 +210,9 @@ impl Demo {
                     }
                 }
                 "--menu" => d.menu = next(),
+                "--sheet" => d.sheet = Some(if next() == "next" { Tab::Next } else { Tab::Words }),
+                "--free" => d.free = next().parse().ok(),
+                "--at" => d.at = next().parse().ok(),
                 "--check" => d.check = true,
                 "--flat-out" => d.flat = true,
                 "--full" => d.full = true,
@@ -247,16 +268,17 @@ impl Demo {
             rating: None,
         };
         let line = |k: usize| {
-            let (at, words, long) = LINES[k];
+            let (at, words, long) = if n == 2 { PERSIAN[k] } else { LINES[k] };
             Line { start_ms: at * 1000, end_ms: (at + long) * 1000, text: words.into(), verse: k.is_multiple_of(4) }
         };
-        let lyrics = Lyrics { lines: (0..LINES.len()).map(line).collect(), timed: true, from: LyricsFrom::YouTube };
+        let lyrics = Lyrics { lines: (0..if n == 2 { PERSIAN.len() } else { LINES.len() }).map(line).collect(), timed: true, from: LyricsFrom::YouTube };
         Deck {
             song: Some(Arc::new(song)),
             going,
             clock,
             length_ms: s.3 as u64 * 1000,
-            lyrics: (n == 0).then(|| Arc::new(lyrics)),
+            lyrics: (n == 0 || n == 2).then(|| Arc::new(lyrics)),
+            lyrics_read: true,
             light: Some(Arc::new(Light::of(&cover(s.4, s.5)))),
             volume: 0.7,
             ..Default::default()
@@ -311,7 +333,7 @@ impl Demo {
                 Order::Repeat(r) => deck.repeat = r,
                 Order::Volume(v) => deck.volume = v,
                 // These come from pages the demo does not have.
-                Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::Rest { .. } | Order::After(_) => {}
+                Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::Jump(_) | Order::Rest { .. } | Order::After(_) => {}
             }
         }
         app.now = Arc::new(Snapshot { deck, ..(*app.now).clone() });
@@ -337,6 +359,15 @@ impl Demo {
         let ids = ["0", "2", "4"].map(str::to_owned).into();
         Snapshot {
             who: Who::Someone(Default::default()),
+            accounts: crate::accounts::Accounts {
+                now: String::new(),
+                all: [("", "Robin", true), ("2", "Sam", false)]
+                    .map(|(id, name, premium)| crate::accounts::Known {
+                        id: id.into(),
+                        account: model::Account { name: name.into(), premium, handle: format!("@{}", name.to_lowercase()), picture: None },
+                    })
+                    .into(),
+            },
             lists: vec![list("ours", "Ours"), list("quiet", "Quiet")].into(),
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
@@ -434,10 +465,16 @@ impl Demo {
             if let Some(v) = app.demo.volume {
                 app.ask(Command::Play(Order::Volume(v)));
             }
+            if let Some(tab) = app.demo.sheet {
+                (app.sheet.open, app.sheet.tab) = (true, tab);
+            }
             if !app.demo.real {
-                let clock = if app.demo.playing { Clock::Runs(88_000, Instant::now()) } else { Clock::Still(88_000) };
+                let ms = app.demo.at.unwrap_or(88_000);
+                let clock = if app.demo.playing { Clock::Runs(ms, Instant::now()) } else { Clock::Still(ms) };
                 let going = if app.demo.playing { Going::Yes } else { Going::Not };
-                app.now = Arc::new(Snapshot { deck: Self::deck(app.demo.song, clock, going), ..Self::lists() });
+                let lists = Self::lists();
+                let next = lists.home.recent.clone();
+                app.now = Arc::new(Snapshot { deck: Deck { next, ..Self::deck(app.demo.song, clock, going) }, ..lists });
                 for (k, s) in SONGS.iter().enumerate() {
                     app.pictures.put(ctx, &format!("made-up:{k}"), cover(s.4, s.5));
                 }
@@ -454,6 +491,11 @@ impl Demo {
         }
         if let Some((at, _)) = app.demo.then.first() {
             ctx.request_repaint_after(Duration::from_secs_f32((at - gone).max(0.01)));
+        }
+        if app.demo.drawn == 8
+            && let Some(to) = app.demo.free.take()
+        {
+            app.sheet.scrolled(to);
         }
         if !app.demo.menu.is_empty()
             && let Some(song) = app.now.deck.song.clone()

@@ -25,11 +25,13 @@ pub struct Rows<'a> {
     pub album: bool,
     /// At most so many of the songs are shown; all of them are played.
     pub most: usize,
+    /// They are what comes next: a click goes on to that song.
+    pub next: bool,
 }
 
 impl Default for Rows<'_> {
     fn default() -> Self {
-        Rows { list: None, shared: false, album: true, most: usize::MAX }
+        Rows { list: None, shared: false, album: true, most: usize::MAX, next: false }
     }
 }
 
@@ -46,7 +48,7 @@ impl App {
         for k in first..last {
             let r = Rect::from_min_size(pos2(at.x, at.y + k as f32 * ROW), vec2(width, ROW));
             if self.row(&ui, r, &songs[k], k, how) {
-                self.ask(Command::Play(Order::Play { songs: songs.clone(), at: Some(k), list: how.list.map(str::to_owned) }));
+                self.ask(Command::Play(if how.next { Order::Jump(k) } else { Order::Play { songs: songs.clone(), at: Some(k), list: how.list.map(str::to_owned) } }));
             }
         }
         all.bottom()

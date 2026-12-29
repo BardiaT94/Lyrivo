@@ -46,6 +46,7 @@ pub const MORE: Icon = Icon(
     "",
     "M3.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M10.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M17.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z",
 );
+pub const WORDS: Icon = Icon("M4 6h9M4 12h16M4 18h5", "");
 pub const BACK: Icon = Icon("M15 6l-6 6 6 6", "");
 pub const FORWARD: Icon = Icon("M9 6l6 6-6 6", "");
 pub const ARTIST: Icon = Icon("M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z M4.5 20c.8-4 3.8-6 7.5-6s6.700 2 7.500 6", "");
@@ -129,7 +130,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

@@ -16,11 +16,13 @@ pub struct Settings {
     /// One of `theme::ACCENTS`, or empty for the theme's own.
     pub accent: String,
     pub glass: Glass,
+    /// The words of a song light up as they are sung, and move.
+    pub moving: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "Catppuccin Mocha".into(), accent: "Peach".into(), glass: Glass::default() }
+        Settings { theme: "Catppuccin Mocha".into(), accent: "Peach".into(), glass: Glass::default(), moving: true }
     }
 }
 

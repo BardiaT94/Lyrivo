@@ -67,6 +67,8 @@ pub struct App {
     /// The pages before this one.
     pub back: Vec<Page>,
     pub search: crate::search::Typed,
+    /// The lyrics over the page.
+    pub sheet: crate::sheet::Sheet,
     /// Something played since the start: Home no longer offers to go on.
     pub sounded: bool,
     /// None in the demo.
@@ -122,6 +124,7 @@ impl App {
             page: Page::Home,
             back: vec![],
             search: Default::default(),
+            sheet: Default::default(),
             sounded: false,
             backend,
             now: Arc::default(),
@@ -366,6 +369,7 @@ impl App {
     /// Opens a page, and remembers this one.
     pub fn go(&mut self, page: Page) {
         const MOST: usize = 50;
+        self.sheet.open = false;
         if page == self.page {
             return;
         }
@@ -434,8 +438,13 @@ impl App {
     }
 
     fn page(&mut self, ui: &mut Ui, page: Rect) {
+        // What the sheet with the lyrics leaves of it.
+        let seen = self.sheet(ui, page);
+        if seen.height() < 1.0 {
+            return;
+        }
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page).id_salt("page"));
-        ui.set_clip_rect(page);
+        ui.set_clip_rect(seen);
         #[allow(unused_mut)]
         let mut area = egui::ScrollArea::vertical().id_salt(&self.page).auto_shrink(false);
         #[cfg(feature = "demo")]
@@ -526,6 +535,57 @@ impl App {
         self.rows(ui, pos2(at.x, y), width, "songs", &songs.tracks, Rows { list: Some(id), shared, ..Default::default() })
     }
 
+    /// Who is signed in here, one of them on; how to change to another, and how to leave.
+    fn accounts(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
+        const ROW: f32 = 60.0;
+        const FACE: f32 = 40.0;
+        let look = self.look;
+        let all = self.now.accounts.clone();
+        let on = |id: &str| matches!(self.now.who, Who::Someone(_)) && all.now == id;
+        let shown: Vec<_> = all.all.iter().map(|k| (k.clone(), on(&k.id))).collect();
+        let mut y = at.y;
+        for (k, on) in shown {
+            let r = Rect::from_min_size(pos2(at.x, y), vec2(width, ROW));
+            let ui = kit::part(ui, r, ("account", &k.id));
+            let face = Rect::from_min_size(pos2(at.x, r.center().y - FACE / 2.0), vec2(FACE, FACE));
+            kit::fill(ui.painter(), face, FACE / 2.0, look.accent.gamma_multiply(0.30));
+            let first: String = k.account.name.chars().take(1).collect();
+            ui.painter().text(face.center(), Align2::CENTER_CENTER, first.to_uppercase(), fonts::semi(16.0), look.text);
+            if k.account.picture.is_some() {
+                self.cover(&ui, face, FACE / 2.0, k.account.picture.as_deref());
+            }
+            let mut right = r.right() - 92.0;
+            if kit::button(&ui, &look, Rect::from_min_size(pos2(right, r.center().y - 19.0), vec2(92.0, 38.0)), "Sign out", false) {
+                self.ask(Command::SignOut(k.id.clone()));
+            }
+            if !on {
+                right -= 90.0;
+                if kit::button(&ui, &look, Rect::from_min_size(pos2(right, r.center().y - 19.0), vec2(82.0, 38.0)), "Switch", true) {
+                    self.ask(Command::Switch(k.id.clone()));
+                    self.back.clear();
+                }
+            }
+            let x = face.right() + 14.0;
+            let plan = if k.account.premium { "YouTube Premium" } else { "Without Premium" };
+            let mut about = if k.account.handle.is_empty() { plan.to_owned() } else { format!("{}, {plan}", k.account.handle) };
+            if on && all.all.len() > 1 {
+                about.push_str(", listening now");
+            }
+            kit::line(ui.painter(), pos2(x, r.center().y - 10.0), right - x - 14.0, &k.account.name, fonts::semi(14.0), look.text);
+            kit::line(ui.painter(), pos2(x, r.center().y + 10.0), right - x - 14.0, &about, fonts::body(12.5), look.sub);
+            y += ROW;
+        }
+        if self.now.adding || self.now.who == Who::SigningIn {
+            return self.note(ui, pos2(at.x, y + 14.0), width, "Google's page is open in its own window. Sign in there, or close it to leave everything as it is.");
+        }
+        let name = if all.all.is_empty() { "Sign in with Google" } else { "Use another account" };
+        let wide = kit::chip_size(ui, name).x + 16.0;
+        if kit::button(ui, &look, Rect::from_min_size(pos2(at.x, y + 10.0), vec2(wide, 40.0)), name, all.all.is_empty()) {
+            self.ask(Command::SignIn);
+        }
+        y + 50.0
+    }
+
     fn settings_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
         let look = self.look;
         let ctx = ui.ctx().clone();
@@ -550,6 +610,13 @@ impl App {
         let (_, picked) = kit::segments(ui, &look, "glass", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &Glass::ALL.map(|g| g.1), now);
         if let Some(k) = picked {
             self.change(&ctx, |s| s.glass = Glass::ALL[k].0);
+        }
+        y += 56.0;
+
+        option(ui, y, "Moving lyrics", "Words light up as they are sung");
+        let (_, picked) = kit::segments(ui, &look, "moving", (Align2::RIGHT_TOP, pos2(at.x + width, y + 8.0)), &["On", "Off"], !self.settings.moving as usize);
+        if let Some(k) = picked {
+            self.change(&ctx, |s| s.moving = k == 0);
         }
         y += 56.0;
 
@@ -580,17 +647,8 @@ impl App {
         }
         y += if beside { 56.0 } else { 60.0 + 15usize.div_ceil(in_row) as f32 * 36.0 };
 
-        if let Who::Someone(a) = &self.now.who {
-            y = heading(ui, y, "Account");
-            let plan = if a.premium { "YouTube Premium" } else { "Without Premium" };
-            option(ui, y, if a.name.is_empty() { "Signed in" } else { &a.name }, plan);
-            if kit::button(ui, &look, Rect::from_min_size(pos2(at.x + width - 104.0, y + 9.0), vec2(104.0, 38.0)), "Sign out", false) {
-                self.ask(Command::SignOut);
-                self.go(Page::Home);
-                self.back.clear();
-            }
-            y += 56.0;
-        }
+        y = heading(ui, y, "Account");
+        y = self.accounts(ui, pos2(at.x, y), width);
 
         y = heading(ui, y, "Theme");
         let (r, picked) = kit::segments(ui, &look, "dark", (Align2::LEFT_TOP, pos2(at.x, y)), &["Dark", "Light"], !self.dark as usize);

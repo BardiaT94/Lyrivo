@@ -1,5 +1,6 @@
 //! Lyrivo, the app.
 
+mod accounts;
 mod app;
 mod backend;
 mod artist;
@@ -23,6 +24,7 @@ mod pictures;
 mod rows;
 mod search;
 mod settings;
+mod sheet;
 mod theme;
 mod themes;
 mod verses;

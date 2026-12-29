@@ -51,25 +51,28 @@ fn forget(profile: &Path) {
     }
 }
 
-fn entry() -> anyhow::Result<keyring::Entry> {
-    // Tests keep out of the real entry.
-    Ok(keyring::Entry::new(SERVICE, if cfg!(test) { "test" } else { ENTRY })?)
+/// One entry for each account: some systems take only a few kilobytes in one. The first
+/// account's has no id behind it.
+fn entry(account: &str) -> anyhow::Result<keyring::Entry> {
+    // Tests keep out of the real entries.
+    let name = if cfg!(test) { "test" } else { ENTRY };
+    Ok(keyring::Entry::new(SERVICE, format!("{name} {account}").trim_end())?)
 }
 
-pub fn load() -> anyhow::Result<Option<Session>> {
-    match entry()?.get_password() {
+pub fn load(account: &str) -> anyhow::Result<Option<Session>> {
+    match entry(account)?.get_password() {
         Ok(s) => Ok(serde_json::from_str(&s).ok()),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e).context("the system keyring did not answer"),
     }
 }
 
-pub fn save(session: &Session) -> anyhow::Result<()> {
-    entry()?.set_password(&serde_json::to_string(session)?).context("the system keyring did not take the session")
+pub fn save(account: &str, session: &Session) -> anyhow::Result<()> {
+    entry(account)?.set_password(&serde_json::to_string(session)?).context("the system keyring did not take the session")
 }
 
-pub fn delete() -> anyhow::Result<()> {
-    match entry()?.delete_credential() {
+pub fn delete(account: &str) -> anyhow::Result<()> {
+    match entry(account)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),
     }
@@ -85,10 +88,10 @@ mod tests {
     fn a_session_survives_the_keyring() {
         let json = r#"{"cookie":"SAPISID=made-up","index":0,"page_id":null,"visitor":null}"#;
         let session: Session = serde_json::from_str(json).unwrap();
-        save(&session).unwrap();
-        let back = load().unwrap();
-        delete().unwrap();
-        assert!(back == Some(session));
-        assert!(load().unwrap().is_none());
+        save("2", &session).unwrap();
+        let (back, other) = (load("2").unwrap(), load("").unwrap());
+        delete("2").unwrap();
+        assert!(back == Some(session) && other.is_none());
+        assert!(load("2").unwrap().is_none());
     }
 }
