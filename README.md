@@ -39,7 +39,7 @@ cargo build --release
 target/release/probe
 ```
 
-The app itself, `target/release/lyrivo`, shows your playlists and plays them. To look at the window without an
+The app itself, `target/release/lyrivo`, shows your playlists, plays them, starts mixes and changes your lists. To look at the window without an
 account, with made-up songs in it:
 
 ```sh

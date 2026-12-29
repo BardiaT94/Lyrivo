@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use model::{Added, Line, Person, Link, Playlist, Track};
+use model::{Added, Line, Person, Rating, Link, Playlist, Track};
 use serde_json::Value;
 
 pub(crate) type Page = (Vec<Track>, Option<String>);
@@ -83,6 +83,7 @@ fn row(r: &Value) -> Option<Track> {
         cover: cover(&r["thumbnail"]["musicThumbnailRenderer"]),
         set_id: data["playlistSetVideoId"].as_str().map(str::to_owned),
         added: added(r),
+        rating: rating(&r["menu"], id),
         duration_s: text(&r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]).as_deref().and_then(duration),
         ..Default::default()
     };
@@ -93,6 +94,27 @@ fn row(r: &Value) -> Option<Track> {
         track.artists.extend(cols.get(1).and_then(|c| unlinked_artist(arr(&c["runs"]))));
     }
     Some(track)
+}
+
+/// The account's rating of a song, in anything that has its like button.
+pub(crate) fn rating(v: &Value, song: &str) -> Option<Rating> {
+    let buttons = find_all(v, "likeButtonRenderer");
+    let ours = buttons.iter().find(|b| {
+        let target = |b: &Value| b["target"]["videoId"].as_str() == Some(song);
+        target(b) || arr(&b["serviceEndpoints"]).iter().any(|e| target(&e["likeEndpoint"]))
+    })?;
+    match ours["likeStatus"].as_str()? {
+        "LIKE" => Some(Rating::Like),
+        "DISLIKE" => Some(Rating::Dislike),
+        "INDIFFERENT" => Some(Rating::None),
+        _ => None,
+    }
+}
+
+/// The new entry's own id, in the answer to an added song. `None`: it was there already.
+pub(crate) fn added_entry(v: &Value) -> Option<String> {
+    let data = |r: &Value| Some(r["playlistEditVideoAddedResultData"]["setVideoId"].as_str()?.to_owned());
+    arr(&v["playlistEditResults"]).iter().find_map(data)
 }
 
 /// When a playlist's row came into it, and by whom.
@@ -246,6 +268,7 @@ fn cards(items: &[Value]) -> Vec<Playlist> {
                 title: text(&r["title"])?,
                 subtitle: text(&r["subtitle"]).unwrap_or_default(),
                 cover: cover(&r["thumbnailRenderer"]["musicThumbnailRenderer"]),
+                own: !find_all(&r["menu"], "playlistEditorEndpoint").is_empty(),
             })
         })
         .collect()
@@ -338,6 +361,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_ratings_and_new_entries() {
+        let button = |song: &str, status: &str| json!({"menuRenderer": {"topLevelButtons": [{"likeButtonRenderer": {"likeStatus": status,
+            "serviceEndpoints": [{"likeEndpoint": {"status": "LIKE", "target": {"videoId": song}}}]}}]}});
+        assert_eq!(rating(&button("a", "LIKE"), "a"), Some(Rating::Like));
+        assert_eq!(rating(&button("a", "INDIFFERENT"), "a"), Some(Rating::None));
+        assert_eq!(rating(&button("b", "DISLIKE"), "a"), None);
+        assert_eq!(rating(&json!({}), "a"), None);
+        let answer = json!({"status": "STATUS_SUCCEEDED", "playlistEditResults": [{"playlistEditVideoAddedResultData": {"videoId": "a", "setVideoId": "S1"}}]});
+        assert_eq!(added_entry(&answer).as_deref(), Some("S1"));
+        assert_eq!(added_entry(&json!({"status": "STATUS_SUCCEEDED"})), None);
+    }
+
+    #[test]
     fn an_unlinked_artist_still_has_a_name() {
         let line = json!([{"text": "Video"}, {"text": " • "}, {"text": "Some Band"}, {"text": " • "}, {"text": "4:00"}]);
         assert_eq!(unlinked_artist(arr(&line)).unwrap().name, "Some Band");
@@ -363,12 +399,14 @@ mod tests {
     #[test]
     fn reads_the_library_without_the_new_playlist_card() {
         let card = json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Road"}]}, "subtitle": {"runs": [{"text": "12 songs"}]},
-            "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1"}}}});
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1"}},
+            "menu": {"menuRenderer": {"items": [{"menuNavigationItemRenderer": {"navigationEndpoint": {"playlistEditorEndpoint": {}}}}]}}}});
         let new = json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "New playlist"}]}, "navigationEndpoint": {"createPlaylistEndpoint": {}}}});
         let v = json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
             {"gridRenderer": {"items": [new, card], "continuations": [{"nextContinuationData": {"continuation": "T"}}]}}]}}}}]}}});
         let (lists, token) = library(&v);
         assert_eq!((lists.len(), lists[0].id.as_str(), lists[0].title.as_str(), token.as_deref()), (1, "PL1", "Road", Some("T")));
+        assert!(lists[0].own);
     }
 
     #[test]

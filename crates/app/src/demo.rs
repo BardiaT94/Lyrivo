@@ -1,7 +1,7 @@
 //! Made-up songs, and the measuring. Only in builds with the `demo` feature.
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page settings] [--song N]
-//!        [--real [--open N [--start N]] [--volume 0.5]] [--menu]
+//!        [--real [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
@@ -13,15 +13,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, ColorImage, Context};
-use model::{Line, Link, Lyrics, LyricsFrom, Track};
+use egui::{Color32, ColorImage, Context, Rect, vec2};
+use model::{Added, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Track};
 use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
-use crate::backend::{Command, Snapshot};
+use crate::backend::{Command, Reading, Snapshot, Songs, Who};
 use crate::deck::{Clock, Deck, Going, Order};
+use crate::edits::{AddList, Edit, Undo};
 use crate::icons;
 use crate::light::Light;
+use crate::menus::Menu;
 use crate::settings::Settings;
 use crate::theme::{Glass, mix};
 
@@ -75,8 +77,8 @@ pub struct Demo {
     pub check: bool,
     /// With the account and the network, as without the demo.
     pub real: bool,
-    /// With the volume's menu open.
-    menu: bool,
+    /// The menu to open: volume, song, pick or details.
+    menu: String,
     open: Option<usize>,
     checked: [usize; 3],
     playing: bool,
@@ -86,7 +88,7 @@ pub struct Demo {
     start: Option<usize>,
     volume: Option<f32>,
     /// What to press, and after how many seconds.
-    then: Vec<(f32, Order)>,
+    then: Vec<(f32, Command)>,
     scroll: bool,
     longest: f32,
     seconds: Option<f64>,
@@ -142,18 +144,26 @@ impl Demo {
                     for step in next().split(',') {
                         let mut w = step.split(':');
                         let (at, what, n) = (w.next().and_then(|t| t.parse().ok()), w.next(), w.next().and_then(|n| n.parse().ok()));
+                        // The song that is on, for the orders that need one.
+                        let edit = |e| Command::Edit(e);
                         let order = match what {
-                            Some("next") => Order::Next,
-                            Some("previous") => Order::Previous,
-                            Some("toggle") => Order::Toggle,
-                            Some("shuffle") => Order::Shuffle(true),
-                            Some("seek") => Order::Seek(n.unwrap_or(0) * 1000),
+                            Some("add") => edit(Edit::Add { list: String::new(), song: Track::default() }),
+                            Some("out") => edit(Edit::TakeOut { list: String::new(), song: String::new() }),
+                            Some("undo") => edit(Edit::Undo(Undo::Keep(0))),
+                            Some("here") => edit(Edit::AddHere(n.unwrap_or(0).to_string())),
+                            Some("mix") => Command::Mix(Track::default()),
+                            Some("mixlist") => Command::MixList(String::new()),
+                            Some("next") => Command::Play(Order::Next),
+                            Some("previous") => Command::Play(Order::Previous),
+                            Some("toggle") => Command::Play(Order::Toggle),
+                            Some("shuffle") => Command::Play(Order::Shuffle(true)),
+                            Some("seek") => Command::Play(Order::Seek(n.unwrap_or(0) * 1000)),
                             _ => continue,
                         };
                         d.then.extend(at.map(|t| (t, order)));
                     }
                 }
-                "--menu" => d.menu = true,
+                "--menu" => d.menu = next(),
                 "--check" => d.check = true,
                 "--flat-out" => d.flat = true,
                 "--full" => d.full = true,
@@ -198,6 +208,7 @@ impl Demo {
             cover: Some(format!("made-up:{n}")),
             set_id: None,
             added: Default::default(),
+            rating: None,
         };
         let line = |k: usize| {
             let (at, words, long) = LINES[k];
@@ -213,6 +224,24 @@ impl Demo {
             light: Some(Arc::new(Light::of(&cover(s.4, s.5)))),
             volume: 0.7,
             ..Default::default()
+        }
+    }
+
+    /// What `--do` leaves open: the song that is on, the list for one click, the last Undo.
+    fn filled(app: &App, c: Command) -> Command {
+        let song = app.now.deck.song.as_deref().cloned().unwrap_or_default();
+        let list = app.now.add_list.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+        match c {
+            Command::Mix(_) => Command::Mix(song),
+            Command::MixList(_) => Command::MixList(app.now.lists.last().map(|l| l.id.clone()).unwrap_or_default()),
+            Command::Edit(Edit::Add { .. }) => Command::Edit(Edit::Add { list, song }),
+            Command::Edit(Edit::TakeOut { .. }) => Command::Edit(Edit::TakeOut { list, song: song.id }),
+            Command::Edit(Edit::AddHere(n)) => {
+                let list = n.parse().ok().and_then(|n: usize| app.now.lists.get(n));
+                Command::Edit(Edit::AddHere(list.map(|l| l.id.clone()).unwrap_or_default()))
+            }
+            Command::Edit(Edit::Undo(u)) => Command::Edit(Edit::Undo(app.now.news.as_ref().and_then(|n| n.undo.clone()).unwrap_or(u))),
+            other => other,
         }
     }
 
@@ -239,16 +268,44 @@ impl Demo {
                 Order::Shuffle(on) => deck.shuffled = on,
                 Order::Repeat(r) => deck.repeat = r,
                 Order::Volume(v) => deck.volume = v,
-                Order::Play { .. } => {}
+                // These come from pages the demo does not have.
+                Order::Play { .. } | Order::Alone(_) | Order::Follow { .. } | Order::Mix(_) | Order::After(_) => {}
             }
         }
-        app.now = Arc::new(Snapshot { deck, ..Default::default() });
+        app.now = Arc::new(Snapshot { deck, ..(*app.now).clone() });
+    }
+
+    /// Two playlists of the made-up songs, the first one shared and with the songs' days.
+    fn lists() -> Snapshot {
+        let who = |name: &str| Some(Arc::new(Person { id: name.into(), name: name.into(), picture: None }));
+        let song = |k: usize| {
+            let song = Self::deck(k % SONGS.len(), Clock::default(), Going::Not).song.expect("the demo's deck has a song");
+            let at = Some(1_798_400_000 - k as u64 * 90_000);
+            Track { added: Added { at, by: who(if k % 4 == 1 { "Sam" } else { "Robin" }) }, ..(*song).clone() }
+        };
+        let list = |id: &str, title: &str| Playlist {
+            id: id.into(),
+            title: title.into(),
+            subtitle: "24 songs".into(),
+            cover: Some(format!("made-up:{}", id.len() % SONGS.len())),
+            own: true,
+        };
+        let tracks: Vec<Track> = (0..24).map(song).collect();
+        let songs = Songs { title: "Ours".into(), total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
+        let ids = ["0", "2", "4"].map(str::to_owned).into();
+        Snapshot {
+            who: Who::Someone(Default::default()),
+            lists: vec![list("ours", "Ours"), list("quiet", "Quiet")].into(),
+            songs: [("ours".to_owned(), songs)].into(),
+            add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
+            ratings: Arc::new([("0".to_owned(), Rating::Like)].into()),
+            ..Default::default()
+        }
     }
 
     pub fn frame(app: &mut App, ctx: &Context) {
         if app.demo.started.is_none() {
             app.demo.started = Some(Instant::now());
-            app.volume = app.demo.menu;
             if app.demo.full {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
@@ -261,7 +318,7 @@ impl Demo {
             if !app.demo.real {
                 let clock = if app.demo.playing { Clock::Runs(88_000, Instant::now()) } else { Clock::Still(88_000) };
                 let going = if app.demo.playing { Going::Yes } else { Going::Not };
-                app.now = Arc::new(Snapshot { deck: Self::deck(app.demo.song, clock, going), ..Default::default() });
+                app.now = Arc::new(Snapshot { deck: Self::deck(app.demo.song, clock, going), ..Self::lists() });
                 for (k, s) in SONGS.iter().enumerate() {
                     app.pictures.put(ctx, &format!("made-up:{k}"), cover(s.4, s.5));
                 }
@@ -270,11 +327,24 @@ impl Demo {
         let gone = app.demo.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
         while let Some((_, o)) = app.demo.then.first().filter(|s| s.0 <= gone).cloned() {
             app.demo.then.remove(0);
-            println!("{gone:5.1} s: {o:?}, at {} ms", app.now.deck.clock.ms());
-            app.ask(Command::Play(o));
+            let o = Self::filled(app, o);
+            println!("{gone:5.1} s: {}, at {} ms", format!("{o:?}").chars().take(60).collect::<String>(), app.now.deck.clock.ms());
+            app.ask(o);
         }
         if let Some((at, _)) = app.demo.then.first() {
             ctx.request_repaint_after(Duration::from_secs_f32((at - gone).max(0.01)));
+        }
+        if !app.demo.menu.is_empty()
+            && let Some(song) = app.now.deck.song.clone()
+        {
+            let what = match std::mem::take(&mut app.demo.menu).as_str() {
+                "volume" => Menu::Volume,
+                "pick" => Menu::Pick(song),
+                "details" => Menu::Details(song),
+                _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()) },
+            };
+            let corner = ctx.content_rect().right_bottom();
+            app.open_menu(what, Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0)));
         }
         Self::obey(app);
         // The Nth song of the page, as soon as it is there.

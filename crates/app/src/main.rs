@@ -5,6 +5,7 @@ mod backend;
 mod bar;
 mod damage;
 mod deck;
+mod edits;
 #[cfg(feature = "demo")]
 mod demo;
 mod fonts;
@@ -13,6 +14,7 @@ mod icons;
 mod kit;
 mod light;
 mod memory;
+mod menus;
 mod pictures;
 mod settings;
 mod theme;

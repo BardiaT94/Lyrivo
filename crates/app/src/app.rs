@@ -8,7 +8,9 @@ use egui::{Align2, Color32, Context, CursorIcon, Rect, Sense, Ui, ViewportComman
 use crate::backend::{Backend, Command, Folders, Reading, Snapshot, Who};
 use crate::deck::{Going, Order};
 use crate::glass::{self, Baked, Kept, Pane, Plate, Rim, Room};
+use crate::edits::Edit;
 use crate::icons::{self, Icon};
+use crate::menus::Menu;
 use crate::kit;
 use crate::light::{Light, toward};
 use crate::pictures::Pictures;
@@ -62,12 +64,10 @@ pub struct App {
     room: Kept<Room>,
     pub panes: [Kept<Pane>; 2],
     pub ctx: Context,
-    /// The volume's menu is open.
-    pub volume: bool,
-    /// Words at the bottom of the page, until this time.
-    pub said: Option<(String, f64)>,
-    /// The last trouble that was shown.
-    pub trouble: u64,
+    pub menu: Option<crate::menus::Open>,
+    pub said: Option<crate::bar::Said>,
+    /// The number of the last news that was shown.
+    pub heard: u64,
     /// Settings: which themes are listed, and the name being looked for.
     dark: bool,
     wanted: String,
@@ -109,9 +109,9 @@ impl App {
             room: Kept::default(),
             panes: Default::default(),
             ctx: ctx.clone(),
-            volume: false,
+            menu: None,
             said: None,
-            trouble: 0,
+            heard: 0,
             dark: look.dark,
             wanted: String::new(),
             #[cfg(feature = "demo")]
@@ -176,6 +176,7 @@ impl App {
                 self.bar(ui, all, bar);
             });
         self.toast(all, page);
+        self.menu(all);
     }
 
     /// Called with the finished picture, before it is shown.
@@ -313,7 +314,11 @@ impl App {
                 kit::fill(ui.painter(), r, 14.0, back);
                 let cover = Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(38.0, 38.0));
                 self.cover(ui, cover, 9.0, l.cover.as_deref());
-                let (x, w) = (cover.right() + 10.0, r.width() - 66.0);
+                let pinned = self.now.add_list.as_ref().is_some_and(|a| a.id == l.id);
+                let (x, w) = (cover.right() + 10.0, r.width() - 66.0 - if pinned { 28.0 } else { 0.0 });
+                if pinned {
+                    kit::icon(ui.painter(), icons::PIN, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                }
                 kit::line(ui.painter(), pos2(x, r.top() + 17.0), w, &l.title, fonts::semi(14.0), look.text);
                 let read = self.now.songs.get(&l.id).filter(|s| s.reading == Reading::No).map(|s| s.tracks.len());
                 kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &about(&l.subtitle, read), fonts::body(12.5), look.sub);
@@ -436,6 +441,9 @@ impl App {
             (Reading::Yes, 0) => "Reading the songs".to_owned(),
             (Reading::Failed(_), 0) => about(list.as_ref().map_or("", |l| &l.subtitle), None),
             _ if here < total => format!("{} of {} songs so far", kit::thousands(here), kit::thousands(total)),
+            _ if here > 0 && room > 330.0 && self.now.add_list.as_ref().is_some_and(|a| a.id == id) => {
+                format!("{} songs. One click on Add puts songs here.", kit::thousands(here))
+            }
             _ if here == 1 => "1 song".to_owned(),
             _ => format!("{} songs", kit::thousands(here)),
         };
@@ -444,15 +452,28 @@ impl App {
         let mut y = at.y + COVER + 22.0;
         if here > 0 {
             let play = |at| Command::Play(Order::Play { songs: songs.tracks.clone(), at, list: Some(id.to_owned()) });
-            let top = under + 24.0;
-            let (r, pressed) = kit::icon_button(ui, &look, pos2(x, top), icons::PLAY, "Play", true);
-            if pressed {
-                self.ask(play(Some(0)));
+            let mut buttons = vec![(icons::PLAY, "Play"), (icons::SHUFFLE, "Shuffle"), (icons::MIX, "Start mix")];
+            let own = list.as_ref().is_some_and(|l| l.own);
+            if own && self.now.add_list.as_ref().is_none_or(|a| a.id != id) {
+                buttons.push((icons::PIN, "Make this my Add list"));
             }
-            if kit::icon_button(ui, &look, pos2(r.right() + 10.0, top), icons::SHUFFLE, "Shuffle", false).1 {
-                self.ask(play(None));
+            let mut spot = pos2(x, under + 24.0);
+            for (icon, name) in buttons {
+                if spot.x > x && spot.x + kit::icon_button_width(ui, name) > at.x + width {
+                    spot = pos2(x, spot.y + 52.0);
+                }
+                let (r, pressed) = kit::icon_button(ui, &look, spot, icon, name, name == "Play");
+                spot.x = r.right() + 10.0;
+                if pressed {
+                    match name {
+                        "Play" => self.ask(play(Some(0))),
+                        "Shuffle" => self.ask(play(None)),
+                        "Start mix" => self.ask(Command::MixList(id.to_owned())),
+                        _ => self.edit(Edit::AddHere(id.to_owned())),
+                    }
+                }
             }
-            y = y.max(top + 44.0 + 22.0);
+            y = y.max(spot.y + 44.0 + 22.0);
         }
         if let Reading::Failed(why) = &songs.reading {
             let r = Rect::from_min_size(pos2(at.x + width - 110.0, y), vec2(110.0, 38.0));
@@ -473,7 +494,7 @@ impl App {
         let last = (((seen.bottom() - y) / ROW).ceil().max(0.0) as usize).min(here);
         for k in first..last {
             let r = Rect::from_min_size(pos2(at.x, y + k as f32 * ROW), vec2(width, ROW));
-            if self.row(ui, r, &songs.tracks[k], k, shared) {
+            if self.row(ui, r, &songs.tracks[k], k, shared, id) {
                 self.ask(Command::Play(Order::Play { songs: songs.tracks.clone(), at: Some(k), list: Some(id.to_owned()) }));
             }
         }
@@ -482,7 +503,7 @@ impl App {
 
     /// One song. Its cover plays it, and so does a double click anywhere on it; `true` when
     /// somebody did that.
-    fn row(&mut self, ui: &Ui, r: Rect, t: &model::Track, k: usize, shared: bool) -> bool {
+    fn row(&mut self, ui: &Ui, r: Rect, t: &model::Track, k: usize, shared: bool, list: &str) -> bool {
         let look = self.look;
         let now = self.now.clone();
         let on = now.deck.song.as_ref().is_some_and(|s| s.id == t.id);
@@ -508,9 +529,35 @@ impl App {
         }
         let x = cover.right() + 14.0;
         let mut end = r.right() - 12.0 - 48.0 - 14.0;
-        if shared {
+        // Mix, Add and the menu; in a narrow window the menu has the mix.
+        let narrow = end - x < 420.0;
+        let mut spot = pos2(end - 19.0, mid);
+        let song = || Arc::new(t.clone());
+        let anchor = |c| Rect::from_center_size(c, vec2(38.0, 38.0));
+        if kit::round(ui, &look, spot, icons::MORE, ("more", k), "More", false, look.sub).clicked() {
+            self.open_menu(Menu::Song { song: song(), list: Some(list.to_owned()) }, anchor(spot));
+        }
+        spot.x -= 40.0;
+        let has = self.in_add_list(&t.id);
+        let name = match &now.add_list {
+            Some(a) if has => format!("In {}. Click to take it out", a.title),
+            Some(a) => format!("Add to {}", a.title),
+            None => "Add to a playlist".into(),
+        };
+        let (icon, color) = if has { (icons::ADDED, look.accent_text) } else { (icons::ADD, look.sub) };
+        if kit::round(ui, &look, spot, icon, ("add", k), &name, false, color).clicked() {
+            self.add_click(&song(), anchor(spot));
+        }
+        if !narrow {
+            spot.x -= 40.0;
+            if kit::round(ui, &look, spot, icons::MIX, ("mix", k), "Start mix", false, look.sub).clicked() {
+                self.ask(Command::Mix(t.clone()));
+            }
+        }
+        end = spot.x - 19.0 - 14.0;
+        if shared && !narrow {
             // A face and the day; where there is little room, the face alone.
-            let width = if end - x > 640.0 { 122.0 } else { 24.0 };
+            let width = if end - x > 540.0 { 122.0 } else { 24.0 };
             let place = Rect::from_min_max(pos2(end - width, r.top()), pos2(end, r.bottom()));
             self.added(ui, place, &t.added, k);
             end -= width + 14.0;
@@ -518,9 +565,9 @@ impl App {
         let p = ui.painter();
         let room = end - x;
         // The album has a column of its own where there is room for it.
-        let wide = room > 520.0;
+        let wide = room > 440.0;
         let name = if wide { (room - 14.0) * 1.3 / 2.3 } else { room };
-        kit::line(p, pos2(x, mid - 10.0), name, &t.title, fonts::semi(14.0), look.text);
+        kit::name(ui, &whole, pos2(x, mid - 10.0), name, &t.title, fonts::semi(14.0), look.text);
         kit::line(p, pos2(x, mid + 10.0), name, &t.artist_names(), fonts::body(14.0), look.sub);
         if let Some(a) = t.album.as_ref().filter(|_| wide) {
             kit::line(p, pos2(x + name + 14.0, mid), room - name - 14.0, &a.name, fonts::body(14.0), look.sub);

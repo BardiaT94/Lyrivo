@@ -59,6 +59,7 @@ pub struct Rules {
     pub search_songs: String,
     pub search_videos: String,
     pub mix_prefix: String,
+    pub mix_list_prefix: String,
     pub mix_params: String,
     #[serde(skip)]
     pub solver_lib: String,

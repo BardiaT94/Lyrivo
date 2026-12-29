@@ -91,6 +91,8 @@ pub struct Look {
     pub sub: Color32,
     /// Lines, dots and light fills.
     pub accent: Color32,
+    /// The accent where it has to be seen on a panel: the line of the song, a slider.
+    pub mark: Color32,
     /// The accent as a color for icons and words.
     pub accent_text: Color32,
     /// Filled buttons, with `ink` on them.
@@ -116,6 +118,14 @@ impl Look {
         let text = (0..=20).map(|k| mix(p.text, end, k as f32 * 0.05)).find(reads).unwrap_or(end);
         let quiet = if p.dark { 0.55 } else { 0.45 };
         let sub = (0..=20).map(|k| mix(text, p.text_dim, quiet * (1.0 - k as f32 * 0.05))).find(reads).unwrap_or(text);
+        // Pale accents disappear on light panels: closer to the text until they do not.
+        let toward_text = |from: Color32, goal: f32| {
+            let seen = |c: &Color32| [crust, p.bg, p.panel].iter().all(|b| contrast(*c, *b) >= goal);
+            (0..=20).map(|k| mix(from, text, k as f32 * 0.05)).find(seen).unwrap_or(text)
+        };
+        let mark = toward_text(accent, 3.0);
+        let start = if p.dark { mix(accent, Color32::WHITE, 0.2) } else { mix(text, accent, 0.45) };
+        let accent_text = toward_text(start, TEXT_CONTRAST + 0.1);
         Look {
             dark: p.dark,
             crust,
@@ -124,7 +134,8 @@ impl Look {
             text,
             sub,
             accent,
-            accent_text: if p.dark { mix(accent, Color32::WHITE, 0.2) } else { mix(text, accent, 0.45) },
+            mark,
+            accent_text,
             fill,
             ink,
         }
@@ -248,11 +259,16 @@ mod tests {
                 ("quiet text on the side", l.sub, l.crust),
                 ("quiet text on the bar", l.sub, l.mantle),
                 ("ink on a filled button", l.ink, l.fill),
+                ("the accent as text on the page", l.accent_text, l.base),
+                ("the accent as text on the bar", l.accent_text, l.mantle),
             ] {
                 let c = contrast(a, b);
                 if c < TEXT_CONTRAST {
                     bad.push(format!("{name}: {what} {c:.2}"));
                 }
+            }
+            if contrast(l.mark, l.mantle) < 3.0 {
+                bad.push(format!("{name}: the line of the song"));
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));

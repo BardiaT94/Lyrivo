@@ -10,6 +10,7 @@ use ytm::YouTube;
 const HELP: &str = "\
 probe login | logout | account | playlists
 probe playlist ID | search WORDS | videos WORDS | mix SONG
+probe rating SONG
 probe stream SONG...                    the audio on offer, with times
 (--segments: as where YouTube cuts files off; --anonymous: without your account)
 probe play SONG [--volume 0.3] [--seconds N] [--seek S]
@@ -99,6 +100,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             print(&tracks);
             println!("{} songs in {:?}", tracks.len(), t.elapsed());
         }
+        ["rating", song] => println!("{:?}", yt.rating(song).await?),
         ["solver"] => {
             for _ in 0..2 {
                 let t = Instant::now();
@@ -146,8 +148,10 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
         }
         ["add", playlist, song] => {
             consent()?;
-            yt.add_to_playlist(playlist, song).await?;
-            println!("added");
+            match yt.add_to_playlist(playlist, song).await? {
+                Some(entry) => println!("added as {entry}"),
+                None => println!("it was there already"),
+            }
         }
         ["remove", playlist, song] => {
             consent()?;

@@ -131,7 +131,7 @@ pub fn line(ui: &Ui, p: &Painter, look: &Look, rect: Rect, lyrics: Option<&Lyric
     }
     let played = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(done, rect.bottom())).intersect(p.clip_rect()));
     for s in &shapes[..=now] {
-        played.rect_filled(*s, CornerRadius::same((s.height() / 2.0).ceil() as u8), look.accent);
+        played.rect_filled(*s, CornerRadius::same((s.height() / 2.0).ceil() as u8), look.mark);
     }
     kit::focus(ui, look, &r, 8.0);
 

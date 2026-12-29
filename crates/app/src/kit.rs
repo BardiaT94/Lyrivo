@@ -46,9 +46,36 @@ pub fn focus(ui: &Ui, look: &Look, r: &Response, radius: f32) {
     }
 }
 
+/// A name that may be too long for its place: while the mouse is on `over`, it slides past
+/// until its end is seen, and the tooltip has all of it.
+pub fn name(ui: &Ui, over: &Response, pos: egui::Pos2, width: f32, text: &str, font: FontId, color: Color32) {
+    const WAIT: f64 = 0.35;
+    const SPEED: f64 = 55.0;
+    let p = ui.painter();
+    let long = p.layout_no_wrap(visual(text).into_owned(), font.clone(), color).size().x - width;
+    let id = over.id.with("slides");
+    if long <= 1.0 || !over.contains_pointer() {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        line(p, pos, width, text, font, color);
+        return;
+    }
+    let now = ui.input(|i| i.time);
+    let since = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    let by = ((now - since - WAIT).max(0.0) * SPEED) as f32;
+    if by < long + 6.0 {
+        ui.ctx().request_repaint();
+    }
+    slid(p, pos, width, text, font, color, by.min(long + 6.0));
+}
+
 /// One line, `pos` its left end, halfway up. One longer than `width` fades out where it
 /// ends: on the right, or on the left where it is read from the right.
 pub fn line(p: &Painter, pos: egui::Pos2, width: f32, text: &str, font: FontId, color: Color32) -> Rect {
+    slid(p, pos, width, text, font, color, 0.0)
+}
+
+/// The same, moved on by `by` points towards its end.
+fn slid(p: &Painter, pos: egui::Pos2, width: f32, text: &str, font: FontId, color: Color32, by: f32) -> Rect {
     const FADE: f32 = 34.0;
     let g = p.layout_no_wrap(visual(text).into_owned(), font, color);
     let over = g.size().x - width;
@@ -58,14 +85,17 @@ pub fn line(p: &Painter, pos: egui::Pos2, width: f32, text: &str, font: FontId, 
         return r;
     }
     let from_right = from_right(text);
-    let left = if from_right { over } else { 0.0 };
+    let left = if from_right { over - by } else { by };
+    // Nothing fades at an end that is in sight.
+    let (at_start, at_end) = (FADE.min(by).max(0.001), FADE.min(over - by).max(0.001));
     let mut g = std::sync::Arc::unwrap_or_clone(g);
     for row in &mut g.rows {
         let x = row.pos.x;
         for v in &mut std::sync::Arc::make_mut(&mut row.row).visuals.mesh.vertices {
             let at = x + v.pos.x - left;
-            let end = if from_right { at } else { width - at };
-            v.color = v.color.gamma_multiply((end / FADE).clamp(0.0, 1.0));
+            let (start, end) = if from_right { (width - at, at) } else { (at, width - at) };
+            let shown = (end / at_end).clamp(0.0, 1.0) * if by > 0.0 { (start / at_start).clamp(0.0, 1.0) } else { 1.0 };
+            v.color = v.color.gamma_multiply(shown);
         }
     }
     let seen = Rect::from_min_size(r.min, vec2(width.max(0.0), r.height()));
@@ -286,10 +316,30 @@ pub fn field(ui: &mut Ui, look: &Look, rect: Rect, i: Icon, hint: &str, text: &m
     r.changed()
 }
 
-/// A button with an icon before its word. It says how wide it is.
+/// A round button with only an icon; its name comes under the mouse. `color` is that of
+/// the icon while it is not `on`.
+#[expect(clippy::too_many_arguments, reason = "each is a different thing, and most calls are one line")]
+pub fn round(ui: &Ui, look: &Look, at: egui::Pos2, i: Icon, id: impl egui::AsIdSalt, name: &str, on: bool, color: Color32) -> Response {
+    let r = Rect::from_center_size(at, vec2(38.0, 38.0));
+    let press = press(ui, r, id, name);
+    let warm = warmth(ui, &press);
+    let back = if on { look.accent.gamma_multiply(0.22) } else { look.veil(0.12 * warm) };
+    let side = if press.is_pointer_button_down_on() { 0.96 } else { 1.0 };
+    fill(ui.painter(), r.scale_from_center(side), 19.0, back);
+    let color = if on { look.accent_text } else if warm > 0.5 { look.text } else { color };
+    icon(ui.painter(), i, at, 20.0, color);
+    focus(ui, look, &press, 19.0);
+    press.on_hover_text(visual(name))
+}
+
+/// How wide `icon_button` will be.
+pub fn icon_button_width(ui: &Ui, name: &str) -> f32 {
+    65.0 + ui.painter().layout_no_wrap(name.to_owned(), fonts::semi(14.0), Color32::WHITE).size().x.ceil()
+}
+
+/// A button with an icon before its word.
 pub fn icon_button(ui: &Ui, look: &Look, at: egui::Pos2, i: Icon, name: &str, filled: bool) -> (Rect, bool) {
-    let words = ui.painter().layout_no_wrap(name.to_owned(), fonts::semi(14.0), look.text).size().x.ceil();
-    let rect = Rect::from_min_size(at, vec2(65.0 + words, 44.0));
+    let rect = Rect::from_min_size(at, vec2(icon_button_width(ui, name), 44.0));
     let r = press(ui, rect, name, name);
     let t = warmth(ui, &r);
     let shown = if r.is_pointer_button_down_on() { rect.scale_from_center(0.96) } else { rect };
@@ -322,7 +372,7 @@ pub fn slider(ui: &Ui, look: &Look, rect: Rect, name: &str, value: f32) -> Optio
     let x = track.left() + track.width() * new.unwrap_or(value);
     let p = ui.painter();
     fill(p, track, 3.0, look.veil(0.26));
-    fill(p, Rect::from_min_max(track.min, pos2(x, track.bottom())), 3.0, look.accent);
+    fill(p, Rect::from_min_max(track.min, pos2(x, track.bottom())), 3.0, look.mark);
     p.circle_filled(pos2(x, track.center().y), KNOB, look.text);
     focus(ui, look, &r, 12.0);
     new.filter(|v| *v != value)

@@ -7,15 +7,17 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Program, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use model::{Account, Lyrics, Playlist, Track};
+use model::{Account, Lyrics, Playlist, Rating, Track};
 use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use ytm::YouTube;
 
 use crate::deck::{self, Deck, Event, Order};
+use crate::edits::{AddList, Edit, Going, News};
 use crate::pictures::{self, Line};
 
 /// The argument that makes the program only prepare YouTube's player script: from its
@@ -37,6 +39,11 @@ pub enum Command {
     Refresh,
     Open(String),
     Play(Order),
+    Edit(Edit),
+    /// Songs like this one, after it.
+    Mix(Track),
+    /// Songs like those of a playlist.
+    MixList(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -75,6 +82,11 @@ pub struct Snapshot {
     pub reading: Reading,
     pub songs: HashMap<String, Songs>,
     pub deck: Deck,
+    pub ratings: Arc<HashMap<String, Rating>>,
+    pub add_list: Option<AddList>,
+    /// A song somebody asked about, and the playlists that have it.
+    pub holding: Option<(String, Arc<HashSet<String>>)>,
+    pub news: Option<News>,
 }
 
 pub struct Backend {
@@ -135,7 +147,7 @@ impl Backend {
         let show = shown.clone();
         let work = move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("backend").enable_all().build();
-            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), Arc::new(wake))?)));
+            let ready = runtime.map_err(anyhow::Error::from).and_then(|r| Ok((r, Worker::new(&folders, show.clone(), deck_too.clone(), Arc::new(wake))?)));
             match ready {
                 Ok((r, w)) => r.block_on(Arc::new(w).run(from, line, (deck_too, events))),
                 Err(e) => {
@@ -163,7 +175,7 @@ impl Backend {
     pub fn close(&self) {
         let (done, wait) = std::sync::mpsc::channel();
         if self.deck.send(Event::Close(done)).is_ok() {
-            let _ = wait.recv_timeout(Duration::from_secs(1));
+            let _ = wait.recv_timeout(Duration::from_secs(4));
         }
     }
 
@@ -180,7 +192,11 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Worker {
     pub yt: Arc<YouTube>,
     pub store: Mutex<Store>,
-    shown: Arc<Mutex<Arc<Snapshot>>>,
+    pub shown: Arc<Mutex<Arc<Snapshot>>>,
+    deck: UnboundedSender<Event>,
+    /// Songs taken out here and not yet at YouTube.
+    pub going: Mutex<Vec<Going>>,
+    numbers: AtomicU64,
     wake: Arc<dyn Fn() + Send + Sync>,
     pub covers: Arc<Covers>,
     lrclib: lyrics::Lrclib,
@@ -190,11 +206,11 @@ pub struct Worker {
     busy: Mutex<HashSet<String>>,
     read: Mutex<HashMap<String, std::time::Instant>>,
     /// Goes up with every sign-in and sign-out: an answer for the account before is dropped.
-    turn: std::sync::atomic::AtomicU64,
+    turn: AtomicU64,
 }
 
 impl Worker {
-    fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Worker> {
+    pub fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, deck: UnboundedSender<Event>, wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Worker> {
         let store = Store::open(&folders.data.join("library.db")).or_else(|e| {
             log::warn!("nothing is kept this time: {e:#}");
             Store::in_memory()
@@ -203,7 +219,7 @@ impl Worker {
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let rules = folders.rules();
         yt.prepare_with(Arc::new(move |base| prepare_elsewhere(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), wake, covers, lrclib: lyrics::Lrclib::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -221,6 +237,9 @@ impl Worker {
                     Command::Refresh => me.refresh().await,
                     Command::Open(id) => me.open(&id).await,
                     Command::Play(_) => {}
+                    Command::Edit(e) => me.edit(e).await,
+                    Command::Mix(song) => me.mix(song).await,
+                    Command::MixList(id) => me.mix_list(&id).await,
                 }
                 me.keep_session().await;
             });
@@ -232,8 +251,13 @@ impl Worker {
         (self.wake)();
     }
 
+    /// A number nobody had before.
+    pub fn number(&self) -> u64 {
+        self.numbers.fetch_add(1, Relaxed) + 1
+    }
+
     fn turn(&self) -> u64 {
-        self.turn.load(std::sync::atomic::Ordering::Relaxed)
+        self.turn.load(Relaxed)
     }
 
     // ---- the account
@@ -246,8 +270,10 @@ impl Worker {
             vec![]
         });
         let who = store.note(ACCOUNT).ok().flatten().map_or(Who::Unknown, Who::Someone);
+        let ratings = store.ratings().unwrap_or_default();
         drop(store);
-        self.change(|s| (s.lists, s.who) = (lists.into(), who));
+        self.change(|s| (s.lists, s.who, s.ratings) = (lists.into(), who, ratings.into()));
+        self.show_add_list();
     }
 
     async fn begin(&self) {
@@ -287,6 +313,11 @@ impl Worker {
             }
         };
         futures_util::future::join(account, self.library()).await;
+        // What the Add button shows depends on this one.
+        let add = lock(&self.shown).add_list.as_ref().map(|a| a.id.clone());
+        if let Some(id) = add {
+            self.open(&id).await;
+        }
     }
 
     async fn sign_in(&self) {
@@ -304,8 +335,8 @@ impl Worker {
         };
         match result {
             Ok(true) => {
-                self.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), deck: std::mem::take(&mut s.deck), ..Default::default() });
+                self.turn.fetch_add(1, Relaxed);
+                self.change(|s| *s = Snapshot { who: Who::Someone(Account::default()), deck: std::mem::take(&mut s.deck), news: s.news.take(), ..Default::default() });
                 self.arrive().await;
             }
             Ok(false) => self.change(|s| s.who = before),
@@ -314,7 +345,7 @@ impl Worker {
     }
 
     async fn sign_out(&self) {
-        self.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.turn.fetch_add(1, Relaxed);
         self.yt.set_session(None).await;
         *lock(&self.saved) = None;
         if let Err(e) = tokio::task::spawn_blocking(login::delete).await.map_err(anyhow::Error::from).flatten() {
@@ -324,7 +355,7 @@ impl Worker {
             log::warn!("the library is still on disk: {e:#}");
         }
         lock(&self.read).clear();
-        self.change(|s| *s = Snapshot { who: Who::Nobody, deck: std::mem::take(&mut s.deck), ..Default::default() });
+        self.change(|s| *s = Snapshot { who: Who::Nobody, deck: std::mem::take(&mut s.deck), news: s.news.take(), ..Default::default() });
     }
 
     fn shown_who(&self) -> Who {
@@ -380,6 +411,38 @@ impl Worker {
         found
     }
 
+    // ---- mixes
+
+    async fn mix(&self, song: Track) {
+        // The song itself sounds while YouTube looks for the others.
+        let _ = self.deck.send(Event::Order(Order::Alone(song.clone())));
+        match self.yt.mix(&song.id).await {
+            Ok(songs) => {
+                let count = songs.len();
+                let _ = self.deck.send(Event::Order(Order::Follow { song: song.id.clone(), songs }));
+                self.say(format!("Mix from {}. {count} songs are waiting", song.title), None);
+            }
+            Err(e) => {
+                log::warn!("no mix: {e:#}");
+                self.say(format!("There is no mix from {}. {}", song.title, words(&e)), None);
+            }
+        }
+    }
+
+    async fn mix_list(&self, id: &str) {
+        let title = self.title(id);
+        match self.yt.mix_of_list(id).await {
+            Ok(songs) => {
+                self.say(format!("Mix from {title}. {} songs are waiting", songs.len()), None);
+                let _ = self.deck.send(Event::Order(Order::Mix(songs)));
+            }
+            Err(e) => {
+                log::warn!("no mix: {e:#}");
+                self.say(format!("There is no mix from {title}. {}", words(&e)), None);
+            }
+        }
+    }
+
     // ---- playlists
 
     async fn refresh(&self) {
@@ -404,6 +467,7 @@ impl Worker {
                     log::warn!("the playlists are not kept: {e:#}");
                 }
                 self.change(|s| (s.lists, s.reading) = (lists.into(), Reading::No));
+                self.show_add_list();
             }
             Err(e) => {
                 log::warn!("the playlists were not read: {e:#}");
@@ -412,7 +476,12 @@ impl Worker {
         }
     }
 
-    async fn open(&self, id: &str) {
+    /// Forgets that a list was read a moment ago.
+    pub fn read_again(&self, id: &str) {
+        lock(&self.read).remove(id);
+    }
+
+    pub async fn open(&self, id: &str) {
         if !lock(&self.busy).insert(id.to_owned()) {
             return;
         }
@@ -445,6 +514,7 @@ impl Worker {
             Ok(()) => {
                 lock(&self.read).insert(id.to_owned(), std::time::Instant::now());
                 self.change(|s| s.songs.entry(id.to_owned()).or_default().reading = Reading::No);
+                self.songs_changed(id);
             }
             Err(e) => {
                 log::warn!("a playlist was not read: {e:#}");
@@ -453,7 +523,7 @@ impl Worker {
         }
     }
 
-    fn title(&self, id: &str) -> String {
+    pub fn title(&self, id: &str) -> String {
         lock(&self.shown).lists.iter().find(|p| p.id == id).map(|p| p.title.clone()).unwrap_or_default()
     }
 
@@ -464,6 +534,9 @@ impl Worker {
         let (title, total, mut page) = self.yt.playlist_start(id).await?;
         log::info!("the first songs after {:?}", asked.elapsed());
         let mut all = std::mem::take(&mut page.tracks);
+        let known = |t: &[Track]| self.know(t.iter().filter_map(|t| Some((t.id.as_str(), t.rating?))));
+        known(&all);
+        self.without_going(id, &mut all);
         if let Some(kept) = kept
             && same_list(kept, &all, total, page.next.is_some())
             && now().saturating_sub(kept.read_at) < WHOLE_AGAIN
@@ -488,7 +561,9 @@ impl Worker {
         while let Some(token) = page.next.take() {
             page = self.yt.playlist_next(&token).await?;
             anyhow::ensure!(turn == self.turn(), "somebody else signed in");
+            known(&page.tracks);
             all.append(&mut page.tracks);
+            self.without_going(id, &mut all);
             show(&all, false);
         }
         log::info!("all {} songs after {:?}", all.len(), asked.elapsed());

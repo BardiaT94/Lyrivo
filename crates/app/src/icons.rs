@@ -36,6 +36,26 @@ pub const REPEAT: Icon =
 pub const VOLUME: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11", "");
 pub const MUTED: Icon = Icon("M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5", "");
 
+/// One song, and where it leads.
+pub const MIX: Icon = Icon("M8 12c5 0 4-7 9-7h3M8 12h12M8 12c5 0 4 7 9 7h3", "M2.2 12a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0z");
+pub const ADD: Icon = Icon("M4 6h15M4 11h9M4 16h6M17 12.5v8M13 16.5h8", "");
+/// It is in the list.
+pub const ADDED: Icon = Icon("M4 6h15M4 11h9M4 16h6M13.5 17l3 3 5-6.5", "");
+pub const TAKE_OUT: Icon = Icon("M4 6h15M4 11h9M4 16h6M13 16.5h8", "");
+pub const MORE: Icon = Icon(
+    "",
+    "M3.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M10.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z M17.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z",
+);
+pub const DOWN: Icon = Icon("M6 9l6 6 6-6", "");
+pub const LIKE: Icon = Icon("M7 11v8H4v-8zM7 11l4-7c1.7 0 2.5 1.2 2.2 2.7L12.5 10H18c1.3 0 2.2 1.2 1.9 2.5l-1.4 5A2 2 0 0 1 16.5 19H7", "");
+/// The hand is full where the song is liked, so that it shows without its color.
+pub const LIKED: Icon = Icon("M7 11v8H4v-8zM7 11l4-7c1.7 0 2.5 1.2 2.2 2.7L12.5 10H18c1.3 0 2.2 1.2 1.9 2.5l-1.4 5A2 2 0 0 1 16.5 19H7", "M7 11l4-7c1.7 0 2.5 1.2 2.2 2.7L12.5 10H18c1.3 0 2.2 1.2 1.9 2.5l-1.4 5A2 2 0 0 1 16.5 19H7zM7 11v8H4v-8z");
+pub const DISLIKE: Icon = Icon("M17 13V5h3v8zM17 13l-4 7c-1.7 0-2.5-1.2-2.2-2.7l.7-3.3H6c-1.3 0-2.2-1.2-1.9-2.5l1.4-5A2 2 0 0 1 7.5 5H17", "");
+pub const SHARE: Icon = Icon("M12 15V4M8 7.5L12 3.5l4 4M5 12v6.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V12", "");
+pub const QUEUE: Icon = Icon("M4 6h16M4 11h16M4 16h8", "M16 14.5v6l5-3z");
+pub const PIN: Icon = Icon("M9 4h6l-1 6 3 3H7l3-3zM12 13v7", "");
+pub const INFO: Icon = Icon("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0z M12 11v5M12 8v.1", "");
+
 /// Three lines of verse. Heavier than an icon: 3 wide.
 const LOGO: &str = "M4 6h9M4 12h16M4 18h5";
 
@@ -104,7 +124,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

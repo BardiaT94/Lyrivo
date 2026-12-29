@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use model::{Account, Address, Lyrics, Playlist, Stream, Track};
+use model::{Account, Address, Lyrics, Playlist, Rating, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -180,8 +180,8 @@ impl YouTube {
     }
 
     async fn call_as(&self, session: Option<Session>, endpoint: &str, mut body: Value, must_sign: bool) -> anyhow::Result<Value> {
-        let web = self.web().await?;
         anyhow::ensure!(!must_sign || session.is_some(), "not signed in");
+        let web = self.web().await?;
         let visitor = session.as_ref().and_then(|s| s.visitor.as_deref()).unwrap_or(&web.visitor);
         let client = Client { version: web.version.clone(), ..self.rules.music.clone() };
         body["context"] = json!({"client": {"clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US", "visitorData": visitor}});
@@ -245,10 +245,19 @@ impl YouTube {
 
     /// Songs like this one, the song itself first.
     pub async fn mix(&self, song: &str) -> anyhow::Result<Vec<Track>> {
-        let body = json!({"playlistId": format!("{}{song}", self.rules.mix_prefix), "params": self.rules.mix_params, "isAudioOnly": true,
+        self.radio(format!("{}{song}", self.rules.mix_prefix)).await
+    }
+
+    /// Songs like those of a playlist.
+    pub async fn mix_of_list(&self, playlist: &str) -> anyhow::Result<Vec<Track>> {
+        self.radio(format!("{}{playlist}", self.rules.mix_list_prefix)).await
+    }
+
+    async fn radio(&self, id: String) -> anyhow::Result<Vec<Track>> {
+        let body = json!({"playlistId": id, "params": self.rules.mix_params, "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"});
         let tracks = parse::mix(&self.call("next", body, false).await?);
-        anyhow::ensure!(!tracks.is_empty(), "YouTube has no mix for this song");
+        anyhow::ensure!(!tracks.is_empty(), "YouTube has no mix for this");
         Ok(tracks)
     }
 
@@ -337,10 +346,26 @@ impl YouTube {
         v["playlistId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music returned no playlist"))
     }
 
-    /// Adds a song, unless the playlist has it already.
-    pub async fn add_to_playlist(&self, playlist: &str, song: &str) -> anyhow::Result<()> {
+    /// Adds a song and returns the new entry's id; `None` when the playlist had it already.
+    pub async fn add_to_playlist(&self, playlist: &str, song: &str) -> anyhow::Result<Option<String>> {
         let action = json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": song, "dedupeOption": "DEDUPE_OPTION_DROP_DUPLICATE"});
-        self.edit("browse/edit_playlist", json!({"playlistId": playlist, "actions": [action]})).await.map(drop)
+        self.edit("browse/edit_playlist", json!({"playlistId": playlist, "actions": [action]})).await.map(|v| parse::added_entry(&v))
+    }
+
+    /// What the account thinks of a song; `None` when YouTube does not say.
+    pub async fn rating(&self, song: &str) -> anyhow::Result<Option<Rating>> {
+        let v = self.call("next", json!({"videoId": song, "isAudioOnly": true}), true).await?;
+        Ok(parse::rating(&v["playerOverlays"], song))
+    }
+
+    /// Likes a song, dislikes it, or takes either back. YouTube suggests by it.
+    pub async fn rate(&self, song: &str, rating: Rating) -> anyhow::Result<()> {
+        let endpoint = match rating {
+            Rating::Like => "like/like",
+            Rating::Dislike => "like/dislike",
+            Rating::None => "like/removelike",
+        };
+        self.call(endpoint, json!({"target": {"videoId": song}}), true).await.map(drop)
     }
 
     pub async fn remove_from_playlist(&self, playlist: &str, song: &str, set_id: &str) -> anyhow::Result<()> {

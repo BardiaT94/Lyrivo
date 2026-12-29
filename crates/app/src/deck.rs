@@ -37,6 +37,14 @@ const VOLUME: &str = "volume";
 pub enum Order {
     /// These songs, from the one at `at`, or shuffled from any. `list`: where they are from.
     Play { songs: Arc<Vec<Track>>, at: Option<usize>, list: Option<String> },
+    /// This song and nothing after it yet, for a mix. If it is on, it goes on.
+    Alone(Track),
+    /// The songs of a mix, once they are here; `song` is the one they were asked for with.
+    Follow { song: String, songs: Vec<Track> },
+    /// A mix from its first song.
+    Mix(Vec<Track>),
+    /// This one next.
+    After(Track),
     /// Play if it stands, stand if it plays.
     Toggle,
     Next,
@@ -100,8 +108,6 @@ pub struct Deck {
     pub volume: f32,
     pub lyrics: Option<Arc<Lyrics>>,
     pub light: Option<Arc<Light>>,
-    /// Something went wrong: in words, and a number that is new each time.
-    pub trouble: Option<(u64, String)>,
 }
 
 /// What reaches the deck: from the window, and from its own songs.
@@ -110,6 +116,8 @@ pub enum Event {
     Player(u64, State),
     /// A song asked for is here, or will not come.
     Loaded(u64, anyhow::Result<Loaded>),
+    /// More of a mix, from its last song.
+    More(String, Vec<Track>),
     Close(std::sync::mpsc::Sender<()>),
 }
 
@@ -129,6 +137,8 @@ struct Place {
     song: String,
     ms: u64,
     list: Option<String>,
+    #[serde(default)]
+    mix: bool,
 }
 
 pub struct Desk {
@@ -136,6 +146,9 @@ pub struct Desk {
     worker: Arc<Worker>,
     queue: Queue<Track>,
     list: Option<String>,
+    /// The queue is a mix, which never ends: more of it comes.
+    mix: bool,
+    more_coming: bool,
     on: Option<Loaded>,
     next: Option<Loaded>,
     /// The numbers of the songs asked for and not here yet.
@@ -173,6 +186,8 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
         worker,
         queue: Queue::default(),
         list: None,
+        mix: false,
+        more_coming: false,
         on: None,
         next: None,
         coming: None,
@@ -204,10 +219,12 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
             Ok(Some(Event::Order(o))) => d.order(o),
             Ok(Some(Event::Player(turn, state))) => d.heard(turn, state),
             Ok(Some(Event::Loaded(turn, result))) => d.arrived(turn, result),
+            Ok(Some(Event::More(last, songs))) => d.more(&last, songs),
             Ok(Some(Event::Close(done))) => {
                 d.keep_place();
                 d.on = None;
                 d.next = None;
+                d.worker.finish().await;
                 let _ = done.send(());
                 return;
             }
@@ -218,6 +235,7 @@ pub async fn run(worker: Arc<Worker>, me: UnboundedSender<Event>, mut events: Un
             d.fetch_next();
         }
         d.count();
+        d.ask_for_more();
         if kept.elapsed() >= KEEP_EVERY && d.going == Going::Yes {
             kept = Instant::now();
             d.keep_place();
@@ -245,10 +263,7 @@ impl Desk {
     }
 
     fn trouble(&self, what: String) {
-        self.worker.change(|s| {
-            let n = s.deck.trouble.as_ref().map_or(0, |t| t.0);
-            s.deck.trouble = Some((n + 1, what));
-        });
+        self.worker.say(what, None);
     }
 
     // ---- kept between runs
@@ -265,7 +280,7 @@ impl Desk {
         if let Some(p) = place {
             // The queue is kept when it changes, the place more often.
             if self.queue.go_to(|s| s.id == p.song) {
-                (self.from_ms, self.list) = (p.ms, p.list);
+                (self.from_ms, self.list, self.mix) = (p.ms, p.list, p.mix);
             }
         }
         self.show();
@@ -281,7 +296,7 @@ impl Desk {
 
     fn keep_place(&self) {
         let Some(song) = self.queue.now() else { return };
-        let place = Place { song: song.id.clone(), ms: self.ms(), list: self.list.clone() };
+        let place = Place { song: song.id.clone(), ms: self.ms(), list: self.list.clone(), mix: self.mix };
         if let Err(e) = lock(&self.worker.store).set_note(PLACE, &place) {
             log::warn!("the place is not kept: {e:#}");
         }
@@ -314,9 +329,52 @@ impl Desk {
                     self.queue.shuffle(true, seed());
                 }
                 self.queue.set(songs, at, seed());
-                self.list = list;
+                (self.list, self.mix) = (list, false);
                 self.fails = 0;
                 self.begin(true);
+                self.keep_queue();
+            }
+            Order::Alone(song) => {
+                let on = self.queue.now().is_some_and(|s| s.id == song.id);
+                self.queue.shuffle(false, 0);
+                self.queue.set(Arc::new(vec![song]), Some(0), 0);
+                (self.list, self.mix) = (None, true);
+                self.fails = 0;
+                if !on {
+                    self.begin(true);
+                } else {
+                    self.touched();
+                    if self.going == Going::Not {
+                        self.order(Order::Toggle);
+                    }
+                }
+                self.keep_queue();
+            }
+            Order::Follow { song, mut songs } => {
+                // Somebody may have picked something else meanwhile.
+                if self.queue.len() == 1 && self.queue.now().is_some_and(|s| s.id == song) {
+                    songs.retain(|s| s.id != song);
+                    self.queue.append(songs);
+                    self.touched();
+                    self.keep_queue();
+                }
+            }
+            Order::Mix(songs) => {
+                self.queue.shuffle(false, 0);
+                self.queue.set(Arc::new(songs), Some(0), 0);
+                (self.list, self.mix) = (None, true);
+                self.fails = 0;
+                self.begin(true);
+                self.keep_queue();
+            }
+            Order::After(song) => {
+                let first = self.queue.is_empty();
+                self.worker.say(format!("{} is next", song.title), None);
+                self.queue.insert(song);
+                if first {
+                    self.begin(true);
+                }
+                self.touched();
                 self.keep_queue();
             }
             Order::Toggle => match (self.going, &self.on) {
@@ -409,6 +467,39 @@ impl Desk {
             self.next_coming = None;
         }
         self.show();
+    }
+
+    /// A mix gets longer before it ends.
+    fn ask_for_more(&mut self) {
+        const FEW: usize = 5;
+        if !self.mix || self.more_coming || self.going != Going::Yes || self.queue.len() < 2 || self.queue.after().count() >= FEW {
+            return;
+        }
+        let Some(last) = self.queue.after().last().or(self.queue.now()).map(|s| s.id.clone()) else { return };
+        self.more_coming = true;
+        let (me, w) = (self.me.clone(), self.worker.clone());
+        tokio::spawn(async move {
+            let songs = w.yt.mix(&last).await.unwrap_or_else(|e| {
+                log::warn!("no more of the mix: {e:#}");
+                vec![]
+            });
+            let _ = me.send(Event::More(last, songs));
+        });
+    }
+
+    fn more(&mut self, last: &str, mut songs: Vec<Track>) {
+        self.more_coming = false;
+        let known: std::collections::HashSet<&str> = self.queue.all().iter().map(|s| s.id.as_str()).collect();
+        // Another queue by now, or nothing new: then this one ends as any other.
+        let ours = self.mix && known.contains(last);
+        songs.retain(|s| !known.contains(s.id.as_str()));
+        if !ours || songs.is_empty() {
+            self.mix = self.mix && !ours;
+            return;
+        }
+        self.queue.append(songs);
+        self.touched();
+        self.keep_queue();
     }
 
     // ---- songs
@@ -602,7 +693,18 @@ impl Desk {
                 let found = w.lyrics(&song).await.map(Arc::new);
                 set(&|d| d.lyrics.clone_from(&found));
             };
-            futures_util::future::join(light, words).await;
+            let rating = async {
+                // Lists say it for their songs; a mix does not.
+                if lock(&w.shown).ratings.contains_key(&song.id) || w.yt.session().is_none() {
+                    return;
+                }
+                match w.yt.rating(&song.id).await {
+                    Ok(Some(r)) => w.know([(song.id.as_str(), r)]),
+                    Ok(None) => {}
+                    Err(e) => log::info!("no rating: {e:#}"),
+                }
+            };
+            futures_util::future::join3(light, words, rating).await;
         });
     }
 }

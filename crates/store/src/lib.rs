@@ -6,11 +6,12 @@
 
 mod covers;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use model::{Added, Lyrics, Person, Playlist, Track};
+use model::{Added, Lyrics, Person, Playlist, Rating, Track};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -18,7 +19,7 @@ use serde::de::DeserializeOwned;
 pub use covers::Covers;
 
 /// One step for each version, in order. Never change one that was released: add another.
-const STEPS: [&str; 3] = ["
+const STEPS: [&str; 4] = ["
 CREATE TABLE song (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL, album TEXT, seconds INTEGER, cover TEXT
 ) WITHOUT ROWID;
@@ -46,6 +47,11 @@ CREATE TABLE person (id TEXT PRIMARY KEY, name TEXT NOT NULL, picture TEXT) WITH
 ALTER TABLE entry ADD COLUMN added_at INTEGER;
 ALTER TABLE entry ADD COLUMN added_by TEXT;
 -- lists read before this are read again, to learn it
+UPDATE playlist SET read_at = 0 WHERE read_at IS NOT NULL;
+", "
+ALTER TABLE playlist ADD COLUMN own INTEGER NOT NULL DEFAULT 0;
+-- 1 is a like, -1 a dislike, 0 neither; a song that is not here was never asked about
+CREATE TABLE rating (song TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 UPDATE playlist SET read_at = 0 WHERE read_at IS NOT NULL;
 "];
 
@@ -108,8 +114,8 @@ impl Store {
 
     /// The library's playlists, in YouTube's order.
     pub fn playlists(&self) -> anyhow::Result<Vec<Playlist>> {
-        let mut q = self.db.prepare_cached("SELECT id, title, subtitle, cover FROM playlist WHERE place IS NOT NULL ORDER BY place")?;
-        let rows = q.query_map([], |r| Ok(Playlist { id: r.get(0)?, title: r.get(1)?, subtitle: r.get(2)?, cover: r.get(3)? }))?;
+        let mut q = self.db.prepare_cached("SELECT id, title, subtitle, cover, own FROM playlist WHERE place IS NOT NULL ORDER BY place")?;
+        let rows = q.query_map([], |r| Ok(Playlist { id: r.get(0)?, title: r.get(1)?, subtitle: r.get(2)?, cover: r.get(3)?, own: r.get(4)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -120,11 +126,11 @@ impl Store {
         t.execute("UPDATE playlist SET place = NULL", [])?;
         {
             let mut q = t.prepare_cached(
-                "INSERT INTO playlist (id, title, subtitle, cover, place) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (id) DO UPDATE SET title = ?2, subtitle = ?3, cover = ?4, place = ?5",
+                "INSERT INTO playlist (id, title, subtitle, cover, place, own) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET title = ?2, subtitle = ?3, cover = ?4, place = ?5, own = ?6",
             )?;
             for (k, p) in all.iter().enumerate() {
-                q.execute(params![p.id, p.title, p.subtitle, p.cover, k])?;
+                q.execute(params![p.id, p.title, p.subtitle, p.cover, k, p.own])?;
             }
         }
         t.execute("DELETE FROM entry WHERE playlist IN (SELECT id FROM playlist WHERE place IS NULL)", [])?;
@@ -156,6 +162,7 @@ impl Store {
                 cover: r.get(5)?,
                 set_id: r.get(6)?,
                 added: Added { at: r.get(7)?, by },
+                rating: None,
             })
         })?;
         Ok(Some(Kept { title, read_at, said, tracks: tracks.collect::<Result<_, _>>()? }))
@@ -191,6 +198,39 @@ impl Store {
         Ok(())
     }
 
+    /// The kept playlists a song is in.
+    pub fn lists_with(&self, song: &str) -> anyhow::Result<Vec<String>> {
+        let mut q = self.db.prepare_cached("SELECT DISTINCT playlist FROM entry WHERE song = ?")?;
+        Ok(q.query_map([song], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn ratings(&self) -> anyhow::Result<HashMap<String, Rating>> {
+        let mut q = self.db.prepare_cached("SELECT song, value FROM rating")?;
+        let rating = |n: i64| match n {
+            1 => Rating::Like,
+            -1 => Rating::Dislike,
+            _ => Rating::None,
+        };
+        Ok(q.query_map([], |r| Ok((r.get(0)?, rating(r.get(1)?))))?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_ratings<'a>(&mut self, all: impl IntoIterator<Item = (&'a str, Rating)>) -> anyhow::Result<()> {
+        let t = self.db.transaction()?;
+        {
+            let mut q = t.prepare_cached("INSERT INTO rating VALUES (?1, ?2) ON CONFLICT (song) DO UPDATE SET value = ?2")?;
+            for (song, r) in all {
+                let n = match r {
+                    Rating::Like => 1,
+                    Rating::Dislike => -1,
+                    Rating::None => 0,
+                };
+                q.execute(params![song, n])?;
+            }
+        }
+        t.commit()?;
+        Ok(())
+    }
+
     /// Notes that a song was heard.
     pub fn played(&mut self, song: &Track, now: u64) -> anyhow::Result<()> {
         let t = self.db.transaction()?;
@@ -220,7 +260,7 @@ impl Store {
     /// Everything that belongs to one account. Called when somebody signs out.
     pub fn forget_account(&mut self) -> anyhow::Result<()> {
         let t = self.db.transaction()?;
-        for table in ["entry", "playlist", "person", "play", "song", "note"] {
+        for table in ["entry", "playlist", "person", "rating", "play", "song", "note"] {
             t.execute(&format!("DELETE FROM {table}"), [])?;
         }
         t.commit()?;
@@ -283,6 +323,7 @@ mod tests {
             duration_s: Some(200),
             cover: None,
             set_id: Some(format!("set-{id}")),
+            rating: None,
             added: Added {
                 at: Some(1_700_000_000),
                 by: (id != "c").then(|| Arc::new(Person { id: "UC7".into(), name: "پریا".into(), picture: None })),
@@ -291,7 +332,7 @@ mod tests {
     }
 
     fn list(id: &str) -> Playlist {
-        Playlist { id: id.into(), title: format!("List {id}"), subtitle: "3 songs".into(), cover: None }
+        Playlist { id: id.into(), title: format!("List {id}"), subtitle: "3 songs".into(), cover: None, own: id == "one" }
     }
 
     #[test]
@@ -335,6 +376,20 @@ mod tests {
         assert_eq!((s.lyrics("a").unwrap(), s.lyrics("b").unwrap()), (Some((Some(words), 100)), Some((None, 120))));
         s.set_lyrics("c", None, 160, 50).unwrap();
         assert_eq!(s.lyrics("a").unwrap(), None);
+    }
+
+    #[test]
+    fn it_knows_where_a_song_is_and_what_it_is_worth() {
+        let mut s = Store::in_memory().unwrap();
+        for id in ["one", "two"] {
+            s.set_playlist(id, &Kept { title: id.into(), tracks: vec![song("a"), song(id), song("a")], read_at: 1, said: None }).unwrap();
+        }
+        assert_eq!((s.lists_with("a").unwrap(), s.lists_with("two").unwrap()), (vec!["one".to_owned(), "two".into()], vec!["two".to_owned()]));
+        s.set_ratings([("a", Rating::Like), ("b", Rating::None)]).unwrap();
+        s.set_ratings([("a", Rating::Dislike)]).unwrap();
+        assert_eq!(s.ratings().unwrap(), [("a".to_owned(), Rating::Dislike), ("b".into(), Rating::None)].into());
+        s.set_playlists(&[list("one"), list("two")]).unwrap();
+        assert_eq!(s.playlists().unwrap().iter().map(|p| p.own).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]

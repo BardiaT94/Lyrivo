@@ -10,6 +10,16 @@ pub struct Link {
     pub id: Option<String>,
 }
 
+/// What the account thinks of a song.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rating {
+    #[default]
+    None,
+    Like,
+    Dislike,
+}
+
 /// Somebody who shares a playlist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Person {
@@ -38,6 +48,9 @@ pub struct Track {
     pub set_id: Option<String>,
     #[serde(default)]
     pub added: Added,
+    /// As the answer it came in says. It is kept by the song, not by the entry.
+    #[serde(skip)]
+    pub rating: Option<Rating>,
 }
 
 impl Track {
@@ -52,6 +65,9 @@ pub struct Playlist {
     pub title: String,
     pub subtitle: String,
     pub cover: Option<String>,
+    /// The account's own, which it can change.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

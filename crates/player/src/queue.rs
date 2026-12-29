@@ -152,6 +152,17 @@ impl<T: Clone> Queue<T> {
         }
     }
 
+    /// Puts songs at the end.
+    pub fn append(&mut self, songs: Vec<T>) {
+        let first = self.songs.len() as u32;
+        self.order.extend(first..first + songs.len() as u32);
+        Arc::make_mut(&mut self.songs).extend(songs);
+    }
+
+    pub fn all(&self) -> &[T] {
+        &self.songs
+    }
+
     /// Puts a song right after this one.
     pub fn insert(&mut self, song: T) {
         let place = self.songs.len() as u32;
@@ -229,6 +240,9 @@ mod tests {
             q.insert(99);
             assert_eq!((q.following(), q.len()), (Some(&99), 6));
         }
+        let mut q = queue(2, 1);
+        q.append(vec![7, 8]);
+        assert_eq!((all(&q), q.all().len()), (vec![1, 7, 8], 4));
         let mut empty = Queue::default();
         empty.insert(1);
         assert_eq!(empty.now(), Some(&1));

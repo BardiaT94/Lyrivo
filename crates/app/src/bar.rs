@@ -1,20 +1,29 @@
 //! The bar: the song that is on, the buttons for it, and its line of verses.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{Align2, Color32, Key, Modifiers, Order as Layer, Rect, Sense, Ui, pos2, vec2};
+use model::{Rating, Track};
 use player::queue::Repeat;
 
 use crate::app::App;
 use crate::backend::Command;
 use crate::deck::{Going, Order};
+use crate::edits::{Edit, UNDO_S, Undo};
 use crate::glass::{self, Pane, Plate};
 use crate::icons::{self, Icon};
+use crate::menus::Menu;
 use crate::theme::{Glass, Panel};
 use crate::{fonts, kit, verses};
 
-/// Below this width of the window, shuffle and repeat go.
+/// Below this width of the window, like, shuffle, repeat and the volume go. They are in the
+/// song's menu, or on the keyboard.
 const WIDE: f32 = 1100.0;
+/// Below this one, the words on the buttons go.
+const WORDS: f32 = 1330.0;
+/// Below this one, the arrow for other playlists goes; the menu has it.
+const ARROW: f32 = 900.0;
 
 impl App {
     fn play(&self, o: Order) {
@@ -36,8 +45,13 @@ impl App {
 
         // The buttons in the middle.
         let side = 38.0 + 3.0;
-        let c = pos2(bar.center().x, mid);
         let half = 29.0 + side * if wide { 2.0 } else { 1.0 };
+        // The song gets two parts of the room that is left, the buttons on the right three,
+        // or what they need.
+        let free = inside.width() - 2.0 * half - 24.0;
+        let end = self.bar_end(ui, all, inside, mid, song);
+        let end = if wide { end.max(free * 0.6) } else { end };
+        let c = pos2(inside.right() - end - 12.0 - half, mid);
         if self.round_button(ui, c - vec2(29.0 + side / 2.0, 0.0), icons::PREVIOUS, "Previous", false) {
             self.play(Order::Previous);
         }
@@ -68,25 +82,23 @@ impl App {
         let cover = Rect::from_center_size(pos2(inside.left() + 24.0, mid), vec2(48.0, 48.0));
         self.cover(ui, cover, 11.0, song.cover.as_deref());
         let x = cover.right() + 12.0;
-        let room = c.x - half - 12.0 - x;
-        kit::line(ui.painter(), pos2(x, mid - 10.0), room, &song.title, fonts::semi(15.0), look.text);
+        let mut room = c.x - half - 12.0 - x;
+        if wide {
+            room -= 44.0;
+            let liked = now.ratings.get(&song.id) == Some(&Rating::Like);
+            let (icon, name) = if liked { (icons::LIKED, "Liked. Click to take it back") } else { (icons::LIKE, "Like") };
+            if kit::round(ui, &look, pos2(x + room + 25.0, mid), icon, "like", name, liked, look.text).clicked() {
+                self.edit(Edit::Rate((**song).clone(), if liked { Rating::None } else { Rating::Like }));
+            }
+        }
+        let place = Rect::from_min_max(pos2(cover.left(), mid - 25.0), pos2(x + room, mid + 25.0));
+        let over = ui.interact(place, ui.scope_id().with("who"), Sense::hover());
+        kit::name(ui, &over, pos2(x, mid - 10.0), room, &song.title, fonts::semi(15.0), look.text);
         let mut by = song.artist_names();
         if let Some(a) = &song.album {
             by = format!("{by}  /  {}", a.name);
         }
         kit::line(ui.painter(), pos2(x, mid + 11.0), room, &by, fonts::body(12.5), look.sub);
-
-        // The volume.
-        let at = pos2(inside.right() - 19.0, mid);
-        let name = format!("Volume {} %", (deck.volume * 100.0).round());
-        if self.round_button(ui, at, if deck.volume > 0.0 { icons::VOLUME } else { icons::MUTED }, &name, self.volume) {
-            self.volume = !self.volume;
-        }
-        let turned = ui.input(|i| i.smooth_scroll_delta().y);
-        if turned != 0.0 && ui.rect_contains_pointer(Rect::from_center_size(at, vec2(38.0, 38.0))) {
-            self.play(Order::Volume((deck.volume + turned / 800.0).clamp(0.0, 1.0)));
-        }
-        self.volume_menu(all, pos2(inside.right(), bar.top() - 10.0), deck.volume);
 
         // The line. Cut out on its own, so that its moving draws nothing else again.
         let y = inside.bottom() - 10.0;
@@ -111,13 +123,114 @@ impl App {
         }
 
         let typing = ui.ctx().memory(|m| m.focused().is_some());
-        if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+        let pressed = |k| !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if pressed(Key::Space) {
             self.play(Order::Toggle);
+        }
+        if pressed(Key::M) {
+            self.ask(Command::Mix((**song).clone()));
+        }
+        if pressed(Key::A) {
+            self.add_click(song, Rect::from_center_size(pos2(inside.right() - 19.0, mid), vec2(38.0, 38.0)));
         }
     }
 
+    /// Start mix, Add, the volume and the menu, from the right. It says how wide they are.
+    fn bar_end(&mut self, ui: &Ui, all: Rect, inside: Rect, mid: f32, song: &Arc<Track>) -> f32 {
+        const GAP: f32 = 4.0;
+        let look = self.look;
+        let mut x = inside.right();
+        let at = pos2(x - 19.0, mid);
+        if kit::round(ui, &look, at, icons::MORE, "more", "More", false, look.text).clicked() {
+            let list = self.now.deck.list.clone();
+            self.open_menu(Menu::Song { song: song.clone(), list }, Rect::from_center_size(at, vec2(38.0, 38.0)));
+        }
+        x -= 38.0 + GAP;
+        if all.width() >= WIDE {
+            let volume = self.now.deck.volume;
+            let at = pos2(x - 19.0, mid);
+            let place = Rect::from_center_size(at, vec2(38.0, 38.0));
+            let name = format!("Volume {} %", (volume * 100.0).round());
+            let icon = if volume > 0.0 { icons::VOLUME } else { icons::MUTED };
+            if kit::round(ui, &look, at, icon, "volume", &name, self.volume_open(), look.text).clicked() {
+                self.open_menu(Menu::Volume, place);
+            }
+            let turned = ui.input(|i| i.smooth_scroll_delta().y);
+            if turned != 0.0 && ui.rect_contains_pointer(place) {
+                self.play(Order::Volume((volume + turned / 800.0).clamp(0.0, 1.0)));
+            }
+            x -= 38.0 + GAP;
+        }
+
+        // Add, with an arrow for the other playlists.
+        let words = all.width() >= WORDS;
+        let on = self.in_add_list(&song.id);
+        let title = self.now.add_list.as_ref().map(|a| a.title.clone());
+        let label = match &title {
+            Some(t) if on => format!("In {t}"),
+            Some(t) => format!("Add to {t}"),
+            None => "Add to a playlist".into(),
+        };
+        let font = fonts::semi(14.0);
+        let measured = ui.painter().layout_no_wrap(kit::visual(&label).into_owned(), font.clone(), look.text).size().x;
+        let text = if words { measured.min(130.0) } else { 0.0 };
+        let main = if words { 57.0 + text } else { 44.0 };
+        let arrow = if all.width() >= ARROW && title.is_some() { 34.0 } else { 0.0 };
+        let split = Rect::from_min_max(pos2(x - main - arrow, mid - 22.0), pos2(x, mid + 22.0));
+        kit::fill(ui.painter(), split, 22.0, look.veil(0.12));
+        let button = split.with_max_x(split.left() + main);
+        let tip = match &title {
+            Some(t) if on => format!("Click to take it out of {t} (A)"),
+            Some(t) => format!("Add to {t} (A)"),
+            None => "Choose a playlist (A)".into(),
+        };
+        let press = kit::press(ui, button, "add", &tip);
+        let round = |left: u8, right: u8| egui::CornerRadius { nw: left, sw: left, ne: right, se: right };
+        let warm = look.veil(0.12 * kit::warmth(ui, &press));
+        ui.painter().rect_filled(button, round(22, if arrow > 0.0 { 0 } else { 22 }), warm);
+        let ink = if on { look.accent_text } else { look.text };
+        let icon = if on { icons::ADDED } else { icons::ADD };
+        kit::icon(ui.painter(), icon, pos2(button.left() + if words { 26.0 } else { 22.0 }, mid), 20.0, ink);
+        if words {
+            kit::line(ui.painter(), pos2(button.left() + 45.0, mid), text + 1.0, &label, font, ink);
+        }
+        kit::focus(ui, &look, &press, 22.0);
+        if press.on_hover_text(kit::visual(&tip)).clicked() {
+            self.add_click(song, button);
+        }
+        if arrow > 0.0 {
+            let part = split.with_min_x(split.right() - arrow);
+            let press = kit::press(ui, part, "other playlists", "Another playlist");
+            ui.painter().rect_filled(part, round(0, 22), look.veil(0.12 * kit::warmth(ui, &press)));
+            ui.painter().vline(part.left(), split.y_range(), egui::Stroke::new(1.0, look.veil(0.14)));
+            kit::icon(ui.painter(), icons::DOWN, pos2(part.center().x - 2.0, mid), 18.0, look.text);
+            kit::focus(ui, &look, &press, 10.0);
+            if press.on_hover_text("Another playlist").clicked() {
+                self.open_menu(Menu::Pick(song.clone()), part);
+            }
+        }
+        x = split.left() - 2.0 * GAP;
+
+        // The one filled button.
+        let wide = if words { kit::icon_button_width(ui, "Start mix") } else { 46.0 };
+        let clicked = if words {
+            kit::icon_button(ui, &look, pos2(x - wide, mid - 22.0), icons::MIX, "Start mix", true).1
+        } else {
+            let r = Rect::from_min_size(pos2(x - wide, mid - 22.0), vec2(wide, 44.0));
+            let press = kit::press(ui, r, "mix", "Start mix (M)");
+            kit::fill(ui.painter(), r, 22.0, crate::theme::mix(look.fill, look.text, 0.14 * kit::warmth(ui, &press)));
+            kit::icon(ui.painter(), icons::MIX, r.center(), 20.0, look.ink);
+            kit::focus(ui, &look, &press, 22.0);
+            press.on_hover_text("Start mix (M)").clicked()
+        };
+        if clicked {
+            self.ask(Command::Mix((**song).clone()));
+        }
+        inside.right() - (x - wide)
+    }
+
     /// Glass, or a plain panel, that floats over the page.
-    fn pane(&mut self, ui: &Ui, all: Rect, rect: Rect, slot: usize, radius: f32, panel: Panel) {
+    pub fn pane(&mut self, ui: &Ui, all: Rect, rect: Rect, slot: usize, radius: f32, panel: Panel) {
         let (g, look) = (self.glass(), self.look);
         let plate = Plate { rect, radius, color: look.panel_color(panel), cover: look.cover(panel, g) };
         let rim = self.rim(if slot == 0 { 0.01 } else { 0.02 });
@@ -134,15 +247,7 @@ impl App {
     }
 
     fn round_button(&self, ui: &Ui, at: egui::Pos2, icon: Icon, name: &str, on: bool) -> bool {
-        let look = self.look;
-        let r = Rect::from_center_size(at, vec2(38.0, 38.0));
-        let press = kit::press(ui, r, icon, name);
-        let back = if on { look.accent.gamma_multiply(0.22) } else { look.veil(0.12 * kit::warmth(ui, &press)) };
-        let side = if press.is_pointer_button_down_on() { 0.96 } else { 1.0 };
-        kit::fill(ui.painter(), r.scale_from_center(side), 19.0, back);
-        kit::icon(ui.painter(), icon, at, 20.0, if on { look.accent_text } else { look.text });
-        kit::focus(ui, &look, &press, 19.0);
-        press.on_hover_text(name).clicked()
+        kit::round(ui, &self.look, at, icon, icon, name, on, self.look.text).clicked()
     }
 
     /// A circle at rest, a rounded square while it plays.
@@ -169,47 +274,26 @@ impl App {
         }
     }
 
-    fn volume_menu(&mut self, all: Rect, corner: egui::Pos2, volume: f32) {
-        let ctx = self.ctx.clone();
-        let id = egui::Id::unique("volume");
-        // It rises by 8 points while it opens.
-        let t = ctx.animate_bool_with_time_and_easing(id, self.volume, 0.18, egui::emath::easing::cubic_out);
-        if !self.volume {
-            return;
-        }
-        let look = self.look;
-        let size = vec2(250.0, 84.0);
-        let r = Align2::RIGHT_BOTTOM.anchor_size(corner + vec2(0.0, 8.0 * (1.0 - t)), size);
-        egui::Area::new(id).order(Layer::Foreground).fixed_pos(r.min).constrain(false).fade_in(false).show(&ctx, |ui| {
-            ui.set_clip_rect(all);
-            let body = ui.allocate_rect(r, Sense::click());
-            self.pane(ui, all, r, 1, 20.0, Panel::Menu);
-            kit::line(ui.painter(), pos2(r.left() + 20.0, r.top() + 24.0), 150.0, "Volume", fonts::semi(15.0), look.text);
-            let percent = format!("{} %", (volume * 100.0).round());
-            ui.painter().text(pos2(r.right() - 20.0, r.top() + 24.0), Align2::RIGHT_CENTER, percent, fonts::body(14.0), look.sub);
-            let track = Rect::from_center_size(pos2(r.center().x, r.top() + 56.0), vec2(size.x - 40.0, 24.0));
-            if let Some(v) = kit::slider(ui, &look, track, "Volume", volume) {
-                self.play(Order::Volume(v));
-            }
-            let away = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !body.rect.contains(p) && p.y < corner.y));
-            if away || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.volume = false;
-            }
-        });
+    /// Words of the app's own, for a few seconds.
+    pub fn say(&mut self, text: &str) {
+        let until = self.ctx.input(|i| i.time) + 4.5;
+        self.said = Some(Said { text: text.into(), until, undo: None });
     }
 
-    /// What just happened, in words, for a few seconds.
+    /// What just happened, and Undo where there is one.
     pub fn toast(&mut self, all: Rect, page: Rect) {
         let ctx = self.ctx.clone();
         let now = ctx.input(|i| i.time);
-        if let Some((n, text)) = &self.now.deck.trouble
-            && *n != self.trouble
+        if let Some(n) = &self.now.news
+            && n.number != self.heard
         {
-            self.trouble = *n;
-            self.said = Some((text.clone(), now + 8.0));
+            self.heard = n.number;
+            // Time to read it, and all the time there is for Undo.
+            let long = if n.undo.is_some() { UNDO_S } else { 3.0 + n.text.chars().count() as f64 * 0.05 };
+            self.said = Some(Said { text: n.text.clone(), until: now + long, undo: n.undo.clone() });
         }
-        let Some((text, until)) = &self.said else { return };
-        if now >= *until {
+        let Some(Said { text, until, undo }) = self.said.clone() else { return };
+        if now >= until {
             self.said = None;
             return;
         }
@@ -217,13 +301,37 @@ impl App {
         let look = self.look;
         let p = ctx.layer_painter(egui::LayerId::new(Layer::Foreground, egui::Id::unique("toast")));
         let font = fonts::semi(14.0);
-        let most = (page.width() - 80.0).min(620.0);
+        let button = if undo.is_some() { 74.0 } else { 0.0 };
+        let most = (page.width() - 80.0 - button).min(620.0);
         // Measured first: the pill is as large as its words.
         let unseen = p.with_clip_rect(Rect::NOTHING);
-        let wide = unseen.layout_no_wrap(kit::visual(text).into_owned(), font.clone(), look.base).size().x.min(most);
-        let height = kit::lines(&unseen, pos2(0.0, 0.0), wide + 1.0, 4, text, &font, look.base);
-        let r = Align2::CENTER_BOTTOM.anchor_size(pos2(page.center().x, all.bottom() - 146.0), vec2(wide + 36.0, height + 22.0));
-        kit::fill(&p, r, 21.0, look.text);
-        kit::lines(&p, r.min + vec2(18.0, 11.0), wide + 1.0, 4, text, &font, look.base);
+        let wide = unseen.layout_no_wrap(kit::visual(&text).into_owned(), font.clone(), look.base).size().x.min(most);
+        let height = kit::lines(&unseen, pos2(0.0, 0.0), wide + 1.0, 4, &text, &font, look.base);
+        let size = vec2(wide + 36.0 + button, height + 22.0);
+        let r = Align2::CENTER_BOTTOM.anchor_size(pos2(page.center().x, all.bottom() - 146.0), size);
+        egui::Area::new(egui::Id::unique("toast")).order(Layer::Foreground).fixed_pos(r.min).constrain(false).fade_in(false).show(&ctx, |ui| {
+            ui.set_clip_rect(all);
+            ui.allocate_rect(r, Sense::click());
+            kit::fill(ui.painter(), r, 21.0, look.text);
+            kit::lines(ui.painter(), r.min + vec2(18.0, 11.0), wide + 1.0, 4, &text, &font, look.base);
+            let Some(undo) = undo else { return };
+            let b = Rect::from_center_size(pos2(r.right() - 42.0, r.center().y), vec2(66.0, 30.0));
+            let press = kit::press(ui, b, "undo", "Undo");
+            kit::fill(ui.painter(), b, 15.0, look.base.gamma_multiply(0.18 + 0.12 * kit::warmth(ui, &press)));
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, "Undo", fonts::semi(14.0), look.base);
+            kit::focus(ui, &look, &press, 15.0);
+            if press.clicked() {
+                self.said = None;
+                self.edit(Edit::Undo(undo));
+            }
+        });
     }
+}
+
+/// Words at the bottom of the page.
+#[derive(Clone)]
+pub struct Said {
+    text: String,
+    until: f64,
+    undo: Option<Undo>,
 }
