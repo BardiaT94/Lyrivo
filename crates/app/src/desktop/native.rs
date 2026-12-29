@@ -1,14 +1,8 @@
-//! macOS: the icon in the menu bar, and Now Playing with the media keys. Both live on the
-//! main thread, which the window's loop runs on. The Dock's click follows Aeri (GPL-3.0),
-//! src/macos.rs at 730d6a0.
+//! macOS and Windows: the icon in the menu bar or the tray, and what the system shows of the
+//! song, with the media keys. Both live on the main thread, which the window's loop runs on.
 
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
-use objc2::runtime::NSObjectProtocol;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject};
 use souvlaki::{MediaControlEvent as Event, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -31,11 +25,13 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    pub fn new(b: &Backend, wake: Waker) -> Desktop {
-        hear_dock(wake.clone());
+    /// `window`: Windows ties the media keys to one, which has to stay.
+    pub fn new(b: &Backend, wake: Waker, window: Option<*mut std::ffi::c_void>) -> Desktop {
+        #[cfg(target_os = "macos")]
+        super::dock::hear_dock(wake.clone());
         let first = Shown::default();
         let items: Vec<MenuItem> = ITEMS.iter().enumerate().map(|(k, i)| MenuItem::with_id(k.to_string(), first.label(*i), first.enabled(*i), None)).collect();
-        let tray = icon(&items).map_err(|e| log::warn!("no icon in the menu bar: {e:#}")).ok();
+        let tray = icon(&items).map_err(|e| log::warn!("no icon in the tray: {e:#}")).ok();
         b.set_tray(tray.is_some());
         let tell = wake.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
@@ -43,7 +39,18 @@ impl Desktop {
                 tell(Wake::Item(k));
             }
         })));
-        let config = PlatformConfig { display_name: "Lyrivo", dbus_name: "lyrivo", hwnd: None };
+        // In the tray of Windows a click opens the window, and only the right button the menu.
+        #[cfg(windows)]
+        {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            let tell = wake.clone();
+            TrayIconEvent::set_event_handler(Some(move |e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    tell(Wake::Show(None));
+                }
+            }));
+        }
+        let config = PlatformConfig { display_name: "Lyrivo", dbus_name: "lyrivo", hwnd: window };
         let mut controls = MediaControls::new(config).map_err(|e| log::warn!("no media keys: {e:?}")).ok();
         if let Some(c) = &mut controls {
             let (b, wake) = (b.clone(), wake.clone());
@@ -115,51 +122,21 @@ fn icon(items: &[MenuItem]) -> anyhow::Result<TrayIcon> {
             menu.append(&PredefinedMenuItem::separator())?;
         }
     }
+    let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Lyrivo");
     // One color, as all icons up there: macOS makes it dark or light with the bar.
-    const SIDE: u16 = 44;
-    let pixels = crate::icons::mark(SIDE).pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
-    let icon = Icon::from_rgba(pixels, SIDE as u32, SIDE as u32)?;
-    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_icon_templated(icon).with_tooltip("Lyrivo").build()?)
-}
-
-/// Whom the Dock tells.
-static DOCK: OnceLock<Waker> = OnceLock::new();
-
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "LyrivoDock"]
-    struct Dock;
-
-    unsafe impl NSObjectProtocol for Dock {}
-
-    impl Dock {
-        #[unsafe(method(reopen:reply:))]
-        fn reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-            if let Some(wake) = DOCK.get() {
-                wake(Wake::Show(None));
-            }
-        }
-    }
-);
-
-/// A click on the Dock's icon opens the window that was closed. winit owns the program's
-/// delegate, so the event is taken where it comes in.
-fn hear_dock(wake: Waker) {
-    const CORE: u32 = u32::from_be_bytes(*b"aevt");
-    const REOPEN: u32 = u32::from_be_bytes(*b"rapp");
-    let Some(main) = MainThreadMarker::new() else { return };
-    if DOCK.set(wake).is_err() {
-        return;
-    }
-    // SAFETY: a plain `init` of NSObject, and a selector this class has with these arguments.
-    unsafe {
-        let dock: Retained<Dock> = msg_send![super(Dock::alloc(main).set_ivars(())), init];
-        let events = NSAppleEventManager::sharedAppleEventManager();
-        let () = msg_send![&events, setEventHandler: &*dock, andSelector: sel!(reopen:reply:), forEventClass: CORE, andEventID: REOPEN];
-        // The manager does not keep it, and it is needed as long as the program runs.
-        std::mem::forget(dock);
-    }
+    #[cfg(target_os = "macos")]
+    let tray = {
+        const SIDE: u16 = 44;
+        let pixels = crate::icons::mark(SIDE).pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+        tray.with_icon_templated(Icon::from_rgba(pixels, SIDE as u32, SIDE as u32)?)
+    };
+    #[cfg(windows)]
+    let tray = {
+        let img = image::load_from_memory(include_bytes!("../../assets/icon/32.png"))?.into_rgba8();
+        let (w, h) = img.dimensions();
+        tray.with_icon(Icon::from_rgba(img.into_raw(), w, h)?).with_menu_on_left_click(false)
+    };
+    Ok(tray.build()?)
 }
 
 fn heard(b: &Backend, wake: &Waker, e: Event) {

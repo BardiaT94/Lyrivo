@@ -131,7 +131,8 @@ pub fn pane(screen: Rect, p: Pane) -> Shape {
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
 
-/// The window goes, and what was made on the card for it with it.
+/// The window goes, and what was made on the card for it with it. Windows only hides it.
+#[cfg(not(windows))]
 pub fn forget() {
     *GPU.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

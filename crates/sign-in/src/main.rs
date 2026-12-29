@@ -4,6 +4,9 @@
 //! all its memory back; two window libraries never meet in one process; and Lyrivo starts
 //! without loading a web browser.
 
+// Without it Windows opens a terminal beside the page.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]

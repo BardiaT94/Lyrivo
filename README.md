@@ -2,7 +2,7 @@
 
 # Lyrivo
 
-Lyrivo is a music player for the desktop, for Linux and macOS, with Windows to come. It plays from YouTube
+Lyrivo is a music player for the desktop, for Linux, macOS and Windows. It plays from YouTube
 Music with your own account, is written in Rust, and has no web browser inside.
 
 ![Lyrivo's window: playlists on the left, the song from last time and mixes in the middle, and the player bar below](assets/home.png)
@@ -18,7 +18,7 @@ Music with your own account, is written in Rust, and has no web browser inside.
 
 ![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)
 
-*The songs in these pictures are made up. Lyrivo is young: there is no release yet, and nobody has tried the Mac version.*
+*The songs in these pictures are made up. Lyrivo is young: there is no release yet, and the Mac and Windows versions are new.*
 
 ## Install on Linux
 

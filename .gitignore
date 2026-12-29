@@ -1,3 +1,5 @@
 target/
 reference/
 private/
+dist-windows/
+LyrivoSetup.exe

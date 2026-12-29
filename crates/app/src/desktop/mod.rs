@@ -3,15 +3,23 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", windows))]
+mod native;
 #[cfg(target_os = "macos")]
-mod macos;
+mod dock;
+#[cfg(windows)]
+mod single;
 
 #[cfg(all(target_os = "linux", not(feature = "demo")))]
 pub use linux::is_running;
 #[cfg(target_os = "linux")]
 pub use linux::run;
-#[cfg(target_os = "macos")]
-pub use macos::Desktop;
+#[cfg(any(target_os = "macos", windows))]
+pub use native::Desktop;
+#[cfg(all(windows, not(feature = "demo")))]
+pub use single::is_running;
+#[cfg(windows)]
+pub use single::listen;
 
 use model::Track;
 
@@ -21,8 +29,8 @@ use crate::edits::Edit;
 #[cfg(test)]
 use crate::edits::AddList;
 
-/// The system sees to it there, or there is no such thing yet.
-#[cfg(all(not(target_os = "linux"), not(feature = "demo")))]
+/// macOS sees to it itself.
+#[cfg(all(target_os = "macos", not(feature = "demo")))]
 pub fn is_running() -> bool {
     false
 }

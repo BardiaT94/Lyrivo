@@ -39,7 +39,7 @@ pub enum Wake {
     /// allowed to come forward.
     Show(Option<String>),
     /// An item of the tray's menu, by its place.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Item(usize),
     Exit,
 }
@@ -55,7 +55,7 @@ pub fn run(size: [f32; 2], start: impl FnOnce(&egui::Context, Waker) -> App + 's
         ctx: egui::Context::default(),
         parts: None,
         app: None,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         desktop: None,
         repaint_at: None,
         covered: false,
@@ -93,7 +93,7 @@ struct Runner {
     parts: Option<Parts>,
     /// It lives on without a window.
     app: Option<App>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     desktop: Option<crate::desktop::Desktop>,
     repaint_at: Option<Instant>,
     /// Nobody can see the window: nothing is drawn.
@@ -338,8 +338,18 @@ impl Runner {
         if self.app.as_ref().is_some_and(App::stays) { self.hide() } else { self.close(el) }
     }
 
+    /// Only out of sight there: the media keys belong to this window.
+    #[cfg(windows)]
+    fn hide(&mut self) {
+        if let Some(p) = &self.parts {
+            p.window.set_visible(false);
+            (self.covered, self.repaint_at) = (true, None);
+        }
+    }
+
     /// Lets go of the window and all that belongs to it. Wayland has no way to only hide one,
     /// and without it the music needs far less memory.
+    #[cfg(not(windows))]
     fn hide(&mut self) {
         let Some(mut p) = self.parts.take() else { return };
         p.window.set_visible(false);
@@ -359,6 +369,12 @@ impl Runner {
 
     fn show(&mut self, el: &ActiveEventLoop, token: Option<String>) {
         if let Some(p) = &self.parts {
+            #[cfg(windows)]
+            {
+                p.window.set_visible(true);
+                self.covered = false;
+                p.window.request_redraw();
+            }
             if p.window.has_focus() {
                 return;
             }
@@ -405,13 +421,23 @@ impl Runner {
     }
 
     /// The menu bar's icon and Now Playing. They belong to the main thread there.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn tell_desktop(&mut self) {
         let Some(b) = self.app.as_ref().and_then(App::backend) else { return };
         if self.desktop.is_none() {
             let proxy = self.proxy.clone();
             let wake: Waker = Arc::new(move |w| drop(proxy.send_event(w)));
-            self.desktop = Some(crate::desktop::Desktop::new(b, wake));
+            // Windows ties the media keys to the window, which is only hidden there.
+            #[cfg(windows)]
+            let window = {
+                let handle = self.parts.as_ref().and_then(|p| p.window.window_handle().ok()).map(|h| h.as_raw());
+                let Some(winit::raw_window_handle::RawWindowHandle::Win32(h)) = handle else { return };
+                crate::desktop::listen(wake.clone());
+                Some(h.hwnd.get() as *mut std::ffi::c_void)
+            };
+            #[cfg(target_os = "macos")]
+            let window = None;
+            self.desktop = Some(crate::desktop::Desktop::new(b, wake, window));
         }
         if let Some(d) = &mut self.desktop {
             d.update(&b.now());
@@ -481,14 +507,14 @@ impl ApplicationHandler<Wake> for Runner {
             }
             Wake::Changed => {
                 self.redraw_soon();
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 self.tell_desktop();
                 if self.parts.is_none() {
                     self.wait(el);
                 }
             }
             Wake::Show(token) => self.show(el, token),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Wake::Item(k) => {
                 if let (Some(d), Some(b)) = (&self.desktop, self.app.as_ref().and_then(App::backend)) {
                     d.clicked(k, b);

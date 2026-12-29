@@ -51,31 +51,67 @@ fn forget(profile: &Path) {
     }
 }
 
-/// One entry for each account: some systems take only a few kilobytes in one. The first
+/// Windows takes 2560 bytes in one entry at most, and a session has about 3000: there it is
+/// kept in several.
+const PART: usize = if cfg!(windows) { 2400 } else { usize::MAX };
+/// More parts than any session needs.
+const PARTS: usize = 16;
+
+/// One entry for each account, and for each part of its session after the first. The first
 /// account's has no id behind it.
-fn entry(account: &str) -> anyhow::Result<keyring::Entry> {
+fn entry(account: &str, part: usize) -> anyhow::Result<keyring::Entry> {
     // Tests keep out of the real entries.
     let name = if cfg!(test) { "test" } else { ENTRY };
-    Ok(keyring::Entry::new(SERVICE, format!("{name} {account}").trim_end())?)
+    let part = if part == 0 { String::new() } else { format!(" part {}", part + 1) };
+    Ok(keyring::Entry::new(SERVICE, format!("{}{part}", format!("{name} {account}").trim_end()).as_str())?)
 }
 
-pub fn load(account: &str) -> anyhow::Result<Option<Session>> {
-    match entry(account)?.get_password() {
-        Ok(s) => Ok(serde_json::from_str(&s).ok()),
+fn read(account: &str, part: usize) -> anyhow::Result<Option<Vec<u8>>> {
+    match entry(account, part)?.get_secret() {
+        Ok(s) => Ok(Some(s)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e).context("the system keyring did not answer"),
     }
 }
 
+pub fn load(account: &str) -> anyhow::Result<Option<Session>> {
+    let Some(mut all) = read(account, 0)? else { return Ok(None) };
+    // A part that is full has another one after it.
+    let mut last = all.len();
+    for part in 1..PARTS {
+        if last < PART {
+            break;
+        }
+        let Some(more) = read(account, part)? else { break };
+        last = more.len();
+        all.extend(more);
+    }
+    Ok(serde_json::from_slice(&all).ok())
+}
+
 pub fn save(account: &str, session: &Session) -> anyhow::Result<()> {
-    entry(account)?.set_password(&serde_json::to_string(session)?).context("the system keyring did not take the session")
+    let all = serde_json::to_vec(session)?;
+    let parts: Vec<&[u8]> = all.chunks(PART).collect();
+    anyhow::ensure!(parts.len() < PARTS, "the session is too large for the keyring");
+    for (k, part) in parts.iter().enumerate() {
+        entry(account, k)?.set_secret(part).context("the system keyring did not take the session")?;
+    }
+    // Where the last part is full, an empty one says that nothing follows.
+    if parts.last().is_some_and(|p| p.len() == PART) {
+        entry(account, parts.len())?.set_secret(b" ")?;
+    }
+    Ok(())
 }
 
 pub fn delete(account: &str) -> anyhow::Result<()> {
-    match entry(account)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.into()),
+    for part in 0..if PART == usize::MAX { 1 } else { PARTS } {
+        match entry(account, part)?.delete_credential() {
+            Ok(()) => {}
+            Err(keyring::Error::NoEntry) => break,
+            Err(e) => return Err(e.into()),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

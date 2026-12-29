@@ -1,5 +1,8 @@
 //! Lyrivo, the app.
 
+// Without it Windows opens a terminal beside the window.
+#![cfg_attr(all(windows, not(feature = "demo")), windows_subsystem = "windows")]
+
 mod accounts;
 mod app;
 mod backend;

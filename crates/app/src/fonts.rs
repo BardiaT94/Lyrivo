@@ -79,9 +79,12 @@ fn system() -> Vec<(PathBuf, u32)> {
     names.iter().map(|n| (PathBuf::from("/System/Library/Fonts").join(n), 0)).filter(|f| f.0.exists()).collect()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
 fn system() -> Vec<(PathBuf, u32)> {
-    vec![]
+    // Japanese, Korean, Chinese, then Greek, Cyrillic and Hebrew, India, Thai, Ethiopic, and signs.
+    let names = ["YuGothM.ttc", "malgun.ttf", "msyh.ttc", "segoeui.ttf", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "seguisym.ttf"];
+    let folder = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("Fonts");
+    names.iter().map(|n| (folder.join(n), 0)).filter(|f| f.0.exists()).collect()
 }
 
 /// The first font for each script in which songs are named, each once.

@@ -178,7 +178,7 @@ impl App {
         self.settings.stay && self.backend.as_ref().is_some_and(|b| b.now().tray)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn backend(&self) -> Option<&Backend> {
         self.backend.as_ref()
     }

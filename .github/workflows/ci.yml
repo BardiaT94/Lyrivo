@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         # The Intel Mac: the Apple silicon ones are often all taken.
-        os: [ubuntu-24.04, macos-15-intel]
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
