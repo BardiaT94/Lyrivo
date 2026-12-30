@@ -1,5 +1,5 @@
 {
-  "version": 20261228,
+  "version": 20261230,
   "ejs": "0.9.0",
   "browser_ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
   "music": { "name": "WEB_REMIX", "id": "67", "version": "1.20260707.12.00" },
@@ -30,5 +30,10 @@
   "search_videos": "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
   "mix_prefix": "RDAMVM",
   "mix_list_prefix": "RDAMPL",
-  "mix_params": "wAEB8gECeAE%3D"
+  "mix_params": "wAEB8gECeAE%3D",
+  "followed": "FEmusic_library_corpus_artists",
+  "tickets": {
+    "fields": "contents/twoColumnWatchNextResults/results/results/contents(videoPrimaryInfoRenderer/title,ticketShelfRenderer(title,events/ticketEventRenderer(title,subtitle1,subtitle2,timeMonth,timeDay,timeWeekday,timeTime,linkText,buttonCommand(urlEndpoint/url,openPopupAction/popup/menuPopupRenderer/items/menuCustomIconItemRenderer(actionText,command/urlEndpoint/url)))))",
+    "most": 21
+  }
 }

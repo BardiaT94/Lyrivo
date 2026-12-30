@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod arrange;
 pub mod backend;
+pub mod concerts;
 pub mod deck;
 pub mod downloads;
 pub mod edits;
@@ -12,6 +13,7 @@ pub mod keeping;
 pub mod light;
 pub mod pages;
 pub mod pictures;
+pub mod places;
 pub mod system;
 pub mod talk;
 pub mod theme;

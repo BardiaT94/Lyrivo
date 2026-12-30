@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Align2, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use lyrivo_core::concerts::FAR;
 use lyrivo_core::downloads::State;
 use lyrivo_core::light::{self, Light, toward};
 use lyrivo_core::theme::ACCENTS;
@@ -74,6 +75,9 @@ pub struct App {
     /// The pages before this one.
     pub back: crate::way::Way,
     pub search: crate::search::Typed,
+    /// The place in Settings that concerts are near to, and that somebody comes to change it.
+    pub place: crate::concerts::Typed,
+    pub to_place: bool,
     /// The lyrics over the page.
     pub sheet: crate::sheet::Sheet,
     /// Something played since the start: Home no longer offers to go on.
@@ -135,6 +139,8 @@ impl App {
             page: Page::Home,
             back: Default::default(),
             search: Default::default(),
+            place: Default::default(),
+            to_place: false,
             sheet: Default::default(),
             sounded: false,
             bare: needs_buttons(),
@@ -529,7 +535,8 @@ impl App {
             Page::Artist(id) => self.ask(Command::Artist(id.clone())),
             Page::Album(id) => self.ask(Command::Album(id.clone())),
             Page::Search => self.search.focus = true,
-            Page::Concerts | Page::Settings => {}
+            Page::Concerts => self.ask(Command::Concerts),
+            Page::Settings => {}
         }
     }
 
@@ -618,7 +625,7 @@ impl App {
                 Page::Artist(id) => self.artist_page(ui, at, width, &id),
                 Page::Album(id) => self.album_page(ui, at, width, &id),
                 Page::Recent => self.recent_page(ui, at, width),
-                Page::Concerts => title(ui, &self.look, at, "Concerts"),
+                Page::Concerts => self.concerts_page(ui, at, width),
                 Page::Settings => self.settings_page(ui, at, width),
             };
             // The last row can be scrolled clear of the bar.
@@ -884,6 +891,18 @@ impl App {
             }
             y += high;
         }
+
+        y = heading(ui, y, "Concerts");
+        let wide = (width * 0.45).min(300.0);
+        self.place_field(ui, Rect::from_min_size(pos2(at.x + width - wide, y + 8.0), vec2(wide, 40.0)));
+        y += option(ui, y, "Where you are", &self.place_note(), wide);
+        let miles = self.now.near.as_ref().map_or(Some(100), |n| n.miles);
+        let now = FAR.iter().position(|f| f.0 == miles).unwrap_or(1);
+        let (picked, high) = choice(ui, y, "far", "What is near", "Artists you follow or hear most are shown wherever they play", &FAR.map(|f| f.1), now);
+        if let Some(k) = picked {
+            self.ask(Command::Within(FAR[k].0));
+        }
+        y += high;
 
         y = heading(ui, y, "Window");
         let note = if self.now.tray { "An icon in the tray brings the window back" } else { "This desktop has no tray: closing the window stops the music" };

@@ -43,6 +43,15 @@ pub struct PlayerScript {
     pub path: String,
 }
 
+/// The concerts under a video.
+#[derive(Clone, Deserialize)]
+pub struct Tickets {
+    /// What is asked of the page, which is large.
+    pub fields: String,
+    /// As many as it shows of one artist.
+    pub most: usize,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Rules {
     /// The date the set was made, as a number: the newer one wins.
@@ -64,6 +73,11 @@ pub struct Rules {
     pub mix_prefix: String,
     pub mix_list_prefix: String,
     pub mix_params: String,
+    /// The page with the artists somebody follows.
+    #[serde(default = "followed")]
+    pub followed: String,
+    #[serde(default = "tickets")]
+    pub tickets: Tickets,
     #[serde(skip)]
     pub solver_lib: String,
     #[serde(skip)]
@@ -73,6 +87,16 @@ pub struct Rules {
 /// For a set of rules from before there was a choice.
 fn little_itags() -> Vec<u64> {
     vec![250, 249, 251, 140, 139]
+}
+
+// The same for sets from before there were concerts.
+
+fn followed() -> String {
+    "FEmusic_library_corpus_artists".into()
+}
+
+fn tickets() -> Tickets {
+    Tickets { fields: "contents".into(), most: 21 }
 }
 
 impl Rules {

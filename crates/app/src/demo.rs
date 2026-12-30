@@ -1,6 +1,6 @@
 //! Made-up songs, and the measuring. Only in builds with the `demo` feature.
 //!
-//! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
+//! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES]
 //!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Rect, vec2};
+use lyrivo_core::concerts::{Act, Concerts, Part, Tour, demo};
 use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::light::Light;
 use lyrivo_core::pictures::RgbImage;
@@ -219,6 +220,7 @@ impl Demo {
                     d.page = match next().as_str() {
                         "settings" => Some(Page::Settings),
                         "search" => Some(Page::Search),
+                        "concerts" => Some(Page::Concerts),
                         "recent" => Some(Page::Recent),
                         "artist" => Some(Page::Artist("UC-Nora Vale".into())),
                         "album" => Some(Page::Album("MPRE-Low Tide".into())),
@@ -523,6 +525,9 @@ impl Demo {
             charts: Sheet { it: Some(Self::charts().into()), reading: Reading::No },
             artists: [("UC-Nora Vale".to_owned(), Sheet { it: Some(Self::artist(&song).into()), reading: Reading::No })].into(),
             albums: [("MPRE-Low Tide".to_owned(), Sheet { it: Some(Self::album(&song).into()), reading: Reading::No })].into(),
+            concerts: Self::concerts().into(),
+            tours: [("UC-Nora Vale".to_owned(), Self::tour(0, 7))].into(),
+            near: Some(lyrivo_core::concerts::Near { place: "Tampa, FL".into(), at: Some((27.95, -82.46)), ..Default::default() }.into()),
             look: Look {
                 words: "nora".into(),
                 own: Arc::new(crate::pages::matching((0..SONGS.len()).map(song).collect(), "nora")),
@@ -569,6 +574,44 @@ impl Demo {
             ..Default::default()
         };
         Comments { song: "0".into(), count: Some("1,204".into()), all: all.into(), answers: [("a".to_owned(), answers)].into(), ..Default::default() }
+    }
+
+    /// So many concerts of one of the artists.
+    fn tour(k: usize, many: usize) -> Arc<Tour> {
+        const PLACES: [(&str, &str, Option<u32>); 9] = [
+            ("Tampa, FL", "The Orange Room", Some(4)),
+            ("Oslo, Norway", "Harbor Hall", Some(4800)),
+            ("New York", "Pier Nine", Some(1005)),
+            ("Montréal, QC, Canada", "Théâtre des Quais", Some(1310)),
+            ("Orlando, FL", "Lakeside Amphitheater at the Old Citrus Exchange", Some(78)),
+            ("Ciudad de México, CDMX, Mexico", "Foro del Agua", Some(1180)),
+            ("Berlin, Germany", "Alte Werft", Some(4900)),
+            ("Denver, CO", "Granite Theater", Some(1510)),
+            ("Zürich, Switzerland", "Halle am See", Some(4860)),
+        ];
+        let from = chrono::NaiveDate::from_ymd_opt(2027, 1, 14).unwrap_or_default();
+        let one = |n: usize| {
+            let (city, venue, miles) = PLACES[(n + k) % PLACES.len()];
+            let sellers: &[&str] = if n % 4 == 1 { &["Ticketmaster", "Eventim", "See Tickets"] } else { &["Ticketmaster"] };
+            demo::concert(from + chrono::Days::new((n * 9 + k * 5) as u64), if n.is_multiple_of(3) { "7:30 PM" } else { "8:00 PM" }, city, venue, sellers, miles)
+        };
+        let act = Act { id: Some(format!("UC-{}", SONGS[k].1)), name: SONGS[k].1.into(), picture: Some(format!("made-up:{k}")), song: None };
+        Arc::new(demo::tour(act, (0..many).map(one).collect(), many >= 21))
+    }
+
+    fn concerts() -> Concerts {
+        let near = |k| {
+            let mut t = (*Self::tour(k, 9)).clone();
+            t.all.retain(|c| c.near);
+            Arc::new(t)
+        };
+        Concerts {
+            followed: Part { tours: vec![Self::tour(0, 7), Self::tour(2, 1)], quiet: vec!["Tall Pines".into()] },
+            heard: Part { tours: vec![Self::tour(3, 21)], quiet: ["Hana Reed", "Calm Keys", "Ode & Ember"].map(str::to_owned).into() },
+            others: Part { tours: vec![near(1), near(5)], quiet: vec![] },
+            follows: Some(3),
+            ..Default::default()
+        }
     }
 
     fn home(song: &dyn Fn(usize) -> Track) -> Home {

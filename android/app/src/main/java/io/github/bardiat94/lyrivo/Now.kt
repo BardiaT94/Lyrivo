@@ -131,6 +131,36 @@ data class Talk(
     val answers: Map<String, Written> = mapOf(),
 )
 
+@Serializable data class Seller(val name: String, val url: String)
+
+/** A concert. `date`: "2027-05-06". `near`: "80 miles", only where it is near. */
+@Serializable data class Ticket(val date: String, val time: String = "", val city: String = "", val venue: String = "", val sellers: List<Seller> = listOf(), val near: String? = null)
+
+/** The concerts of one artist. `cut`: there can be later ones. */
+@Serializable data class Tour(val id: String? = null, val name: String, val picture: String? = null, val about: String = "", val all: List<Ticket> = listOf(), val cut: Boolean = false)
+
+/** `quiet`: "Low, Enya and 9 more", those without a concert. */
+@Serializable data class Artists(val tours: List<Tour> = listOf(), val quiet: String = "")
+
+/** The page with the concerts. `follows`: how many artists the account follows; `done` of `of` were asked about. */
+@Serializable
+data class Concerts(
+    val followed: Artists = Artists(),
+    val heard: Artists = Artists(),
+    val others: Artists = Artists(),
+    val follows: Int? = null,
+    val done: Int = 0,
+    val of: Int = 0,
+    val reading: Boolean = false,
+    val trouble: String? = null,
+)
+
+/** Where somebody is, and how many miles are near; without `miles`, any distance. `wrong`: what was typed and is no place. */
+@Serializable
+data class Near(val place: String = "", val miles: Int? = null, val wrong: String? = null, val choices: List<Far> = listOf()) {
+    @Serializable data class Far(val miles: Int? = null, val name: String)
+}
+
 /** How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or "stopped"; `trouble` says more of the last two. */
 @Serializable data class Download(val here: Int = 0, val all: Int = 0, val state: String = "coming", val trouble: String? = null)
 
@@ -184,9 +214,12 @@ private data class News(
     val charts: Paper<Charts>? = null,
     val look: Look? = null,
     val comments: Talk? = null,
+    val concerts: Concerts? = null,
+    val near: Near? = null,
     val songs: Map<String, Songs?> = mapOf(),
     val artists: Map<String, Paper<Artist>?> = mapOf(),
     val albums: Map<String, Paper<Album>?> = mapOf(),
+    val tours: Map<String, Tour?> = mapOf(),
 )
 
 /** What there is to show, as the engine said last. */
@@ -227,9 +260,14 @@ object Now {
         private set
     var comments by mutableStateOf(Talk())
         private set
+    var concerts by mutableStateOf(Concerts())
+        private set
+    var near by mutableStateOf(Near())
+        private set
     val songs = mutableStateMapOf<String, Songs>()
     val artists = mutableStateMapOf<String, Paper<Artist>>()
     val albums = mutableStateMapOf<String, Paper<Album>>()
+    val tours = mutableStateMapOf<String, Tour>()
 
     /** Where the song is, in ms. The debug build's made-up songs have a clock of their own. */
     var clock: () -> Long = Engine::position
@@ -282,12 +320,15 @@ object Now {
         n.charts?.let { charts = it }
         n.look?.let { look = it }
         n.comments?.let { comments = it }
+        n.concerts?.let { concerts = it }
+        n.near?.let { near = it }
         for ((id, new) in n.songs) {
             // Only its end comes when a list grew.
             if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
         }
         for ((id, new) in n.artists) if (new == null) artists.remove(id) else artists[id] = new
         for ((id, new) in n.albums) if (new == null) albums.remove(id) else albums[id] = new
+        for ((id, new) in n.tours) if (new == null) tours.remove(id) else tours[id] = new
     }
 }
 
@@ -315,6 +356,13 @@ object Ask {
     fun comments(song: String) = send("comments") { put("song", song) }
     fun moreComments() = send("more_comments")
     fun answers(id: String) = send("answers") { put("id", id) }
+    fun concerts() = send("concerts")
+
+    /** The city or ZIP code somebody is at; empty: it is not said. */
+    fun near(words: String) = send("near") { put("words", words) }
+
+    /** How many miles are near; without them, any distance. */
+    fun within(miles: Int?) = send("within") { miles?.let { put("miles", it) } }
     fun follow(id: String, on: Boolean) = send("follow") { put("id", id); put("on", on) }
 
     /** The songs `place` has, from the one at `at`, or shuffled. */

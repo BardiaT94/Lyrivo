@@ -139,7 +139,8 @@ fun Television(ui: Ui) = CompositionLocalProvider(LocalUi provides ui, LocalTele
 
 @Composable
 private fun TvPage(page: Page) = when (page) {
-    Page.Home, Page.Recent -> TvHome()
+    // Its concerts would open in a browser, which a television seldom has.
+    Page.Home, Page.Recent, Page.Concerts -> TvHome()
     Page.Search -> TvSearch()
     Page.Lists -> TvLists()
     is Page.List -> TvList(page.id)

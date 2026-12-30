@@ -249,6 +249,11 @@ impl Store {
         self.songs("JOIN (SELECT song, max(at) AS at FROM play GROUP BY song) p ON p.song = s.id ORDER BY p.at DESC LIMIT ?", "p.at", most)
     }
 
+    /// The same songs with how often each was heard, the most heard one first.
+    pub fn plays(&self) -> anyhow::Result<Vec<(Track, u64)>> {
+        self.songs("JOIN (SELECT song, count(*) AS n, max(at) AS at FROM play GROUP BY song) p ON p.song = s.id ORDER BY p.n DESC, p.at DESC LIMIT ?", "p.n", usize::MAX >> 1)
+    }
+
     /// Liked songs, in no order.
     pub fn liked(&self) -> anyhow::Result<Vec<Track>> {
         Ok(self.songs("JOIN rating r ON r.song = s.id WHERE r.value = 1 LIMIT ?", "0", usize::MAX >> 1)?.into_iter().map(|s| s.0).collect())

@@ -76,6 +76,10 @@ impl App {
             };
             y = self.rows(ui, pos2(at.x, top), width, "popular", &Arc::new(a.songs.clone()), Rows::default());
         }
+        if let Some(t) = self.now.tours.get(id).filter(|t| !t.all.is_empty()).cloned() {
+            let top = self.heading(ui, pos2(at.x, y), width, "Concerts");
+            y = self.tickets(ui, pos2(at.x, top), width, &t);
+        }
         for (theirs, ours) in SHELVES {
             if let Some(s) = a.shelves.iter().find(|s| s.title == theirs) {
                 y = self.strip(ui, pos2(at.x, y), width, ours, &s.cards);

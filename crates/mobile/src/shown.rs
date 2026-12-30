@@ -7,6 +7,7 @@ use std::time::Instant;
 use lyrivo_core::accounts::Accounts;
 use lyrivo_core::arrange::stays;
 use lyrivo_core::backend::{Reading, Snapshot, Who};
+use lyrivo_core::concerts::{self, Concert, Concerts, Near, Part, Seller, Tour};
 use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::deck::{Deck, Going, Stops};
 use lyrivo_core::keeping::{self, Room};
@@ -178,6 +179,91 @@ impl<'a> From<&'a Comments> for Talk<'a> {
     }
 }
 
+#[derive(Serialize)]
+struct Ticket<'a> {
+    /// "2027-05-06".
+    date: String,
+    time: &'a str,
+    city: &'a str,
+    venue: &'a str,
+    sellers: &'a [Seller],
+    /// "80 miles", only where it is near.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    near: Option<String>,
+}
+
+/// The concerts of one artist.
+#[derive(Serialize)]
+struct Touring<'a> {
+    id: Option<&'a str>,
+    name: &'a str,
+    picture: Option<&'a str>,
+    about: String,
+    all: Vec<Ticket<'a>>,
+    /// There can be later ones.
+    cut: bool,
+}
+
+impl<'a> From<&'a Tour> for Touring<'a> {
+    fn from(t: &'a Tour) -> Self {
+        let ticket = |c: &'a Concert| Ticket { date: c.date.to_string(), time: &c.time, city: &c.city, venue: &c.venue, sellers: &c.sellers, near: c.miles.filter(|_| c.near).map(concerts::distance) };
+        Touring { id: t.act.id.as_deref(), name: &t.act.name, picture: t.act.picture.as_deref(), about: concerts::summary(t), all: t.all.iter().map(ticket).collect(), cut: t.cut }
+    }
+}
+
+#[derive(Serialize)]
+struct Artists<'a> {
+    tours: Vec<Touring<'a>>,
+    /// "Low, Enya and 9 more": those without a concert.
+    quiet: String,
+}
+
+impl<'a> From<&'a Part> for Artists<'a> {
+    fn from(p: &'a Part) -> Self {
+        const NAMED: usize = 8;
+        Artists { tours: p.tours.iter().map(|t| (&**t).into()).collect(), quiet: concerts::names(&p.quiet, NAMED) }
+    }
+}
+
+#[derive(Serialize)]
+struct Stage<'a> {
+    followed: Artists<'a>,
+    heard: Artists<'a>,
+    others: Artists<'a>,
+    follows: Option<usize>,
+    done: usize,
+    of: usize,
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+impl<'a> From<&'a Concerts> for Stage<'a> {
+    fn from(c: &'a Concerts) -> Self {
+        Stage { followed: (&c.followed).into(), heard: (&c.heard).into(), others: (&c.others).into(), follows: c.follows, done: c.done, of: c.of, read: (&c.reading).into() }
+    }
+}
+
+/// Where somebody is, and what is near for them.
+#[derive(Serialize)]
+struct Place<'a> {
+    place: &'a str,
+    miles: Option<u32>,
+    wrong: Option<&'a str>,
+    choices: Vec<Far>,
+}
+
+#[derive(Serialize)]
+struct Far {
+    miles: Option<u32>,
+    name: &'static str,
+}
+
+impl<'a> From<&'a Near> for Place<'a> {
+    fn from(n: &'a Near) -> Self {
+        Place { place: &n.place, miles: n.miles, wrong: n.wrong.as_deref(), choices: concerts::FAR.iter().map(|&(miles, name)| Far { miles, name }).collect() }
+    }
+}
+
 /// How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or
 /// "stopped"; the last two say more in words.
 #[derive(Serialize)]
@@ -269,13 +355,19 @@ struct News<'a> {
     look: Option<Looked<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     comments: Option<Talk<'a>>,
-    /// These three by id; `null` for one that is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concerts: Option<Stage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    near: Option<Place<'a>>,
+    /// These four by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     artists: HashMap<&'a str, Option<Paper<'a, Artist>>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     albums: HashMap<&'a str, Option<Paper<'a, Album>>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    tours: HashMap<&'a str, Option<Touring<'a>>>,
 }
 
 fn same<T: ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
@@ -421,6 +513,12 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if !same(&old.comments, &new.comments) {
         n.comments = Some((&*new.comments).into());
     }
+    if !same(&old.concerts, &new.concerts) {
+        n.concerts = Some((&*new.concerts).into());
+    }
+    if !same_maybe(&old.near, &new.near) {
+        n.near = new.near.as_deref().map(Place::from);
+    }
     n.songs = entries(
         &old.songs,
         &new.songs,
@@ -432,6 +530,7 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     );
     n.artists = entries(&old.artists, &new.artists, same_sheet, |_, s| s.into());
     n.albums = entries(&old.albums, &new.albums, same_sheet, |_, s| s.into());
+    n.tours = entries(&old.tours, &new.tours, same, |_, t| (&**t).into());
     let json = serde_json::to_vec(&n)?;
     Ok((json != b"{}").then_some(json))
 }
@@ -492,6 +591,25 @@ mod tests {
         assert_eq!(told(Some(&old), &new)["translation"]["lines"], json!(["uno"]));
         assert_eq!(told(Some(&new), &old)["translation"], Value::Null);
         assert!(told(Some(&new), &old).as_object().unwrap().contains_key("translation"), "it is said that it went");
+    }
+
+    #[test]
+    fn concerts_are_told_with_how_far_they_are() {
+        let old = Snapshot::default();
+        let tour = |near: bool| -> Arc<Tour> {
+            let c = json!({"date": "2027-05-06", "time": "8:00 PM", "city": "Oslo, Norway", "venue": "Hall", "sellers": [{"name": "S", "url": "https://s.example"}], "at": null, "miles": 80, "near": near});
+            Arc::new(serde_json::from_value(json!({"act": {"id": "UC", "name": "Nora", "picture": null}, "all": [c], "cut": false, "asked": 0, "similar": []})).unwrap())
+        };
+        let mut new = old.clone();
+        new.concerts = Arc::new(Concerts { heard: Part { tours: vec![tour(false)], quiet: vec!["Low".into()] }, ..Default::default() });
+        new.tours.insert("UC".into(), tour(true));
+        new.near = Some(Arc::new(Near { miles: None, ..Default::default() }));
+        let n = told(Some(&old), &new);
+        let heard = &n["concerts"]["heard"];
+        assert_eq!((&heard["quiet"], &heard["tours"][0]["about"]), (&json!("Low"), &json!("One concert, on May 6 in Oslo, Norway")));
+        assert_eq!(heard["tours"][0]["all"][0], json!({"date": "2027-05-06", "time": "8:00 PM", "city": "Oslo, Norway", "venue": "Hall", "sellers": [{"name": "S", "url": "https://s.example"}]}));
+        assert_eq!((&n["tours"]["UC"]["all"][0]["near"], &n["near"]["miles"], &n["near"]["choices"][3]["name"]), (&json!("80 miles"), &Value::Null, &json!("Any")));
+        assert_eq!(told(Some(&new), &Snapshot { tours: HashMap::new(), ..new.clone() }), json!({"tours": {"UC": null}}));
     }
 
     #[test]

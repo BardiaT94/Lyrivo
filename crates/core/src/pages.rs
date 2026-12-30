@@ -98,8 +98,11 @@ impl Worker {
             Command::Charts(code) => self.charts(Some(code)).await,
             Command::Artist(id) => {
                 let get = self.yt.artist(&id);
-                self.sheet(format!("artist {id}"), get, |s, x| drop(s.artists.insert(id.clone(), x)), |s| s.artists.get(&id).cloned()).await;
+                let artist = self.sheet(format!("artist {id}"), get, |s, x| drop(s.artists.insert(id.clone(), x)), |s| s.artists.get(&id).cloned()).await;
                 self.change(|s| trim(&mut s.artists, &id));
+                if let Some(a) = artist {
+                    self.tour_of(&id, &a).await;
+                }
             }
             Command::Album(id) => drop(self.album(&id).await),
             Command::Look(words) => self.look(&words),
@@ -394,7 +397,11 @@ impl Worker {
             })
         };
         set(on);
-        match self.yt.follow(channel, on).await {
+        let done = self.yt.follow(channel, on).await;
+        if done.is_ok() {
+            self.follows(id, &artist, on);
+        }
+        match done {
             Ok(()) if on => self.say(format!("You follow {}", artist.name), None),
             Ok(()) => self.say(format!("You no longer follow {}", artist.name), None),
             Err(e) => {

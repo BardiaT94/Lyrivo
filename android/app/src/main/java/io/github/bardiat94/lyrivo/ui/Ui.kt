@@ -12,12 +12,14 @@ import io.github.bardiat94.lyrivo.Card
 import io.github.bardiat94.lyrivo.Link
 import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Playlist
+import io.github.bardiat94.lyrivo.Ticket
 import io.github.bardiat94.lyrivo.Track
 
 sealed interface Page {
     data object Home : Page
     data object Search : Page
     data object Lists : Page
+    data object Concerts : Page
     data object Settings : Page
     data object Themes : Page
 
@@ -67,13 +69,19 @@ sealed interface Sheet {
     /** Whether it is really to go. */
     data class DeleteList(val list: Playlist) : Sheet
     data object NewList : Sheet
+
+    /** Several have tickets for a concert. */
+    data class Tickets(val of: Ticket) : Sheet
+
+    /** Where somebody is, for the concerts near them. */
+    data object Near : Sheet
 }
 
 enum class Tab { Words, Next, Talk }
 
 /** Where somebody is in the app. It lives as long as the window. */
 class Ui {
-    private val roots = listOf(Page.Home, Page.Search, Page.Lists)
+    private val roots = listOf(Page.Home, Page.Search, Page.Concerts, Page.Lists)
     private val ways = roots.associateWith { mutableStateListOf<Page>(it) }
 
     /** The part of the app, by its button at the bottom. */
@@ -144,6 +152,7 @@ class Ui {
     /** Asks for what the page shows, where it is not there or old. */
     fun arrived() = when (val p = page) {
         Page.Home, Page.Recent -> Ask.home()
+        Page.Concerts -> Ask.concerts()
         is Page.List -> Ask.open(p.id)
         is Page.Artist -> Ask.artist(p.id)
         is Page.Album -> Ask.album(p.id)

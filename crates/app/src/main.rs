@@ -8,6 +8,7 @@ mod artist;
 mod bar;
 mod cards;
 mod comments;
+mod concerts;
 mod damage;
 mod desktop;
 #[cfg(feature = "demo")]

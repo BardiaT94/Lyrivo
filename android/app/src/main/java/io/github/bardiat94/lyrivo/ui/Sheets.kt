@@ -130,6 +130,12 @@ fun Sheets(under: GraphicsLayer) {
                 is Sheet.List -> ListSheet(sheet.id)
                 is Sheet.DeleteList -> DeleteListSheet(sheet.list)
                 is Sheet.Download -> DownloadSheet(sheet.id)
+                is Sheet.Tickets -> Column {
+                    val context = LocalContext.current
+                    SheetTitle("Tickets from")
+                    sheet.of.sellers.forEach { s -> Item(Icons.Concerts, s.name) { if (!context.browse(s.url)) ui.said = "No browser could be opened"; ui.sheet = null } }
+                }
+                Sheet.Near -> NearSheet()
                 Sheet.NewList -> Column { SheetTitle("New playlist"); NewList(null) }
             }
         }

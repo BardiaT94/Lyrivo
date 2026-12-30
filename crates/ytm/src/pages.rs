@@ -82,6 +82,22 @@ pub(crate) fn history(v: &Value) -> Vec<(String, Vec<Track>)> {
     shelves.filter_map(|s| Some((text(&s["title"])?, arr(&s["contents"]).iter().filter_map(|i| row(&i["musicResponsiveListItemRenderer"])).collect()))).collect()
 }
 
+/// The artists an account follows, and how to ask for more. In the library their ids have
+/// letters before them that the pages of artists do not know.
+pub(crate) fn followed(v: &Value) -> (Vec<Card>, Option<String>) {
+    let more = &v["continuationContents"]["musicShelfContinuation"];
+    let shelf = if more.is_null() { find_all(v, "musicShelfRenderer").first().copied().unwrap_or(more) } else { more };
+    let one = |i: &Value| {
+        let r = &i["musicResponsiveListItemRenderer"];
+        let col = |k: usize| text(&r["flexColumns"][k]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+        let id = r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?;
+        let id = id.strip_prefix("MPLA").unwrap_or(id).to_owned();
+        id.starts_with("UC").then_some(())?;
+        Some(Card { kind: Kind::Artist, id, title: col(0)?, subtitle: under(col(1)), cover: cover(&r["thumbnail"]["musicThumbnailRenderer"]), song: None })
+    };
+    (arr(&shelf["contents"]).iter().filter_map(one).collect(), next_of(shelf))
+}
+
 /// A country's two letters, which stand inside its key: "…country_menu_316766567DE…".
 fn country_code(key: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(key.replace("%3D", "=")).ok()?;

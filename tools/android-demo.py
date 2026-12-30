@@ -6,7 +6,7 @@
 The songs, their covers and their words are invented; covers are drawn here and served from
 files of the app itself.
 """
-import json, subprocess, sys
+import datetime, json, subprocess, sys
 
 SONGS = [
     ("Paper Boats", "Nora Vale", "Low Tide", 222),
@@ -45,6 +45,18 @@ def card(kind, k):
     return {"kind": kind, "id": f"{kind}{k}", "title": title, "subtitle": a if kind != "artist" else "Artist", "cover": cover(k % len(SONGS))}
 
 
+def tour(k, many):
+    places = [("Tampa, FL", "The Orange Room", "4 miles"), ("Oslo, Norway", "Harbor Hall", None), ("New York", "Pier Nine", None), ("Montréal, QC, Canada", "Théâtre des Quais", None), ("Orlando, FL", "Lakeside Amphitheater at the Old Citrus Exchange", "78 miles"), ("Ciudad de México, CDMX, Mexico", "Foro del Agua", None)]
+    sellers = [{"name": s, "url": "https://example.com"} for s in ("Ticketmaster", "Eventim", "See Tickets")]
+    every = []
+    for n in range(many):
+        city, venue, near = places[(n + k) % len(places)]
+        date = datetime.date(2027, 1, 14) + datetime.timedelta(days=9 * n + 5 * k)
+        every.append({"date": date.isoformat(), "time": "8:00 PM", "city": city, "venue": venue, "near": near, "sellers": sellers if n % 4 == 1 else sellers[:1]})
+    name = SONGS[k][1]
+    return {"id": f"UC{name}", "name": name, "picture": cover(k), "about": f"{many} concerts, the next one in {every[0]['city']}", "all": every, "cut": many >= 21}
+
+
 def demo(args):
     opts = dict(a.split("=") for a in args if "=" in a)
     song, ms = int(opts.get("song", 0)), int(opts.get("ms", 59000))
@@ -72,6 +84,9 @@ def demo(args):
             {"id": "d", "by": "@longwayhome", "face": cover(6), "when": "1 year ago", "text": "I heard this for the first time on a night bus, somewhere between two towns I never learned the names of. The driver had the radio on low and nobody was talking.\n\n" * 3, "likes": "215"},
             {"id": "e", "by": "@kiko", "face": cover(4), "when": "5 days ago", "text": "🍒😍🍒"}],
             "answers": {"a": {"more": True, "reading": False, "all": [{"id": "f", "by": "@harbor", "face": cover(5), "when": "1 year ago", "text": "@tidewatcher and then the ink runs blue", "likes": "12"}, {"id": "g", "by": "@noravale", "face": cover(0), "artist": True, "when": "1 year ago", "text": "That one is true, by the way", "likes": "340"}]}}},
+        "concerts": {"followed": {"tours": [tour(0, 4), tour(2, 1)], "quiet": "Tall Pines"}, "heard": {"tours": [tour(3, 21)], "quiet": "Hana Reed, Mira Sol and 5 more"}, "others": {"tours": [tour(4, 1)], "quiet": ""}, "follows": 3, "done": 0, "of": 0, "reading": False},
+        "near": {"place": "Tampa, FL", "miles": 100, "choices": [{"miles": 50, "name": "50 miles"}, {"miles": 100, "name": "100 miles"}, {"miles": 250, "name": "250 miles"}, {"miles": None, "name": "Any"}]},
+        "tours": {"UCNora Vale": tour(0, 4)},
         "home": {"loved": [{"song": track(k), "songs": [track(k), track(k + 2), track(k + 5), track(k + 3)]} for k in (3, 2, 8)], "recent": [track(k) for k in (0, 9, 2, 1, 4, 5, 7)], "albums": [card("album", k) for k in range(6)], "shelves": [{"title": "Mixed for you", "cards": [card("playlist", k) for k in range(6)]}, {"title": "Artists like these", "cards": [card("artist", k) for k in range(6)]}], "reading": False},
         "songs": {"L0": {"title": "Ours", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}},
         "artists": {"UCNora Vale": {"it": {"name": "Nora Vale", "known_by": "503K listeners each month", "picture": cover(0), "songs": [track(0), track(6)], "all_songs": "L9", "mix": "RDEM", "shelves": [{"title": "Albums", "cards": [card("album", 0), card("album", 3)]}], "about": "Nora Vale writes songs about water. " * 20, "from_wikipedia": True, "channel": "UC", "followed": False}, "reading": False}},

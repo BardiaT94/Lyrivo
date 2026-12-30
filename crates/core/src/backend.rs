@@ -84,6 +84,12 @@ pub enum Command {
     MoreComments,
     /// The answers to a comment, or more of them.
     Answers(String),
+    /// The page with the concerts: what has grown old is asked for again.
+    Concerts,
+    /// Where somebody is, as they typed it: a city or a ZIP code. Empty: it is not said.
+    Near(String),
+    /// How many miles are near; `None` is any distance.
+    Within(Option<u32>),
     /// The words of the song that is on in this language, or as they are sung.
     Translate(Option<String>),
 }
@@ -146,6 +152,10 @@ pub struct Snapshot {
     pub albums: HashMap<String, Sheet<Album>>,
     pub look: Look,
     pub comments: Arc<crate::talk::Comments>,
+    pub concerts: Arc<crate::concerts::Concerts>,
+    /// The concerts of the artists whose pages were opened, by their ids.
+    pub tours: HashMap<String, Arc<crate::concerts::Tour>>,
+    pub near: Option<Arc<crate::concerts::Near>>,
     /// The songs that play without the internet, and how many there may be.
     pub room: Option<Room>,
     /// The playlists that are to be here whole.
@@ -277,7 +287,11 @@ impl Worker {
     pub fn new(folders: &Folders, shown: Arc<Mutex<Arc<Snapshot>>>, deck: UnboundedSender<Event>, system: Arc<dyn System>) -> anyhow::Result<Worker> {
         let accounts = Accounts::read(&folders.data);
         let store = open_store(&folders.data, &accounts.now)?;
-        Arc::make_mut(&mut lock(&shown)).accounts = accounts;
+        {
+            let mut shown = lock(&shown);
+            let s = Arc::make_mut(&mut shown);
+            (s.accounts, s.near) = (accounts, Some(crate::concerts::Near::read(&folders.data).into()));
+        }
         let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let keeping = Keeping::read(&folders.data);
@@ -328,6 +342,9 @@ impl Worker {
                     Command::Translate(to) => me.translate(to).await,
                     Command::Comments(song) => me.comments(&song).await,
                     Command::MoreComments => me.more_comments().await,
+                    Command::Concerts => me.concerts().await,
+                    Command::Near(typed) => me.be_near(typed).await,
+                    Command::Within(miles) => me.within(miles),
                     Command::Answers(id) => me.answers(&id).await,
                     c => me.page(c).await,
                 }
@@ -340,11 +357,12 @@ impl Worker {
         {
             let mut shown = lock(&self.shown);
             let s = Arc::make_mut(&mut shown);
-            let (tray, room) = (s.tray, s.room);
+            let (tray, room, near) = (s.tray, s.room, s.near.clone());
             f(s);
             // An account that goes takes everything with it but these.
             s.tray = tray;
             s.room = s.room.or(room);
+            s.near = s.near.take().or(near);
         }
         self.system.changed();
     }

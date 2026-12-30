@@ -11,6 +11,7 @@ const HELP: &str = "\
 probe login | logout | account | playlists   (the first account of the app)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
 probe rating SONG | lyrics SONG... | comments SONG
+probe concerts SONG ARTIST | followed
 probe stream SONG...                    the audio on offer, with times
 (--segments: as where YouTube cuts files off; --anonymous: without your account;
 --little: to save data)
@@ -107,6 +108,20 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             let t = Instant::now();
             let found = yt.lyrics(song).await?.map(|l| (l.lines.len(), l.timed));
             println!("{song}: {found:?} (lines, timed) in {:?}", t.elapsed());
+        }
+        ["concerts", song, rest @ ..] => {
+            let t = Instant::now();
+            let found = yt.concerts(song, &rest.join(" ")).await?;
+            for e in &found.all {
+                let sellers = e.sellers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
+                println!("{} {}/{} {} | {} | {} | {sellers}", e.weekday, e.month, e.day, e.time, e.city, e.venue);
+            }
+            println!("{} concerts in {:?}{}", found.all.len(), t.elapsed(), if found.cut { ", perhaps more" } else { "" });
+        }
+        ["followed"] => {
+            let all = yt.followed().await?;
+            all.iter().for_each(|a| println!("{} | {} | {}", a.id, a.title, a.subtitle));
+            println!("{} artists", all.len());
         }
         ["comments", song] => {
             let Some(first) = yt.comments(song).await? else { anyhow::bail!("nobody can write under this song") };

@@ -9,6 +9,7 @@ use model::{Rating, Track};
 use crate::app::App;
 use crate::backend::{Command, Reading};
 use crate::deck::{Order, Sleep, Stops};
+use lyrivo_core::concerts::Seller;
 use lyrivo_core::downloads::State;
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
@@ -57,6 +58,8 @@ pub enum Menu {
     Keep,
     /// Whether they are really to go.
     Forget,
+    /// Several have tickets for a concert.
+    Tickets(Vec<Seller>),
 }
 
 pub struct Open {
@@ -167,6 +170,7 @@ impl App {
             Menu::DeleteList(_) => return vec2(330.0, QUESTION + 2.0 * ITEM + 2.0 * PAD),
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
+            Menu::Tickets(all) => 40.0 + all.len() as f32 * ITEM,
             Menu::Forget => 56.0 + 2.0 * ITEM,
             Menu::AddList => 56.0 + ITEM + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
             Menu::Language => {
@@ -222,6 +226,7 @@ impl App {
                 Menu::Sleep => self.sleep_menu(ui, r),
                 Menu::Keep => self.keep_menu(ui, r),
                 Menu::Forget => self.forget_menu(ui, r),
+                Menu::Tickets(all) => self.tickets_menu(ui, r, &all),
                 Menu::AddList => self.add_list_menu(ui, r),
                 Menu::Language => self.language_menu(ui, r),
             };
@@ -657,6 +662,19 @@ impl App {
         for (mb, name) in CHOICES {
             if self.one_of(ui, c.take(ITEM), name, mb == room.most_mb) {
                 self.ask(Command::KeepSongs(mb));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn tickets_menu(&mut self, ui: &Ui, r: Rect, all: &[Seller]) -> bool {
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(40.0);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.center().y), head.width() - 24.0, "Tickets from", fonts::semi(15.0), self.look.text);
+        for s in all {
+            if self.item(ui, c.take(ITEM), icons::CONCERTS, &s.name) {
+                self.open_link(&s.url);
                 return false;
             }
         }

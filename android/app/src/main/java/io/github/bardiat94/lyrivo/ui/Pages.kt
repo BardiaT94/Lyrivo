@@ -69,6 +69,7 @@ fun PageOf(page: Page, room: PaddingValues) = when (page) {
     Page.Home -> HomePage(room)
     Page.Search -> SearchPage(room)
     Page.Lists -> ListsPage(room)
+    Page.Concerts -> ConcertsPage(room)
     Page.Settings -> SettingsPage(room)
     Page.Themes -> ThemesPage(room)
     Page.Television -> TelevisionPage(room)
@@ -144,12 +145,12 @@ private fun sides(room: PaddingValues) = LocalLayoutDirection.current.let { Padd
 
 /** A page that scrolls: its parts keep the margins, strips of cards do not. */
 @Composable
-private fun Scroll(room: PaddingValues, state: LazyListState = rememberLazyListState(), parts: LazyListScope.(PaddingValues) -> Unit) {
+fun Scroll(room: PaddingValues, state: LazyListState = rememberLazyListState(), parts: LazyListScope.(PaddingValues) -> Unit) {
     val side = sides(room)
     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) { parts(side) }
 }
 
-private fun LazyListScope.part(side: PaddingValues, key: Any? = null, what: @Composable () -> Unit) = item(key) { Box(Modifier.fillMaxWidth().padding(side)) { what() } }
+fun LazyListScope.part(side: PaddingValues, key: Any? = null, what: @Composable () -> Unit) = item(key) { Box(Modifier.fillMaxWidth().padding(side)) { what() } }
 
 private fun LazyListScope.strip(side: PaddingValues, title: String, cards: List<Card>, room: PaddingValues) {
     if (cards.isEmpty()) return
@@ -495,6 +496,7 @@ private fun ArtistPage(id: String, room: PaddingValues) {
     val paper = Now.artists[id]
     val a = paper?.it
     val someone = Now.who.state == "someone"
+    val columns = columns()
     Scroll(room) { side ->
         part(side, "back") { Back() }
         if (a == null) return@Scroll notHere(side, paper, "Reading about the artist") { Ask.artist(id) }
@@ -512,6 +514,10 @@ private fun ArtistPage(id: String, room: PaddingValues) {
         if (a.songs.isNotEmpty()) {
             part(side, "head songs") { Heading("Popular songs", a.allSongs?.let { "All" }) { a.allSongs?.let { ui.go(Page.List(it)) } } }
             songs(side, "popular", a.songs, From.artist(id))
+        }
+        Now.tours[id]?.takeIf { it.all.isNotEmpty() }?.let { t ->
+            part(side, "head concerts") { Heading("Concerts") }
+            tickets(side, "concerts", t, columns)
         }
         for ((theirs, ours) in SHELVES) a.shelves.find { it.title == theirs }?.let { strip(side, ours, it.cards, room) }
         if (a.about.isNotEmpty()) part(side, "about") { AboutArtist(a) }

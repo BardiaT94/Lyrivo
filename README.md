@@ -16,6 +16,8 @@ own account, its engine is written in Rust, and it is no web page in a window.
 - **Add with one click** to the playlist you always use, and take a song out the same way. Pin the others you need
   to the top, and put them in your own order.
 - **Share** a link that starts at a line of the song, or a picture of its words.
+- **Concerts** of the artists you follow and hear most, wherever in the world they play, and of others near you, with a
+  link to the tickets. Your city stays on the device.
 - **Home, search, artists and albums**, with the charts of 70 countries. A search takes a mood as well as a name.
 - **Light on the computer.** It is built and measured on a small laptop, and does nothing while nothing moves.
 - **Your colors.** 122 themes, light and dark, with glass if you like it and without if you don't.

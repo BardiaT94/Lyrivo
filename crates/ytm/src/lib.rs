@@ -8,13 +8,14 @@ pub mod rules;
 mod session;
 mod solver;
 mod stream;
+mod tickets;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use model::{Account, Address, Album, Artist, Charts, Found, Lyrics, Playlist, Rating, Shelf, Stream, Track};
+use model::{Account, Address, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -23,6 +24,7 @@ pub use comments::Talk;
 pub use session::Session;
 use solver::Solver;
 pub use solver::{Prepare, prepare_player};
+pub use tickets::{Event, Events, Seller};
 
 const MUSIC: &str = "https://music.youtube.com";
 const YOUTUBE: &str = "https://www.youtube.com";
@@ -337,6 +339,32 @@ impl YouTube {
     pub async fn more_comments(&self, token: &str, answers: bool) -> anyhow::Result<Talk> {
         let v = self.call_as(None, "next", json!({"continuation": token}), false).await?;
         comments::talk(&v, answers).ok_or_else(|| anyhow::anyhow!("YouTube answered without comments"))
+    }
+
+    /// The concerts of the artist of a song that are to come, anywhere in the world. Asked
+    /// without the account.
+    pub async fn concerts(&self, song: &str, artist: &str) -> anyhow::Result<Events> {
+        let (client, tickets) = (&self.rules.web, &self.rules.tickets);
+        let visitor = &self.web().await?.visitor;
+        let body = json!({"context": {"client": {"clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US", "visitorData": visitor}}, "videoId": song});
+        let req = self.request(YOUTUBE, "next", client).query(&[("fields", &tickets.fields)]).header("Cookie", CONSENT).header("X-Goog-Visitor-Id", visitor);
+        let v = req.json(&body).send().await?.error_for_status()?.json().await?;
+        tickets::events(&v, artist, tickets.most).ok_or_else(|| anyhow::anyhow!("YouTube answered without a page for this song"))
+    }
+
+    /// The artists the account follows.
+    pub async fn followed(&self) -> anyhow::Result<Vec<Card>> {
+        let (mut all, mut next) = pages::followed(&self.call("browse", json!({"browseId": self.rules.followed}), true).await?);
+        for _ in 0..PAGES_AT_MOST {
+            let Some(token) = next.take() else { break };
+            let (more, after) = pages::followed(&self.call("browse", json!({"continuation": token}), true).await?);
+            if more.is_empty() {
+                break;
+            }
+            all.extend(more);
+            next = after;
+        }
+        Ok(all)
     }
 
     // ---- pages

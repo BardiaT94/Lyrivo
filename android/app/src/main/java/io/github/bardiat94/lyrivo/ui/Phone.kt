@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.bardiat94.lyrivo.Ask
@@ -148,7 +149,7 @@ private fun Modifier.fading(top: Float, bottom: Float) = drawWithContent {
     drawRect(Brush.verticalGradient(0f to Color.Black, 0.7f to Color.Transparent, startY = from, endY = size.height), Offset(0f, from), Size(size.width, bottom), blendMode = BlendMode.DstIn)
 }
 
-/** The song that is on, and the three parts of the app. */
+/** The song that is on, and the four parts of the app. */
 @Composable
 private fun Dock(under: GraphicsLayer, modifier: Modifier, height: Int) {
     val ui = LocalUi.current
@@ -171,7 +172,7 @@ private fun Dock(under: GraphicsLayer, modifier: Modifier, height: Int) {
         if (deck.song != null) VerseLine(position(500), 6.dp, 12.dp, line, seek = false)
         Row(verticalAlignment = Alignment.CenterVertically) {
             deck.song?.let { Box(Modifier.weight(1f).then(up)) { Mini(it, scope) } }
-            Parts(Modifier.width(228.dp))
+            Parts(Modifier.width(304.dp))
         }
     }
     Column(whole) {
@@ -186,12 +187,12 @@ private fun Dock(under: GraphicsLayer, modifier: Modifier, height: Int) {
     }
 }
 
-/** Home, Search and Playlists. */
+/** Home, Search, Concerts and Playlists. */
 @Composable
 private fun Parts(modifier: Modifier) = Row(modifier.padding(vertical = 6.dp), Arrangement.SpaceEvenly) {
     val ui = LocalUi.current
     val look = look
-    for ((page, icon, name) in listOf(Triple(Page.Home, Icons.Home, "Home"), Triple(Page.Search, Icons.Search, "Search"), Triple(Page.Lists, Icons.Lists, "Playlists"))) {
+    for ((page, icon, name) in listOf(Triple(Page.Home, Icons.Home, "Home"), Triple(Page.Search, Icons.Search, "Search"), Triple(Page.Concerts, Icons.Concerts, "Concerts"), Triple(Page.Lists, Icons.Lists, "Playlists"))) {
         val on = ui.root == page
         Column(
             Modifier.weight(1f).heightIn(min = 52.dp).press(RoundedCornerShape(20.dp), role = Role.Tab) { ui.root(page) }.semantics { selected = on },
@@ -200,7 +201,9 @@ private fun Parts(modifier: Modifier) = Row(modifier.padding(vertical = 6.dp), A
             Box(Modifier.clip(CircleShape).background(if (on) look.accent.copy(alpha = 0.34f) else Color.Transparent).padding(horizontal = 18.dp, vertical = 3.dp)) {
                 Drawn(icon, if (on) look.text else look.sub, 24.dp)
             }
-            Words(name, semi(12.5f), if (on) look.text else look.sub, lines = 1)
+            // Four names side by side have no room to grow to twice their size: the icons say it too.
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density, minOf(d.fontScale, 1.6f))) { Words(name, semi(12.5f), if (on) look.text else look.sub, lines = 1) }
         }
     }
 }

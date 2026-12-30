@@ -126,6 +126,13 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
         if (room.some) Option("Free the space", "The songs come from the internet again when you play them") { Pill(Icons.Delete, "Delete all") { ui.sheet = Sheet.Forget } }
         Option("Save data", "Lower quality, and no more of a song than you hear") { Choice(listOf("On", "Off"), if (room.saver) 0 else 1) { Ask.saveData(it == 0) } }
     }
+
+    if (!tv) {
+        Heading("Concerts")
+        val near = Now.near
+        val far = near.choices.find { it.miles == near.miles }?.let { if (it.miles == null) ", any distance" else ", ${it.name}" }.orEmpty()
+        Option("Where you are", "For concerts near you. It stays on this phone") { Pill(Icons.Place, if (near.place.isEmpty()) "Choose" else near.place + far) { ui.sheet = Sheet.Near } }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -78,6 +78,11 @@ pub enum Ask {
     Comments { song: String },
     MoreComments,
     Answers { id: String },
+    /// The page with the concerts, the city or ZIP code they are near to, and how many miles
+    /// are near; without `miles`, any distance.
+    Concerts,
+    Near { words: String },
+    Within { miles: Option<u32> },
     /// The lyrics of the song that is on: without `to`, as they are sung.
     Translate { to: Option<String> },
     /// To the playlist for one tap, or to `list`.
@@ -149,6 +154,9 @@ impl Ask {
             Ask::Comments { song } => Some(Command::Comments(song)),
             Ask::MoreComments => Some(Command::MoreComments),
             Ask::Answers { id } => Some(Command::Answers(id)),
+            Ask::Concerts => Some(Command::Concerts),
+            Ask::Near { words } => Some(Command::Near(words)),
+            Ask::Within { miles } => Some(Command::Within(miles)),
             Ask::Translate { to } => Some(Command::Translate(to)),
             Ask::Add { song, list } => edit(Edit::Add { list: add_list(list)?, song }),
             Ask::TakeOut { song, list } => edit(Edit::TakeOut { list: add_list(list)?, song }),
