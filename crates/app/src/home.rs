@@ -126,7 +126,7 @@ impl App {
     fn first_list(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
         const MOST: usize = 10;
         let own: Vec<_> = self.now.lists.iter().filter(|l| l.own).take(MOST).cloned().collect();
-        if self.now.add_list.is_some() || own.is_empty() {
+        if self.now.add_list.is_some() || self.now.no_default || own.is_empty() {
             return at.y;
         }
         let y = self.heading(ui, at, width, "Where should one click on Add put songs?");

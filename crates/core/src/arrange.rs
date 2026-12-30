@@ -108,7 +108,8 @@ impl Worker {
         let arranged = self.arranged();
         let default = lock(&self.store).note::<String>(ADD_LIST).ok().flatten();
         let lists = arranged.shown(theirs, default.as_deref());
-        self.change(|s| (s.lists, s.pinned) = (lists.into(), arranged.pinned.into()));
+        let none = default.as_deref() == Some("");
+        self.change(|s| (s.lists, s.pinned, s.no_default) = (lists.into(), arranged.pinned.into(), none));
         self.show_add_list();
     }
 

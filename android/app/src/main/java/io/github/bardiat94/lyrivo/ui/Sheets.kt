@@ -219,7 +219,7 @@ private fun PickSheet(song: Track) = Column {
                     Name(l.title, body(16f), modifier = Modifier.weight(1f))
                     if (has) Drawn(Icons.Tick, look.accentText, 22.dp)
                 }
-                Round(if (l.id == default) Icons.Starred else Icons.Star, if (l.id == default) "One tap on Add puts songs here" else "Add here with one tap from now on", color = if (l.id == default) look.accentText else look.sub) { if (l.id != default) Ask.addHere(l.id) }
+                Round(if (l.id == default) Icons.Starred else Icons.Star, if (l.id == default) "One tap on Add puts songs here. Tap to stop that" else "Add here with one tap from now on", color = if (l.id == default) look.accentText else look.sub) { if (l.id == default) Ask.addNowhere() else Ask.addHere(l.id) }
             }
         }
     }
@@ -242,6 +242,7 @@ private fun AddListSheet() = Column {
     val ui = LocalUi.current
     val lists = Now.library.lists.filter { it.own }
     SheetTitle("Default playlist", if (lists.isEmpty()) "You have no playlist of your own yet." else "One tap on Add puts songs there.")
+    Item(Icons.Add, "Ask each time", on = Now.library.noDefault) { Ask.addNowhere(); ui.sheet = null }
     LazyColumn(Modifier.weight(1f, false)) { items(lists, key = { it.id }) { l -> Item(Icons.Star, l.title, on = l.id == Now.addList?.id) { Ask.addHere(l.id); ui.sheet = null } } }
 }
 
@@ -257,7 +258,8 @@ private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrol
     }
     Pill(Icons.Play, "Play", Modifier.fillMaxWidth().padding(bottom = 8.dp), filled = true) { Ask.play(Card("playlist", id, l.title)); ui.sheet = null }
     // The default one is at the top as it is.
-    if (!default) {
+    if (default) Item(Icons.Starred, "No longer the default") { Ask.addNowhere(); ui.sheet = null }
+    else {
         if (l.own) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
         Item(Icons.Pin, if (l.pinned) "Unpin" else "Pin to the top") { Ask.pin(id, !l.pinned); ui.sheet = null }
     }

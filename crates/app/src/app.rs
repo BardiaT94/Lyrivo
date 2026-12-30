@@ -803,7 +803,7 @@ impl App {
         y += if beside { 56.0 } else { 60.0 + 15usize.div_ceil(in_row) as f32 * 36.0 };
 
         y = heading(ui, y, "Playing");
-        let name = self.now.add_list.as_ref().map_or("Choose one".to_owned(), |a| a.title.clone());
+        let name = self.now.add_list.as_ref().map_or_else(|| if self.now.no_default { "Ask each time" } else { "Choose one" }.to_owned(), |a| a.title.clone());
         let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::STARRED, &name, Menu::AddList);
         y += option(ui, y, "Default playlist", "Where one click on Add puts a song", wide);
         let name = self.stops_in().map_or("Off".to_owned(), |s| format!("Stops {s}"));

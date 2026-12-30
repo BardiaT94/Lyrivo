@@ -37,6 +37,8 @@ pub enum Edit {
     NewList { title: String, song: Option<Track> },
     /// One click on Add goes there from now on.
     AddHere(String),
+    /// No playlist gets songs with one click: Add asks where to put each.
+    AddNowhere,
     /// Keeps a playlist at the top, or no longer.
     Pin { list: String, on: bool },
     /// Puts a playlist at this place among the pinned ones, or among the others.
@@ -91,6 +93,14 @@ impl Worker {
                 self.show_lists(&self.theirs());
                 self.say(format!("One click on Add now goes to {}", self.title(&id)), None);
                 self.open(&id).await;
+            }
+            Edit::AddNowhere => {
+                // Empty, and not gone: nobody is asked again for a choice that was made.
+                if let Err(e) = lock(&self.store).set_note(ADD_LIST, &"") {
+                    log::warn!("the choice is not kept: {e:#}");
+                }
+                self.show_lists(&self.theirs());
+                self.say("Add asks where to put a song from now on".into(), None);
             }
             Edit::Pin { list, on } => self.pin(&list, on),
             Edit::Place { list, to } => self.place(&list, to),
@@ -492,6 +502,17 @@ mod tests {
         // As after a start.
         w.show_kept();
         assert_eq!((shown(&w), lock(&w.shown).pinned.to_vec()), (vec!["L".into(), "N".into(), "M".into(), "LM".into()], vec!["N".to_owned()]));
+        w.edit(Edit::AddNowhere).await;
+        assert_eq!(shown(&w), ["N", "M", "LM", "L"]);
+        let none = |w: &Worker| {
+            let s = lock(&w.shown).clone();
+            (s.add_list.is_none(), s.no_default)
+        };
+        assert_eq!(none(&w), (true, true));
+        w.show_kept();
+        assert_eq!(none(&w), (true, true), "it is not forgotten with the next start");
+        w.edit(Edit::AddHere("L".into())).await;
+        assert_eq!((shown(&w)[0].as_str(), none(&w)), ("L", (false, false)));
         w.edit(Edit::DeleteList("M".into())).await;
         assert!(news(&w).text.starts_with("M was not deleted."), "{}", news(&w).text);
         assert_eq!(shown(&w).len(), 4);

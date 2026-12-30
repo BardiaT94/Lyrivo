@@ -66,6 +66,8 @@ struct Listed<'a> {
 #[derive(Serialize)]
 struct Library<'a> {
     lists: Vec<Listed<'a>>,
+    /// No playlist gets songs with one tap, and somebody wants it so.
+    no_default: bool,
     #[serde(flatten)]
     read: Read<'a>,
 }
@@ -306,9 +308,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
         };
         n.who = Some(Person { state, account, accounts: &new.accounts, adding: new.adding });
     }
-    if first || !same(&old.lists, &new.lists) || !same(&old.pinned, &new.pinned) || old.reading != new.reading {
+    if first || !same(&old.lists, &new.lists) || !same(&old.pinned, &new.pinned) || (old.no_default, &old.reading) != (new.no_default, &new.reading) {
         let lists = new.lists.iter().map(|l| Listed { list: l, pinned: new.pinned.contains(&l.id), stays: stays(&l.id) }).collect();
-        n.library = Some(Library { lists, read: (&new.reading).into() });
+        n.library = Some(Library { lists, no_default: new.no_default, read: (&new.reading).into() });
     }
     if first || !same_deck(&old.deck, &new.deck) || told.is_some_and(|t| t.moved(new.deck.clock.ms())) {
         n.deck = Some(playing(&new.deck));

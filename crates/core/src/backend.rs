@@ -121,6 +121,8 @@ pub struct Snapshot {
     pub deck: Deck,
     pub ratings: Arc<HashMap<String, Rating>>,
     pub add_list: Option<AddList>,
+    /// There is none because somebody wants it so.
+    pub no_default: bool,
     /// A song somebody asked about, and the playlists that have it.
     pub holding: Option<(String, Arc<HashSet<String>>)>,
     pub news: Option<News>,

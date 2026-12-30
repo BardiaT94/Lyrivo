@@ -707,12 +707,13 @@ private fun TvSheet(sheet: Sheet) {
     }
     val lists = Now.library.lists.filter { it.own }
     val (title, choices) = when (sheet) {
-        is Sheet.Pick -> "Add to" to lists.map { l -> Pick(l.title, Now.holding?.takeIf { it.song == sheet.song.id }?.lists?.contains(l.id) == true) { if (Now.addList == null) Ask.addHere(l.id); Ask.add(sheet.song, l.id) } }
+        is Sheet.Pick -> "Add to" to lists.map { l -> Pick(l.title, Now.holding?.takeIf { it.song == sheet.song.id }?.lists?.contains(l.id) == true) { if (Now.addList == null && !Now.library.noDefault) Ask.addHere(l.id); Ask.add(sheet.song, l.id) } }
         is Sheet.List -> {
             val l = Now.library.lists.find { it.id == sheet.id } ?: return LaunchedEffect(sheet) { ui.sheet = null }
             l.title to buildList {
                 add(Pick("Play", false) { Ask.play(Card("playlist", l.id, l.title)); ui.playerOpen = true })
-                if (l.id != Now.addList?.id) {
+                if (l.id == Now.addList?.id) add(Pick("No longer the default", false) { Ask.addNowhere() })
+                else {
                     if (l.own) add(Pick("Make it the default", false) { Ask.addHere(l.id) })
                     add(Pick(if (l.pinned) "Unpin" else "Pin to the top", false) { Ask.pin(l.id, !l.pinned) })
                 }
@@ -725,7 +726,7 @@ private fun TvSheet(sheet: Sheet) {
             }
         }
         is Sheet.DeleteList -> deleting(sheet.list).let { (question, _, yes) -> question to listOf(Pick("Keep it", false) {}, Pick(yes, false) { ui.delete(sheet.list) }) }
-        Sheet.AddList -> "Add puts songs into" to lists.map { l -> Pick(l.title, l.id == Now.addList?.id) { Ask.addHere(l.id) } }
+        Sheet.AddList -> "Add puts songs into" to listOf(Pick("Ask each time", Now.library.noDefault) { Ask.addNowhere() }) + lists.map { l -> Pick(l.title, l.id == Now.addList?.id) { Ask.addHere(l.id) } }
         Sheet.Sleep -> "Stop the music" to listOf(
             Pick("In 15 minutes", false) { Ask.sleepIn(15) }, Pick("In 30 minutes", false) { Ask.sleepIn(30) }, Pick("In an hour", false) { Ask.sleepIn(60) },
             Pick("After this song", Now.deck.stopsAfterSong) { Ask.sleepAfterSong() }, Pick("Never", stopsIn(Now.deck) == null) { Ask.sleepNever() },

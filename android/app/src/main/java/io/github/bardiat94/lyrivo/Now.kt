@@ -59,7 +59,8 @@ data class Track(
 @Serializable data class Known(val id: String, val account: Account)
 @Serializable data class Accounts(val now: String = "", val all: List<Known> = listOf())
 @Serializable data class Who(val state: String = "unknown", val account: Account? = null, val accounts: Accounts = Accounts(), val adding: Boolean = false)
-@Serializable data class Library(val lists: List<Playlist> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+/** `noDefault`: no playlist gets songs with one tap, and somebody wants it so. */
+@Serializable data class Library(val lists: List<Playlist> = listOf(), val noDefault: Boolean = false, val reading: Boolean = false, val trouble: String? = null)
 
 @Serializable
 data class Deck(
@@ -304,6 +305,8 @@ object Ask {
     fun takeOut(song: String, list: String? = null) = send("take_out") { put("song", song); list?.let { put("list", it) } }
     fun newList(title: String, t: Track?) = send("new_list") { put("title", title); t?.let { song(it) } }
     fun addHere(list: String) = send("add_here") { put("list", list) }
+    /** Add asks where to put each song. */
+    fun addNowhere() = send("add_nowhere")
     fun pin(list: String, on: Boolean) = send("pin") { put("list", list); put("on", on) }
 
     /** Puts a playlist at this place among the pinned ones, or among the others. */

@@ -182,7 +182,7 @@ private fun HomePage(room: PaddingValues) {
     val who = Now.who
     val song = Now.deck.song
     val own = Now.library.lists.filter { it.own }.take(10)
-    val pick = who.state == "someone" && Now.addList == null && own.isNotEmpty()
+    val pick = who.state == "someone" && Now.addList == null && !Now.library.noDefault && own.isNotEmpty()
     Scroll(room) { side ->
         part(side, "top") {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {

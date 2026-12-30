@@ -85,6 +85,7 @@ fn leads(song: &Track) -> usize {
 enum ListItem {
     Play,
     Default,
+    NoDefault,
     Pin(bool),
     /// To this place; `None` at the end, where it goes no further.
     Move(Option<usize>),
@@ -162,7 +163,7 @@ impl App {
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
             Menu::Forget => 56.0 + 2.0 * ITEM,
-            Menu::AddList => 56.0 + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
+            Menu::AddList => 56.0 + ITEM + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
             Menu::Language => {
                 let large = if self.now.deck.translation.is_some() { LARGE } else { 0.0 };
                 return vec2(318.0, ORIGINAL + large + TRANSLATE + (all.height() * 0.5).min(ITEM * 8.5) + 2.0 * PAD);
@@ -385,6 +386,8 @@ impl App {
             }
             let pinned = self.now.pinned.contains(&l.id);
             all.push((icons::PIN, if pinned { "Unpin" } else { "Pin to the top" }, ListItem::Pin(!pinned)));
+        } else {
+            all.push((icons::STARRED, "No longer the default", ListItem::NoDefault));
         }
         if let Some((at, count)) = self.now.place(id).filter(|p| p.1 > 1) {
             all.push((icons::UP, "Move up", ListItem::Move(at.checked_sub(1))));
@@ -417,6 +420,10 @@ impl App {
                 }
                 ListItem::Default => {
                     self.edit(Edit::AddHere(list));
+                    keep = false;
+                }
+                ListItem::NoDefault => {
+                    self.edit(Edit::AddNowhere);
                     keep = false;
                 }
                 ListItem::Pin(on) => {
@@ -501,11 +508,11 @@ impl App {
                     keep = false;
                 }
                 let default = add.as_ref() == Some(&l.id);
-                let name = if default { "One click on Add puts songs here" } else { "Add here with one click from now on" };
+                let name = if default { "One click on Add puts songs here. Click to stop that" } else { "Add here with one click from now on" };
                 let star = pos2(r.right() - 20.0, r.center().y);
                 let icon = if default { icons::STARRED } else { icons::STAR };
-                if kit::round(ui, &look, star, icon, ("star", &l.id), name, default, look.sub).clicked() && !default {
-                    self.edit(Edit::AddHere(l.id.clone()));
+                if kit::round(ui, &look, star, icon, ("star", &l.id), name, default, look.sub).clicked() {
+                    self.edit(if default { Edit::AddNowhere } else { Edit::AddHere(l.id.clone()) });
                 }
             }
         });
@@ -616,6 +623,10 @@ impl App {
         let lists = self.own_lists();
         let note = if lists.is_empty() { "You have no playlist of your own yet." } else { "One click on Add puts songs there." };
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
+        if self.one_of(ui, c.take(ITEM), "Ask each time", self.now.no_default) {
+            self.edit(Edit::AddNowhere);
+            return false;
+        }
         let rows = Rect::from_min_max(c.at, r.max - vec2(PAD, PAD));
         let now = self.now.add_list.as_ref().map(|a| a.id.clone());
         let mut keep = true;
