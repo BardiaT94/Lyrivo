@@ -2,7 +2,7 @@
 PRODUCT_NAME = Lyrivo
 PRODUCT_BUNDLE_IDENTIFIER = io.github.bardiat94.lyrivo.proof
 INFOPLIST_KEY_CFBundleDisplayName = Lyrivo test
-MARKETING_VERSION = 0.1.0
+MARKETING_VERSION = 0.1.1
 CURRENT_PROJECT_VERSION = 1
 
 SDKROOT = iphoneos

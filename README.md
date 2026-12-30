@@ -25,7 +25,7 @@ own account, its engine is written in Rust, and it is no web page in a window.
 
 ![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)
 
-*The songs in these pictures are made up. Lyrivo is young: 0.1.0 is a first try, above all on macOS and Windows.*
+*The songs in these pictures are made up. Lyrivo is young, above all on macOS and Windows.*
 
 ## Install
 
