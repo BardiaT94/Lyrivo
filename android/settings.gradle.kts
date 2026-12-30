@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Lyrivo"
-include(":app")
+include(":app", ":shared")

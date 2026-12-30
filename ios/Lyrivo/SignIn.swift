@@ -49,7 +49,7 @@ final class SignIn: NSObject, ObservableObject, WKNavigationDelegate {
     func webView(_ web: WKWebView, didFinish _: WKNavigation!) {
         guard web.url?.absoluteString.hasPrefix(Self.home) == true else {
             // Where it stands, without what the address says of the person.
-            Engine.shared.note("sign-in page: \(web.url?.host ?? "?")\(web.url?.path ?? "")")
+            Log.note("sign-in page: \(web.url?.host ?? "?")\(web.url?.path ?? "")")
             return
         }
         web.configuration.websiteDataStore.httpCookieStore.getAllCookies { all in

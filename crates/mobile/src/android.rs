@@ -11,16 +11,13 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use lyrivo_core::backend::{Backend, Folders};
-use lyrivo_core::light::{self, Light, SIDE};
 use lyrivo_core::pictures::{Answer, Line, step};
 use lyrivo_core::system::System;
-use lyrivo_core::theme::{ACCENTS, Color, Glass, Look, accent, find};
-use lyrivo_core::themes::ALL;
-use serde::Serialize;
 use ytm::Session;
 
 use crate::asks::Ask;
 use crate::bell::News;
+use crate::looks;
 use crate::pair::{self, Event, Sealed, Television};
 use crate::shown::{self, Told};
 
@@ -195,13 +192,7 @@ extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_start(mut env: JNIEnv,
         let news = Arc::new(News::default());
         let phone = Phone { host: host.clone(), news: news.clone(), cache: folders.cache.clone() };
         let line = Arc::new(Line::new(move |(url, side), a| match a {
-            Answer::Here(img) => {
-                let mut px = Vec::with_capacity(img.as_raw().len() / 3 * 4);
-                for p in img.pixels() {
-                    px.extend_from_slice(&[p[0], p[1], p[2], 255]);
-                }
-                host.cover(&url, side, Some(&px), false);
-            }
+            Answer::Here(img) => host.cover(&url, side, Some(&looks::pixels(&img)), false),
             Answer::Failed => host.cover(&url, side, None, false),
             Answer::Dropped => host.cover(&url, side, None, true),
         }));
@@ -266,92 +257,36 @@ extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_askCover(mut env: JNIE
     }
 }
 
-fn glass(n: jint) -> Glass {
-    match n {
-        0 => Glass::Off,
-        1 => Glass::Some,
-        _ => Glass::Lot,
-    }
-}
-
-/// The light of the song that is on as it falls on a theme: three square pictures one after
-/// another, four bytes a pixel: the bare light, and as seen through the side and the page.
+/// The light of the song that is on, as `looks::light` says.
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_light(mut env: JNIEnv, _: JClass, theme: JString, accent_name: JString, g: jint) -> jbyteArray {
+extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_light(mut env: JNIEnv, _: JClass, theme: JString, accent: JString, glass: jint) -> jbyteArray {
     let r = (|| {
-        let look = Look::new(find(&text(&mut env, &theme)?), accent(&text(&mut env, &accent_name)?));
         let on = ENGINE.get().and_then(|e| e.backend.now().deck.light.clone());
-        let on: Option<&Light> = on.as_deref();
-        let mut px = Vec::with_capacity(SIDE * SIDE * 3 * 4);
-        for c in light::over(on, &look, glass(g)) {
-            let [r, g, b] = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
-            px.extend_from_slice(&[r, g, b, 255]);
-        }
-        bytes(&env, &px)
+        let (theme, accent) = (text(&mut env, &theme)?, text(&mut env, &accent)?);
+        bytes(&env, &looks::light(on.as_deref(), &theme, &accent, glass))
     })();
     answer(&mut env, r, std::ptr::null_mut())
 }
 
-#[derive(Serialize)]
-struct Colors {
-    dark: bool,
-    crust: Color,
-    mantle: Color,
-    base: Color,
-    text: Color,
-    sub: Color,
-    accent: Color,
-    mark: Color,
-    accent_text: Color,
-    fill: Color,
-    ink: Color,
+fn string(env: &mut JNIEnv, s: anyhow::Result<String>) -> jstring {
+    let r = s.and_then(|s| Ok(env.new_string(s)?.into_raw()));
+    answer(env, r, std::ptr::null_mut())
 }
 
-/// The colors of a theme with an accent, by their jobs.
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_colors(mut env: JNIEnv, _: JClass, theme: JString, accent_name: JString) -> jstring {
-    let r = (|| {
-        let l = Look::new(find(&text(&mut env, &theme)?), accent(&text(&mut env, &accent_name)?));
-        let c = Colors { dark: l.dark, crust: l.crust, mantle: l.mantle, base: l.base, text: l.text, sub: l.sub, accent: l.accent, mark: l.mark, accent_text: l.accent_text, fill: l.fill, ink: l.ink };
-        Ok(env.new_string(serde_json::to_string(&c)?)?.into_raw())
-    })();
-    answer(&mut env, r, std::ptr::null_mut())
+extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_colors(mut env: JNIEnv, _: JClass, theme: JString, accent: JString) -> jstring {
+    let r = (|| looks::colors(&text(&mut env, &theme)?, &text(&mut env, &accent)?))();
+    string(&mut env, r)
 }
 
-/// All themes and accents: names, and the colors of their small pictures in Settings.
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_themes(mut env: JNIEnv, _: JClass) -> jstring {
-    #[derive(Serialize)]
-    struct Theme {
-        name: &'static str,
-        dark: bool,
-        bg: Color,
-        panel: Color,
-        raised: Color,
-        accent: Color,
-        text: Color,
-    }
-    #[derive(Serialize)]
-    struct Accent {
-        name: &'static str,
-        color: Color,
-    }
-    #[derive(Serialize)]
-    struct Both {
-        themes: Vec<Theme>,
-        accents: Vec<Accent>,
-    }
-    let themes = ALL.iter().map(|p| Theme { name: p.name, dark: p.dark, bg: p.bg, panel: p.panel, raised: p.raised, accent: p.accent, text: p.text }).collect();
-    let accents = ACCENTS.iter().map(|(name, color)| Accent { name, color: *color }).collect();
-    let r = serde_json::to_string(&Both { themes, accents }).map_err(anyhow::Error::from).and_then(|s| Ok(env.new_string(s)?.into_raw()));
-    answer(&mut env, r, std::ptr::null_mut())
+    string(&mut env, looks::themes())
 }
 
-/// The languages lyrics can be translated to: Google's code, the language's own name, the English one.
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_bardiat94_lyrivo_Engine_languages(mut env: JNIEnv, _: JClass) -> jstring {
-    let r = serde_json::to_string(&lyrivo_core::LANGUAGES[..]).map_err(anyhow::Error::from).and_then(|s| Ok(env.new_string(s)?.into_raw()));
-    answer(&mut env, r, std::ptr::null_mut())
+    string(&mut env, looks::languages())
 }
 
 /// The television's side of signing in through the phone, while its number is on the screen.

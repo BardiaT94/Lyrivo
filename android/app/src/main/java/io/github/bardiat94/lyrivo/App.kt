@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import io.github.bardiat94.lyrivo.ui.TelevisionPage
+import io.github.bardiat94.lyrivo.ui.televisionPage
 import java.io.File
 
 fun isTelevision(app: Context) =
@@ -21,11 +23,13 @@ class App : Application() {
         // The helper that prepares the player script needs none of this.
         if (process() != packageName) return
         Host.app = this
-        Settings.open(this, isTelevision(this))
+        application = this
+        Settings.open(Preferences(this), isTelevision(this))
+        televisionPage = { TelevisionPage(it) }
         Engine.start(this, Host::class.java, cacheDir.path, File(filesDir, "data").path, File(filesDir, "config").path)
         val main = Handler(Looper.getMainLooper())
         val playback = Playback(this)
-        Now.follow({ main.post { DownloadService.refresh(this) } }) { main.post(playback::update) }
+        follow({ main.post { DownloadService.refresh(this) } }) { main.post(playback::update) }
     }
 
     private fun process(): String? {

@@ -3,7 +3,6 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 // Where the key is that signs a release, and its passwords; never in git.
@@ -66,10 +65,7 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.ui:ui")
+    // The screens, which the iPhone has as well.
+    implementation(project(":shared"))
     implementation("androidx.activity:activity-compose:1.13.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-    testImplementation("junit:junit:4.13.2")
 }

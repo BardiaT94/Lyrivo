@@ -22,6 +22,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import androidx.compose.ui.graphics.asAndroidBitmap
 
 /**
  * What Android has of the playing: the session that the lock screen, a headset, a watch and a
@@ -143,7 +144,7 @@ class Playback(private val app: Context) {
             song?.cover?.let { url ->
                 Covers.get(url, 544) {
                     if (coverOf == url && it != null) {
-                        cover = it
+                        cover = it.asAndroidBitmap()
                         describe()
                         PlayService.refresh()
                     }

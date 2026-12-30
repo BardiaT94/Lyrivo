@@ -105,8 +105,9 @@ fun Television(ui: Ui) = CompositionLocalProvider(LocalUi provides ui, LocalTele
     val keys = remember { intArrayOf(0) }
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { keys[0]++; false }) {
         Backdrop(Modifier.fillMaxSize())
-        if (ui.playerOpen && deck.song != null) {
-            TvWords(deck, deck.song)
+        val song = deck.song
+        if (ui.playerOpen && song != null) {
+            TvWords(deck, song)
         } else {
             val inside = remember { FocusRequester() }
             Box(Modifier.fillMaxSize().padding(start = RAIL).focusRequester(inside).focusGroup()) {

@@ -9,6 +9,7 @@
 
 mod asks;
 mod bell;
+mod looks;
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 mod pair;
 mod shown;
