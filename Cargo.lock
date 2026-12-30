@@ -2000,6 +2000,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -2901,6 +2902,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "env_logger",
+ "epaint",
  "glutin",
  "glutin-winit",
  "image",
@@ -5946,6 +5948,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.27",
 ]
@@ -5959,6 +5962,7 @@ dependencies = [
  "bytemuck",
  "glifo",
  "hashbrown 0.17.2",
+ "png",
  "vello_common",
 ]
 

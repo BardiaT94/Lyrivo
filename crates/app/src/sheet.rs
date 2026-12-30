@@ -39,6 +39,7 @@ pub enum Tab {
     #[default]
     Words,
     Next,
+    Talk,
 }
 
 #[derive(Default)]
@@ -54,6 +55,7 @@ pub struct Sheet {
     way: Vec<f32>,
     broken: Option<Broken>,
     turned: Option<Turned>,
+    pub talked: crate::comments::Talked,
     /// Where its tabs stand.
     middle: f32,
 }
@@ -189,12 +191,12 @@ impl App {
             self.sheet.toggle();
         }
         // In a narrow window the window's buttons and the one for the language push them aside.
-        let corner = if self.has_buttons() { app::BUTTONS + 150.0 } else { 0.0 };
+        let corner = if self.has_buttons() { app::BUTTONS + 200.0 } else { 0.0 };
         self.sheet.middle = r.center().x.min(r.right() - corner);
-        let tabs = [Tab::Words, Tab::Next];
+        let tabs = [Tab::Words, Tab::Next, Tab::Talk];
         let chosen = tabs.iter().position(|t| *t == self.sheet.tab).unwrap_or(0);
         let at = (egui::Align2::CENTER_TOP, pos2(self.sheet.middle, r.top() + 12.0));
-        if let Some(k) = kit::segments(ui, &look, "tabs", at, &["Lyrics", "Up next"], chosen).1 {
+        if let Some(k) = kit::segments(ui, &look, "tabs", at, &["Lyrics", "Up next", "Comments"], chosen).1 {
             self.sheet.tab = tabs[k];
         }
         if self.sheet.tab == Tab::Words && self.now.deck.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty()) {
@@ -211,6 +213,7 @@ impl App {
         match self.sheet.tab {
             Tab::Words => self.words(ui, words, song),
             Tab::Next => self.up_next(ui, words),
+            Tab::Talk => self.comments(ui, words, song),
         }
     }
 
@@ -229,7 +232,7 @@ impl App {
         // Beside the window's buttons, and not under the tabs in the middle.
         let r = if self.has_buttons() { r.with_max_x(r.right() - app::BUTTONS) } else { r };
         let middle = self.sheet.middle;
-        let (anchor, pressed) = if r.right() - middle > wide + 130.0 {
+        let (anchor, pressed) = if r.right() - middle > wide + 185.0 {
             kit::icon_button(ui, &look, pos2(r.right() - 14.0 - wide, r.top() + 10.0), icons::LANGUAGE, &name, false)
         } else {
             let at = pos2(r.right() - 33.0, r.top() + 31.0);
@@ -584,7 +587,7 @@ fn spring(x: f32) -> f32 {
 }
 
 /// Words put into rows as long as they fit.
-fn broken_rows(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+pub fn broken_rows(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     let mut rows: Vec<String> = vec![];
     for word in text.split_whitespace() {
         match rows.last_mut() {

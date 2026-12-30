@@ -70,6 +70,11 @@ pub enum Command {
     ForgetSongs,
     /// Less data for a little less to hear.
     SaveData(bool),
+    /// What people wrote under a song.
+    Comments(String),
+    MoreComments,
+    /// The answers to a comment, or more of them.
+    Answers(String),
     /// The words of the song that is on in this language, or as they are sung.
     Translate(Option<String>),
 }
@@ -131,6 +136,7 @@ pub struct Snapshot {
     pub artists: HashMap<String, Sheet<Artist>>,
     pub albums: HashMap<String, Sheet<Album>>,
     pub look: Look,
+    pub comments: Arc<crate::talk::Comments>,
     /// The songs that play without the internet, and how many there may be.
     pub room: Option<Room>,
     /// There is an icon in the tray, so the window can go without the music.
@@ -289,6 +295,9 @@ impl Worker {
                     Command::SaveData(on) => me.choose(|k| k.saver = on).await,
                     Command::ForgetSongs => me.forget_songs().await,
                     Command::Translate(to) => me.translate(to).await,
+                    Command::Comments(song) => me.comments(&song).await,
+                    Command::MoreComments => me.more_comments().await,
+                    Command::Answers(id) => me.answers(&id).await,
                     c => me.page(c).await,
                 }
                 me.keep_session().await;

@@ -321,7 +321,10 @@ impl Paper {
     fn letters(&mut self, sheet: &ColorImage, g: &Galley, at: Pos2, c: Color, seen: impl Fn(f32) -> f32) {
         let at = at.round();
         for r in &g.rows {
-            for v in r.row.visuals.mesh.vertices.as_chunks::<4>().0 {
+            for (n, v) in r.row.visuals.mesh.vertices.as_chunks::<4>().0.iter().enumerate() {
+                // A colored picture among the letters keeps its colors.
+                let glyph = r.row.glyphs.partition_point(|g| g.first_vertex as usize <= 4 * n).checked_sub(1);
+                let own = glyph.is_some_and(|k| r.row.glyphs[k].is_color);
                 let (from, to) = (at + r.pos.to_vec2() + v[0].pos.to_vec2(), at + r.pos.to_vec2() + v[3].pos.to_vec2());
                 let (w, h) = ((to.x - from.x).round() as usize, (to.y - from.y).round() as usize);
                 let (u, t) = (v[0].uv.x as usize, v[0].uv.y as usize);
@@ -329,6 +332,7 @@ impl Paper {
                     for x in 0..w {
                         let Some(p) = sheet.pixels.get((t + y) * sheet.width() + u + x) else { continue };
                         let px = from.x.round() + x as f32;
+                        let c = if own { rgb(Color32::from_rgb(whole(p.r(), p.a()), whole(p.g(), p.a()), whole(p.b(), p.a()))) } else { c };
                         self.mix(px as i32, from.y.round() as i32 + y as i32, c, p.a() as f32 / 255.0 * seen(px));
                     }
                 }
@@ -363,6 +367,11 @@ impl Paper {
         let pixels = self.pixels.iter().map(|c| c.map(|v| (v * 255.0).round() as u8)).map(|[r, g, b]| Color32::from_rgb(r, g, b)).collect();
         ColorImage::new([WIDTH, HEIGHT], pixels)
     }
+}
+
+/// A color that was made darker by its own alpha, as it was before.
+fn whole(v: u8, alpha: u8) -> u8 {
+    (v as f32 * 255.0 / alpha.max(1) as f32).min(255.0) as u8
 }
 
 /// How much of a pixel lies in a box with round corners.

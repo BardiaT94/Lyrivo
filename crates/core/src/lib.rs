@@ -12,6 +12,7 @@ pub mod light;
 pub mod pages;
 pub mod pictures;
 pub mod system;
+pub mod talk;
 pub mod theme;
 pub mod themes;
 pub mod translation;

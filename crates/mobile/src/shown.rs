@@ -10,8 +10,9 @@ use lyrivo_core::backend::{Reading, Snapshot, Who};
 use lyrivo_core::deck::{Deck, Going, Stops};
 use lyrivo_core::keeping::{self, Room};
 use lyrivo_core::pages::{Home, Mix, Sheet};
+use lyrivo_core::talk::Comments;
 use lyrivo_core::translation::Translating;
-use model::{Account, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Track, Translation};
+use model::{Account, Album, Artist, Card, Charts, Comment, Found, Lyrics, Playlist, Rating, Shelf, Track, Translation};
 use player::queue::Repeat;
 use serde::Serialize;
 
@@ -144,6 +145,38 @@ struct Looked<'a> {
     all_videos: bool,
 }
 
+#[derive(Serialize)]
+struct Written<'a> {
+    all: &'a [Comment],
+    more: bool,
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+/// What people wrote under a song.
+#[derive(Serialize)]
+struct Talk<'a> {
+    song: &'a str,
+    count: Option<&'a str>,
+    off: bool,
+    #[serde(flatten)]
+    list: Written<'a>,
+    answers: HashMap<&'a str, Written<'a>>,
+}
+
+impl<'a> From<&'a Comments> for Talk<'a> {
+    fn from(c: &'a Comments) -> Self {
+        let list = |all: &'a Arc<Vec<Comment>>, next: &Option<String>, reading: &'a Reading| Written { all, more: next.is_some(), read: reading.into() };
+        Talk {
+            song: &c.song,
+            count: c.count.as_deref(),
+            off: c.off,
+            list: list(&c.all, &c.next, &c.reading),
+            answers: c.answers.iter().map(|(id, a)| (id.as_str(), list(&a.all, &a.next, &a.reading))).collect(),
+        }
+    }
+}
+
 /// The songs that stay on the device, and how many there may be.
 #[derive(Serialize)]
 struct Stays {
@@ -204,6 +237,8 @@ struct News<'a> {
     charts: Option<Paper<'a, Charts>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     look: Option<Looked<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comments: Option<Talk<'a>>,
     /// These three by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
@@ -349,6 +384,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     let (a, b) = (&old.look, &new.look);
     if !same(&a.own, &b.own) || !same_sheet(&a.found, &b.found) || (&a.words, &a.asked, a.all_songs, a.all_videos) != (&b.words, &b.asked, b.all_songs, b.all_videos) {
         n.look = Some(Looked { words: &b.words, own: &b.own, asked: &b.asked, found: (&b.found).into(), all_songs: b.all_songs, all_videos: b.all_videos });
+    }
+    if !same(&old.comments, &new.comments) {
+        n.comments = Some((&*new.comments).into());
     }
     n.songs = entries(
         &old.songs,

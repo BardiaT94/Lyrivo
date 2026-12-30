@@ -1,6 +1,7 @@
 //! YouTube Music, as its own web page talks to it. Nothing here knows of a UI or of a
 //! desktop, so a phone app can use it too. What YouTube changes often is in `rules`.
 
+mod comments;
 mod pages;
 mod parse;
 pub mod rules;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use rules::{Client, Rules};
+pub use comments::Talk;
 pub use session::Session;
 use solver::Solver;
 pub use solver::{Prepare, prepare_player};
@@ -320,6 +322,21 @@ impl YouTube {
         let text = parse::plain_lyrics(&self.call_as(None, "browse", json!({"browseId": page}), false).await?);
         let lines = model::plain_lines(&text);
         Ok((!lines.is_empty()).then_some(Lyrics { lines, timed: false, from: model::LyricsFrom::YouTube }))
+    }
+
+    /// What people wrote under a song; `None` where nobody can. Asked without the account.
+    pub async fn comments(&self, song: &str) -> anyhow::Result<Option<Talk>> {
+        let watch = self.call_as(None, "next", json!({"videoId": song}), false).await?;
+        match comments::first(&watch) {
+            Some(token) => self.more_comments(&token, false).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// `answers`: the token leads to those of one comment.
+    pub async fn more_comments(&self, token: &str, answers: bool) -> anyhow::Result<Talk> {
+        let v = self.call_as(None, "next", json!({"continuation": token}), false).await?;
+        comments::talk(&v, answers).ok_or_else(|| anyhow::anyhow!("YouTube answered without comments"))
     }
 
     // ---- pages

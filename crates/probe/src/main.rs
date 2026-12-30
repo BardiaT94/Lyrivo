@@ -10,7 +10,7 @@ use ytm::YouTube;
 const HELP: &str = "\
 probe login | logout | account | playlists   (the first account of the app)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
-probe rating SONG | lyrics SONG...
+probe rating SONG | lyrics SONG... | comments SONG
 probe stream SONG...                    the audio on offer, with times
 (--segments: as where YouTube cuts files off; --anonymous: without your account;
 --little: to save data)
@@ -107,6 +107,15 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             let t = Instant::now();
             let found = yt.lyrics(song).await?.map(|l| (l.lines.len(), l.timed));
             println!("{song}: {found:?} (lines, timed) in {:?}", t.elapsed());
+        }
+        ["comments", song] => {
+            let Some(first) = yt.comments(song).await? else { anyhow::bail!("nobody can write under this song") };
+            println!("{} comments, {} here, more: {}", first.count.as_deref().unwrap_or("?"), first.all.len(), first.next.is_some());
+            let answered = first.all.iter().find_map(|c| c.answers.clone());
+            first.all.iter().take(5).for_each(|c| println!("{} ({}, {} likes, {} answers): {:?}", c.by, c.when, c.likes, c.count, c.text));
+            if let Some(token) = answered {
+                yt.more_comments(&token, true).await?.all.iter().for_each(|c| println!("  answer {}: {:?}", c.by, c.text));
+            }
         }
         ["solver"] => {
             for _ in 0..2 {

@@ -179,6 +179,31 @@ impl Account {
     }
 }
 
+/// What somebody wrote under a song.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    /// "@somebody".
+    pub by: String,
+    pub face: Option<String>,
+    /// The artist wrote it.
+    pub artist: bool,
+    /// "2 years ago".
+    pub when: String,
+    pub text: String,
+    /// "1.2K"; empty for none.
+    pub likes: String,
+    /// The artist gave it a heart.
+    pub loved: bool,
+    /// How many answers it has; empty for none.
+    pub count: String,
+    /// There is a way to them.
+    pub answered: bool,
+    /// That way, for the engine.
+    #[serde(skip)]
+    pub answers: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LyricsFrom {

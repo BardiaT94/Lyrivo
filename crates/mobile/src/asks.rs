@@ -67,6 +67,10 @@ pub enum Ask {
     KeepSongs { mb: u32 },
     ForgetSongs,
     SaveData { on: bool },
+    /// What people wrote under a song, more of it, and the answers to one.
+    Comments { song: String },
+    MoreComments,
+    Answers { id: String },
     /// The lyrics of the song that is on: without `to`, as they are sung.
     Translate { to: Option<String> },
     /// To the playlist for one tap, or to `list`.
@@ -130,6 +134,9 @@ impl Ask {
             Ask::KeepSongs { mb } => Some(Command::KeepSongs(mb)),
             Ask::ForgetSongs => Some(Command::ForgetSongs),
             Ask::SaveData { on } => Some(Command::SaveData(on)),
+            Ask::Comments { song } => Some(Command::Comments(song)),
+            Ask::MoreComments => Some(Command::MoreComments),
+            Ask::Answers { id } => Some(Command::Answers(id)),
             Ask::Translate { to } => Some(Command::Translate(to)),
             Ask::Add { song, list } => edit(Edit::Add { list: add_list(list)?, song }),
             Ask::TakeOut { song, list } => edit(Edit::TakeOut { list: add_list(list)?, song }),

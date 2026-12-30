@@ -94,7 +94,7 @@ fun Player(deck: Deck, height: Int) {
                 Column(Modifier.fillMaxSize()) {
                     Column(down) {
                         Top(song, close, true)
-                        val none = !ui.nextTab && Now.lyrics == null && deck.lyricsRead
+                        val none = ui.tab == Tab.Words && Now.lyrics == null && deck.lyricsRead
                         if (!none) Named(song, if (low) 48.dp else 60.dp)
                     }
                     Middle(deck, song, Modifier.weight(1f).padding(top = 4.dp), minOf(wide, high - 380.dp))
@@ -116,7 +116,7 @@ private fun Top(song: Track, close: () -> Unit, tabs: Boolean) = Row(Modifier.fi
 @Composable
 private fun Tabs(modifier: Modifier) {
     val ui = LocalUi.current
-    Choice(listOf("Lyrics", "Up next"), if (ui.nextTab) 1 else 0, modifier) { ui.nextTab = it == 1 }
+    Choice(listOf("Lyrics", "Up next", "Comments"), ui.tab.ordinal, modifier, if (LocalDensity.current.fontScale > 1.3f) mapOf(0 to Icons.Words, 1 to Icons.Queue, 2 to Icons.Talk) else mapOf(2 to Icons.Talk)) { ui.tab = Tab.entries[it] }
 }
 
 @Composable
@@ -138,7 +138,7 @@ private fun Named(song: Track, cover: Dp) = Row(Modifier.fillMaxWidth().padding(
     val liked = Now.ratings[song.id] == "like"
     Row {
         Round(if (liked) Icons.Liked else Icons.Like, if (liked) "Liked. Take it back" else "Like", color = if (liked) look.accentText else look.sub) { Ask.rate(song, if (liked) "none" else "like") }
-        if (!ui.nextTab && !Now.lyrics?.lines.isNullOrEmpty()) {
+        if (ui.tab == Tab.Words && !Now.lyrics?.lines.isNullOrEmpty()) {
             val on = Now.translation != null
             Round(Icons.Language, "Translate the words", Modifier.padding(start = 2.dp), if (on) look.accentText else look.sub, if (on) look.chosen else androidx.compose.ui.graphics.Color.Transparent) { ui.sheet = Sheet.Language }
         }
@@ -148,7 +148,8 @@ private fun Named(song: Track, cover: Dp) = Row(Modifier.fillMaxWidth().padding(
 @Composable
 private fun Middle(deck: Deck, song: Track, modifier: Modifier, cover: Dp) {
     val ui = LocalUi.current
-    if (ui.nextTab) return UpNext(modifier)
+    if (ui.tab == Tab.Next) return UpNext(modifier)
+    if (ui.tab == Tab.Talk) return Comments(song, modifier)
     val lyrics = Now.lyrics?.takeIf { it.lines.isNotEmpty() }
     if (lyrics != null) return LyricsView(lyrics, modifier.fillMaxWidth(), 28f)
     Column(modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterHorizontally) {

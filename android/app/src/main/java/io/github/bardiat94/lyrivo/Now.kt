@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
@@ -99,6 +100,37 @@ data class Room(val mostMb: Int, val saver: Boolean, val some: Boolean, val used
     val now get() = choices.find { it.mb == mostMb }?.name ?: "$mostMb MB"
 }
 
+/** What somebody wrote under a song. `moment`: "2 years ago". `answered`: there are answers to it. */
+@Serializable
+data class Comment(
+    val id: String,
+    val by: String = "",
+    val face: String? = null,
+    val artist: Boolean = false,
+    @SerialName("when") val moment: String = "",
+    val text: String = "",
+    val likes: String = "",
+    val loved: Boolean = false,
+    val count: String = "",
+    val answered: Boolean = false,
+)
+
+/** Answers to a comment. */
+@Serializable data class Written(val all: List<Comment> = listOf(), val more: Boolean = false, val reading: Boolean = false, val trouble: String? = null)
+
+/** What people wrote under `song`. `off`: nobody can. */
+@Serializable
+data class Talk(
+    val song: String = "",
+    val count: String? = null,
+    val off: Boolean = false,
+    val all: List<Comment> = listOf(),
+    val more: Boolean = false,
+    val reading: Boolean = false,
+    val trouble: String? = null,
+    val answers: Map<String, Written> = mapOf(),
+)
+
 @Serializable data class Country(val code: String, val name: String)
 @Serializable data class Charts(val country: String, val countries: List<Country>, val lists: List<Card>, val albums: List<Card>, val artists: List<Card>)
 @Serializable data class Found(val best: Card? = null, val songs: List<Track> = listOf(), val videos: List<Track> = listOf(), val artists: List<Card> = listOf(), val albums: List<Card> = listOf(), val playlists: List<Card> = listOf())
@@ -147,6 +179,7 @@ private data class News(
     val home: Home? = null,
     val charts: Paper<Charts>? = null,
     val look: Look? = null,
+    val comments: Talk? = null,
     val songs: Map<String, Songs?> = mapOf(),
     val artists: Map<String, Paper<Artist>?> = mapOf(),
     val albums: Map<String, Paper<Album>?> = mapOf(),
@@ -185,6 +218,8 @@ object Now {
     var charts by mutableStateOf(Paper<Charts>())
         private set
     var look by mutableStateOf(Look())
+        private set
+    var comments by mutableStateOf(Talk())
         private set
     val songs = mutableStateMapOf<String, Songs>()
     val artists = mutableStateMapOf<String, Paper<Artist>>()
@@ -237,6 +272,7 @@ object Now {
         n.home?.let { home = it }
         n.charts?.let { charts = it }
         n.look?.let { look = it }
+        n.comments?.let { comments = it }
         for ((id, new) in n.songs) {
             // Only its end comes when a list grew.
             if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
@@ -267,6 +303,9 @@ object Ask {
     fun search(words: String) = send("search") { put("words", words) }
     fun moreSongs() = send("more_songs")
     fun moreVideos() = send("more_videos")
+    fun comments(song: String) = send("comments") { put("song", song) }
+    fun moreComments() = send("more_comments")
+    fun answers(id: String) = send("answers") { put("id", id) }
     fun follow(id: String, on: Boolean) = send("follow") { put("id", id); put("on", on) }
 
     /** The songs `place` has, from the one at `at`, or shuffled. */

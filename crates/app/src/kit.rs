@@ -167,15 +167,22 @@ fn mirrored(c: char) -> char {
 /// them from the right, but lays the runs out from the left: the words of a Persian name,
 /// and the Latin parts beside them, are put in their visual order here. From Mochi.
 pub fn visual(text: &str) -> std::borrow::Cow<'_, str> {
-    // Colored pictures among the letters: no font here can draw them, and an empty box in
+    // Colored pictures among the letters: where no font here can draw them, an empty box in
     // their place says less than nothing.
     let picture = |c: char| matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{fe0f}');
-    if text.chars().any(picture) {
+    if !fonts::pictures() && text.chars().any(picture) {
         let plain: String = text.chars().filter(|c| !picture(*c)).collect();
         return visual(plain.trim()).into_owned().into();
     }
     if !text.chars().any(rtl) {
         return text.into();
+    }
+    // Turned round, a picture and the sign that changes it would part: it stays as it is
+    // without the sign.
+    let sign = |c: char| matches!(c, '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    if text.chars().any(sign) {
+        let plain: String = text.chars().filter(|c| !sign(*c)).collect();
+        return visual(&plain).into_owned().into();
     }
     let bidi = unicode_bidi::BidiInfo::new(text, None);
     let mut seen = String::with_capacity(text.len());

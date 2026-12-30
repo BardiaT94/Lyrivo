@@ -3,7 +3,7 @@
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES]
-//!        [--outside] [--buttons] [--welcome] [--sheet words|next [--at MS] [--free POINTS]]
+//!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
 //!
@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use egui::{Color32, ColorImage, Context, Rect, vec2};
 use lyrivo_core::light::Light;
 use lyrivo_core::pictures::RgbImage;
-use model::{Added, Album, Artist, Card, Charts, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track, Translation};
+use lyrivo_core::talk::{Answers, Comments};
+use model::{Added, Album, Artist, Card, Charts, Comment, Country, Found, Kind, Line, Link, Lyrics, LyricsFrom, Person, Playlist, Rating, Shelf, Track, Translation};
 use vello_cpu::kurbo::Affine;
 
 use crate::app::{App, Page};
@@ -277,7 +278,13 @@ impl Demo {
                     let mut n = all.split(',').filter_map(|n| n.parse().ok());
                     (d.menu, d.look, d.lines) = ("picture".into(), n.next().unwrap_or(0) % 3, n.next().unwrap_or(1));
                 }
-                "--sheet" => d.sheet = Some(if next() == "next" { Tab::Next } else { Tab::Words }),
+                "--sheet" => {
+                    d.sheet = Some(match next().as_str() {
+                        "next" => Tab::Next,
+                        "talk" => Tab::Talk,
+                        _ => Tab::Words,
+                    })
+                },
                 "--free" => d.free = next().parse().ok(),
                 "--at" => d.at = next().parse().ok(),
                 "--check" => d.check = true,
@@ -504,6 +511,7 @@ impl Demo {
             room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000 }),
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
+            comments: Self::comments().into(),
             ratings: Arc::new([("0".to_owned(), Rating::Like)].into()),
             home: Self::home(&song).into(),
             charts: Sheet { it: Some(Self::charts().into()), reading: Reading::No },
@@ -527,6 +535,34 @@ impl Demo {
             },
             ..Default::default()
         }
+    }
+
+    /// Under the first song: short and long, from the right, with pictures, one with answers.
+    fn comments() -> Comments {
+        let c = |id: &str, by: &str, when: &str, text: &str, likes: &str| Comment {
+            id: id.into(),
+            by: by.into(),
+            face: Some(format!("made-up:{}", id.len() % SONGS.len())),
+            when: when.into(),
+            text: text.into(),
+            likes: likes.into(),
+            ..Default::default()
+        };
+        let long = "I heard this for the first time on a night bus, somewhere between two towns I never learned the names of. The driver had the radio on low and nobody was talking.\n\n".repeat(4);
+        let all = vec![
+            Comment { loved: true, count: "3".into(), answers: Some("T".into()), ..c("a", "@tidewatcher", "2 years ago", "The line about the reeds gets me every single time ❤️", "1.2K") },
+            Comment { artist: true, ..c("bb", "@noravale", "2 years ago", "Written in one evening, on a kitchen table. Thank you for listening 🌊", "4.8K") },
+            c("ccc", "@baran", "3 months ago", "این آهنگ من را یاد خانه‌ی مادربزرگم می‌اندازد. هر شب گوش می‌دهم 🌙", "87"),
+            c("dddd", "@longwayhome", "1 year ago", &long, "215"),
+            c("eeeee", "@kiko", "5 days ago", "🍒😍🍒", ""),
+            c("f", "@someone-with-a-very-long-name-indeed-0815", "1 hour ago", "Second verse. That's all.", "3"),
+        ];
+        let answers = Answers {
+            all: Arc::new(vec![c("g", "@harbor", "1 year ago", "@tidewatcher and then the ink runs blue", "12"), Comment { artist: true, ..c("hh", "@noravale", "1 year ago", "That one is true, by the way", "340") }]),
+            next: Some("T".into()),
+            ..Default::default()
+        };
+        Comments { song: "0".into(), count: Some("1,204".into()), all: all.into(), answers: [("a".to_owned(), answers)].into(), ..Default::default() }
     }
 
     fn home(song: &dyn Fn(usize) -> Track) -> Home {
@@ -600,6 +636,7 @@ impl Demo {
             }
             if let Some(tab) = app.demo.sheet {
                 (app.sheet.open, app.sheet.tab) = (true, tab);
+                app.sheet.talked.show("a");
             }
             if !app.demo.real {
                 let ms = app.demo.at.unwrap_or(88_000);

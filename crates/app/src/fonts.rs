@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use egui::epaint::text::VariationCoords;
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
@@ -21,6 +22,21 @@ pub fn install(ctx: &Context) {
     ctx.set_fonts(known());
 }
 
+/// Whether one of the fonts has the colored pictures people put among letters.
+static PICTURES: AtomicBool = AtomicBool::new(false);
+
+pub fn pictures() -> bool {
+    PICTURES.load(Relaxed)
+}
+
+/// Bitmaps or layers of color are named in the list of a font's parts, at its start.
+fn colored(f: &FontData) -> bool {
+    let bytes: &[u8] = (*f.font).as_ref();
+    // In a collection, the first font's list comes after the collection's own.
+    let list = &bytes[..bytes.len().min(4096)];
+    list.windows(4).any(|w| matches!(w, b"CBDT" | b"COLR" | b"sbix"))
+}
+
 /// Every font there is by now, for letters that are not drawn in the window.
 pub fn known() -> FontDefinitions {
     definitions(OTHERS.get().map_or(&[], Vec::as_slice))
@@ -32,9 +48,15 @@ pub fn more(ctx: &Context) {
     let ctx = ctx.clone();
     let find = move || {
         // A second window finds them there.
-        let fonts = OTHERS.get_or_init(|| system().iter().filter_map(|(file, index)| map(file, *index)).collect());
+        let fonts = OTHERS.get_or_init(|| {
+            let mut all: Vec<FontData> = system().iter().filter_map(|(file, index)| map(file, *index)).collect();
+            // Before the others, some of which have a few of its pictures in black and white.
+            all.sort_by_key(|f| !colored(f));
+            all
+        });
         if !fonts.is_empty() {
             ctx.set_fonts(definitions(fonts));
+            PICTURES.store(fonts.iter().any(colored), Relaxed);
             ctx.request_repaint();
         }
     };
@@ -85,14 +107,14 @@ fn system() -> Vec<(PathBuf, u32)> {
 
 #[cfg(target_os = "macos")]
 fn system() -> Vec<(PathBuf, u32)> {
-    let names = ["Hiragino Sans GB.ttc", "PingFang.ttc", "AppleSDGothicNeo.ttc", "Helvetica.ttc", "ArialHB.ttc", "Kohinoor.ttc", "Thonburi.ttc", "Apple Symbols.ttf"];
+    let names = ["Hiragino Sans GB.ttc", "PingFang.ttc", "AppleSDGothicNeo.ttc", "Helvetica.ttc", "ArialHB.ttc", "Kohinoor.ttc", "Thonburi.ttc", "Apple Symbols.ttf", "Apple Color Emoji.ttc"];
     names.iter().map(|n| (PathBuf::from("/System/Library/Fonts").join(n), 0)).filter(|f| f.0.exists()).collect()
 }
 
 #[cfg(windows)]
 fn system() -> Vec<(PathBuf, u32)> {
     // Japanese, Korean, Chinese, then Greek, Cyrillic and Hebrew, India, Thai, Ethiopic, and signs.
-    let names = ["YuGothM.ttc", "malgun.ttf", "msyh.ttc", "segoeui.ttf", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "seguisym.ttf"];
+    let names = ["YuGothM.ttc", "malgun.ttf", "msyh.ttc", "segoeui.ttf", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "seguisym.ttf", "seguiemj.ttf"];
     let folder = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("Fonts");
     names.iter().map(|n| (folder.join(n), 0)).filter(|f| f.0.exists()).collect()
 }
@@ -100,7 +122,8 @@ fn system() -> Vec<(PathBuf, u32)> {
 /// The first font for each script in which songs are named, each once.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn pick(list: &str) -> Vec<(PathBuf, u32)> {
-    const LANGUAGES: [&str; 14] = ["ja", "ko", "zh-cn", "el", "ru", "he", "hi", "bn", "ta", "te", "th", "ka", "hy", "am"];
+    // The last one is that of the colored pictures.
+    const LANGUAGES: [&str; 15] = ["ja", "ko", "zh-cn", "el", "ru", "he", "hi", "bn", "ta", "te", "th", "ka", "hy", "am", "und-zsye"];
     let fonts: Vec<(&str, u32, &str)> = list
         .lines()
         .filter_map(|l| {

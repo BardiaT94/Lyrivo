@@ -164,18 +164,18 @@ fun Chip(words: String, icon: Icon? = null, click: () -> Unit) {
     }
 }
 
-/** One of a few, side by side. */
+/** One of a few, side by side. Those in `icons` are drawn, where the words would be too many. */
 @Composable
-fun Choice(names: List<String>, now: Int, modifier: Modifier = Modifier, pick: (Int) -> Unit) {
+fun Choice(names: List<String>, now: Int, modifier: Modifier = Modifier, icons: Map<Int, Icon> = mapOf(), pick: (Int) -> Unit) {
     val look = look
     Row(modifier.background(look.veil(0.08f), CircleShape).padding(4.dp), Arrangement.spacedBy(2.dp)) {
         names.forEachIndexed { k, n ->
             val on = k == now
             Box(
-                Modifier.heightIn(min = 40.dp).press(CircleShape, role = Role.Tab) { pick(k) }.semantics { stateDescriptionOf(on) }
+                Modifier.weight(1f, false).heightIn(min = 40.dp).press(CircleShape, n.takeIf { k in icons }, Role.Tab) { pick(k) }.semantics { stateDescriptionOf(on) }
                     .background(if (on) look.accent.copy(alpha = 0.32f) else Color.Transparent).padding(horizontal = 14.dp),
                 Alignment.Center,
-            ) { Words(n, semi(14f), if (on) look.text else look.sub, lines = 1) }
+            ) { icons[k]?.let { Drawn(it, if (on) look.text else look.sub, 20.dp) } ?: Words(n, semi(14f), if (on) look.text else look.sub, lines = 1) }
         }
     }
 }

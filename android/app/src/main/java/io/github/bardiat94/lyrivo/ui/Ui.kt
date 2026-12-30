@@ -66,6 +66,8 @@ sealed interface Sheet {
     data object NewList : Sheet
 }
 
+enum class Tab { Words, Next, Talk }
+
 /** Where somebody is in the app. It lives as long as the window. */
 class Ui {
     private val roots = listOf(Page.Home, Page.Search, Page.Lists)
@@ -80,7 +82,9 @@ class Ui {
     /** The large player: 0 away, 1 there. */
     val player = Animatable(0f)
     var playerOpen by mutableStateOf(false)
-    var nextTab by mutableStateOf(false)
+
+    /** What the large player shows. */
+    var tab by mutableStateOf(Tab.Words)
 
     /** Something played since the start: Home no longer offers to go on. */
     var sounded by mutableStateOf(false)

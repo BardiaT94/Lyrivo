@@ -7,6 +7,7 @@ mod app;
 mod artist;
 mod bar;
 mod cards;
+mod comments;
 mod damage;
 mod desktop;
 #[cfg(feature = "demo")]
