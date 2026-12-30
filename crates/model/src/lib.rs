@@ -172,6 +172,13 @@ pub struct Account {
     pub picture: Option<String>,
 }
 
+impl Account {
+    /// What one is called: the first of the names.
+    pub fn first_name(&self) -> Option<&str> {
+        self.name.split_whitespace().next()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LyricsFrom {
@@ -244,4 +251,15 @@ pub struct Stream {
     pub bitrate: u64,
     /// Which client of YouTube's gave it.
     pub client: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn somebody_is_called_by_the_first_name() {
+        let first = |n: &str| Account { name: n.into(), ..Default::default() }.first_name().map(str::to_owned);
+        assert_eq!((first(" Robin Hale"), first("پریا نیک"), first(" ")), (Some("Robin".into()), Some("پریا".into()), None));
+    }
 }

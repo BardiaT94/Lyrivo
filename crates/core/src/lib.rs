@@ -3,6 +3,7 @@
 //! of that, the app hands it as a [`system::System`].
 
 pub mod accounts;
+pub mod arrange;
 pub mod backend;
 pub mod deck;
 pub mod edits;

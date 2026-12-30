@@ -11,13 +11,14 @@ use std::time::Duration;
 use model::{Added, Playlist, Rating, Track};
 use store::Kept;
 
+use crate::arrange::stays;
 use crate::backend::{Reading, Songs, Worker, lock, now, words};
 
 /// How long Undo is offered.
 pub const UNDO_S: f64 = 7.0;
 /// A little longer: a click in the last moment still counts.
 const WAIT: Duration = Duration::from_millis(7_500);
-const ADD_LIST: &str = "add list";
+pub(crate) const ADD_LIST: &str = "add list";
 
 /// The playlist that gets songs with one click.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +37,12 @@ pub enum Edit {
     NewList { title: String, song: Option<Track> },
     /// One click on Add goes there from now on.
     AddHere(String),
+    /// Keeps a playlist at the top, or no longer.
+    Pin { list: String, on: bool },
+    /// Puts a playlist at this place among the pinned ones, or among the others.
+    Place { list: String, to: usize },
+    /// One's own playlist is deleted at YouTube, for good; another leaves the library.
+    DeleteList(String),
     Rate(Track, Rating),
     Undo(Undo),
     /// Somebody looks at the playlists for this song: which ones have it?
@@ -81,10 +88,13 @@ impl Worker {
                 if let Err(e) = lock(&self.store).set_note(ADD_LIST, &id) {
                     log::warn!("the choice is not kept: {e:#}");
                 }
-                self.show_add_list();
+                self.show_lists(&self.theirs());
                 self.say(format!("One click on Add now goes to {}", self.title(&id)), None);
                 self.open(&id).await;
             }
+            Edit::Pin { list, on } => self.pin(&list, on),
+            Edit::Place { list, to } => self.place(&list, to),
+            Edit::DeleteList(id) => self.delete_list(&id).await,
             Edit::Rate(song, r) => self.rate(song, r).await,
             Edit::Undo(Undo::TakeOut { list, song }) => self.take_out(&list, &song, false),
             Edit::Undo(Undo::Keep(number)) => self.keep(number),
@@ -279,15 +289,10 @@ impl Worker {
             Ok(id) => {
                 let list = Playlist { id: id.clone(), title: title.into(), subtitle: "0 tracks".into(), cover: None, own: true };
                 let songs = Songs { title: title.into(), total: Some(0), ..Default::default() };
-                self.change(|s| {
-                    // After Liked Music, where YouTube puts it too.
-                    let at = s.lists.len().min(1);
-                    let mut lists = s.lists.to_vec();
-                    lists.insert(at, list);
-                    s.lists = lists.into();
-                    s.songs.insert(id.clone(), songs);
-                });
-                let lists = lock(&self.shown).lists.clone();
+                // After Liked Music, where YouTube puts it too.
+                let mut lists = self.theirs();
+                lists.insert(lists.len().min(1), list);
+                self.change(|s| drop(s.songs.insert(id.clone(), songs)));
                 let kept = {
                     let mut store = lock(&self.store);
                     let empty = Kept { title: title.into(), tracks: vec![], read_at: now(), said: Some(0) };
@@ -296,6 +301,7 @@ impl Worker {
                 if let Err(e) = kept {
                     log::warn!("the new playlist is not kept: {e:#}");
                 }
+                self.show_lists(&lists);
                 match song {
                     Some(s) => self.add(&id, s).await,
                     None => self.say(format!("{title} is made"), None),
@@ -306,6 +312,32 @@ impl Worker {
                 self.say(format!("The playlist was not made. {}", words(&e)), None);
             }
         }
+    }
+
+    async fn delete_list(&self, id: &str) {
+        let turn = self.turn();
+        let found = lock(&self.shown).lists.iter().find(|l| l.id == id).cloned();
+        let Some(Playlist { title, own, .. }) = found.filter(|_| !stays(id)) else { return };
+        let answer = if own { self.yt.delete_playlist(id).await } else { self.yt.leave_playlist(id).await };
+        if let Err(e) = answer {
+            log::warn!("not deleted: {e:#}");
+            let what = if own { "was not deleted" } else { "is still in your library" };
+            return self.say(format!("{title} {what}. {}", words(&e)), None);
+        }
+        if turn != self.turn() {
+            return;
+        }
+        // Songs on their way out of it have nowhere to leave any more.
+        lock(&self.going).retain(|g| g.list != id);
+        let mut lists = self.theirs();
+        lists.retain(|l| l.id != id);
+        if let Err(e) = lock(&self.store).set_playlists(&lists) {
+            log::warn!("the playlists are not kept: {e:#}");
+        }
+        self.read_again(id);
+        self.change(|s| drop(s.songs.remove(id)));
+        self.unarrange(id);
+        self.say(if own { format!("{title} is deleted") } else { format!("{title} is out of your library") }, None);
     }
 
     // ---- likes
@@ -443,6 +475,29 @@ mod tests {
         assert!(lock(&w.going).is_empty());
         w.edit(Edit::Add { list: "L".into(), song: Track { id: "a".into(), ..Default::default() } }).await;
         assert_eq!((songs(&w).0.as_str(), news(&w).text.as_str()), ("abc", "Ours has it already"));
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_order_is_kept_and_a_list_youtube_does_not_delete_stays() {
+        let (w, dir) = worker("order");
+        let more = ["LM", "L", "M", "N"].map(|id| Playlist { id: id.into(), title: id.into(), own: id != "LM", ..Default::default() });
+        lock(&w.store).set_playlists(&more).unwrap();
+        let shown = |w: &Worker| lock(&w.shown).lists.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+        w.edit(Edit::Pin { list: "N".into(), on: true }).await;
+        assert_eq!(shown(&w), ["L", "N", "LM", "M"]);
+        w.edit(Edit::Place { list: "M".into(), to: 0 }).await;
+        assert_eq!(shown(&w), ["L", "N", "M", "LM"]);
+        // As after a start.
+        w.show_kept();
+        assert_eq!((shown(&w), lock(&w.shown).pinned.to_vec()), (vec!["L".into(), "N".into(), "M".into(), "LM".into()], vec!["N".to_owned()]));
+        w.edit(Edit::DeleteList("M".into())).await;
+        assert!(news(&w).text.starts_with("M was not deleted."), "{}", news(&w).text);
+        assert_eq!(shown(&w).len(), 4);
+        let number = news(&w).number;
+        w.edit(Edit::DeleteList("LM".into())).await;
+        assert_eq!(news(&w).number, number, "nobody is asked to delete the liked songs");
         // Windows keeps the folder while the library in it is still open.
         let _ = std::fs::remove_dir_all(dir);
     }

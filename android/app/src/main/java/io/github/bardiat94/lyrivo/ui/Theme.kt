@@ -29,6 +29,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
@@ -173,7 +174,10 @@ fun Backdrop(modifier: Modifier) {
     }
 }
 
-private fun DrawScope.whole(i: ImageBitmap, alpha: Float) =
-    drawImage(i, dstSize = IntSize(size.width.toInt() + 1, size.height.toInt() + 1), alpha = alpha, filterQuality = FilterQuality.High)
+/** It stays a square, as on the desktop: the middle of it is seen, never the whole pulled long. */
+private fun DrawScope.whole(i: ImageBitmap, alpha: Float) {
+    val side = (1.24f * size.maxDimension).toInt()
+    drawImage(i, dstOffset = IntOffset((size.width.toInt() - side) / 2, (size.height.toInt() - side) / 2), dstSize = IntSize(side, side), alpha = alpha, filterQuality = FilterQuality.High)
+}
 
 fun mix(a: Color, b: Color, t: Float) = lerp(a, b, t)

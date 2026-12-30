@@ -118,7 +118,7 @@ fun Modifier.press(shape: Shape, name: String? = null, role: Role = Role.Button,
         .then(if (focused) Modifier.border(if (tv) 3.dp else 2.dp, if (tv) look.text else look.accentText, shape) else Modifier)
         .clip(shape)
         .drawWithContent { drawContent(); if (warm > 0f) drawRect(look.veil(warm)) }
-        .combinedClickable(touch, null, role = role, onLongClick = long, onClickLabel = null, onClick = click)
+        .combinedClickable(touch, null, role = role, onLongClick = long, onLongClickLabel = if (long != null) "More" else null, onClickLabel = null, onClick = click)
         .then(if (name != null) Modifier.semantics { contentDescription = name } else Modifier)
 }
 

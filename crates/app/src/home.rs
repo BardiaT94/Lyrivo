@@ -27,7 +27,11 @@ impl App {
             12..=17 => "Good afternoon",
             _ => "Good evening",
         };
-        let mut y = title(ui, &look, at, greeting);
+        let greeting = match &self.now.who {
+            Who::Someone(a) => a.first_name().map_or_else(|| greeting.to_owned(), |n| format!("{greeting}, {n}")),
+            _ => greeting.to_owned(),
+        };
+        let mut y = title(ui, &look, at, &greeting);
         y = self.who_is_there(ui, pos2(at.x, y), width);
         y = self.go_on(ui, pos2(at.x, y), width);
 
@@ -132,7 +136,7 @@ impl App {
             if spot.x > at.x && spot.x + wide > at.x + width {
                 spot = pos2(at.x, spot.y + 46.0);
             }
-            if kit::chip(ui, &self.look, spot, Some(icons::PIN), &l.title).1 {
+            if kit::chip(ui, &self.look, spot, Some(icons::STAR), &l.title).1 {
                 self.edit(crate::edits::Edit::AddHere(l.id.clone()));
             }
             spot.x += wide + 8.0;

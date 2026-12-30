@@ -97,6 +97,23 @@ impl System for Computer {
     }
 }
 
+/// Opens an address of our own making in the browser.
+pub fn open(url: &str) -> std::io::Result<()> {
+    let mut program = if cfg!(target_os = "macos") {
+        Program::new("open")
+    } else if cfg!(windows) {
+        let mut p = Program::new("rundll32");
+        p.arg("url.dll,FileProtocolHandler");
+        p
+    } else {
+        Program::new("xdg-open")
+    };
+    let mut child = program.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // Somebody has to wait for it, or it stays as a dead process.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// That helper: `lyrivo --prepare-player RULES`.
 pub fn prepare(rules: &Path) -> anyhow::Result<()> {
     let base = std::io::read_to_string(std::io::stdin())?;

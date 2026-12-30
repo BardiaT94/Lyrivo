@@ -68,6 +68,13 @@ pub const DISLIKE: Icon = Icon("M17 13V5h3v8zM17 13l-4 7c-1.7 0-2.5-1.2-2.2-2.7l
 pub const SHARE: Icon = Icon("M12 15V4M8 7.5L12 3.5l4 4M5 12v6.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V12", "");
 pub const QUEUE: Icon = Icon("M4 6h16M4 11h16M4 16h8", "M16 14.5v6l5-3z");
 pub const PIN: Icon = Icon("M9 4h6l-1 6 3 3H7l3-3zM12 13v7", "");
+/// The playlist that gets songs with one click; the star is full at the one that does.
+pub const STAR: Icon = Icon("M12.0 3.9L14.3 9.5L20.4 10.0L15.7 13.9L17.2 19.8L12.0 16.6L6.8 19.8L8.3 13.9L3.6 10.0L9.7 9.5z", "");
+pub const STARRED: Icon = Icon("M12.0 3.9L14.3 9.5L20.4 10.0L15.7 13.9L17.2 19.8L12.0 16.6L6.8 19.8L8.3 13.9L3.6 10.0L9.7 9.5z", "M12.0 3.9L14.3 9.5L20.4 10.0L15.7 13.9L17.2 19.8L12.0 16.6L6.8 19.8L8.3 13.9L3.6 10.0L9.7 9.5z");
+pub const UP: Icon = Icon("M6 15l6-6 6 6", "");
+pub const COPY: Icon = Icon("M10.5 8.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M5.500 15.500a2 2 0 0 1-1-1.700V6.500a2 2 0 0 1 2-2h7.300a2 2 0 0 1 1.700 1", "");
+/// Words sent to somebody.
+pub const TALK: Icon = Icon("M5 5h14a1.500 1.500 0 0 1 1.500 1.500v8A1.500 1.500 0 0 1 19 16h-7l-4.500 4v-4H5a1.500 1.500 0 0 1-1.500-1.500v-8A1.500 1.500 0 0 1 5 5z", "");
 pub const INFO: Icon = Icon("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0z M12 11v5M12 8v.1", "");
 
 /// Three lines of verse. Heavier than an icon: 3 wide.
@@ -83,8 +90,8 @@ pub fn logo(p: &Painter, rect: Rect, color: Color32) {
     draw(p, Icon(LOGO, ""), 3.0, rect, color);
 }
 
-/// The three lines alone, for the menu bar of macOS, which colors them itself.
-#[cfg(target_os = "macos")]
+/// The three lines alone, in white: for a picture of a line, and for the menu bar of macOS,
+/// which colors them itself.
 pub fn mark(side: u16) -> ColorImage {
     raster(Icon(LOGO, ""), 3.0, side)
 }
@@ -144,7 +151,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, STAR, STARRED, UP, COPY, TALK, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

@@ -115,7 +115,7 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
     }
 
     Heading("Playing")
-    Option("Add list", "Where one tap on Add puts a song") { Pill(Icons.Pin, Now.addList?.title ?: "Choose one") { ui.sheet = Sheet.AddList } }
+    Option("Default playlist", "Where one tap on Add puts a song") { Pill(Icons.Starred, Now.addList?.title ?: "Choose one") { ui.sheet = Sheet.AddList } }
     Option("Sleep timer", "The music fades out and stops") { Pill(Icons.Moon, stopsIn(Now.deck)?.let { "Stops $it" } ?: "Off") { ui.sheet = Sheet.Sleep } }
 
     Now.room?.let { room ->

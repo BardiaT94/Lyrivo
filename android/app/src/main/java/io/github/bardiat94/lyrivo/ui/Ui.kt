@@ -11,6 +11,7 @@ import io.github.bardiat94.lyrivo.Ask
 import io.github.bardiat94.lyrivo.Card
 import io.github.bardiat94.lyrivo.Link
 import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Playlist
 import io.github.bardiat94.lyrivo.Track
 
 sealed interface Page {
@@ -36,6 +37,12 @@ sealed interface Sheet {
     data class Song(val song: Track, val list: String? = null) : Sheet
     data class Pick(val song: Track) : Sheet
     data class Details(val song: Track) : Sheet
+
+    /** To send it to somebody. */
+    data class Share(val song: Track) : Sheet
+
+    /** A picture of its lines; without `line`, of the one that is sung. */
+    data class Picture(val song: Track, val line: Int? = null) : Sheet
     data object Sleep : Sheet
 
     /** How many songs stay on the device. */
@@ -50,6 +57,12 @@ sealed interface Sheet {
     /** Which playlist gets songs with one tap. */
     data object AddList : Sheet
     data object Countries : Sheet
+
+    /** What can be done with a playlist. */
+    data class List(val id: String) : Sheet
+
+    /** Whether it is really to go. */
+    data class DeleteList(val list: Playlist) : Sheet
     data object NewList : Sheet
 }
 
@@ -96,6 +109,13 @@ class Ui {
         val way = ways.getValue(root)
         if (way.size > 1) way.removeAt(way.lastIndex) else root = Page.Home
         arrived()
+    }
+
+    /** Deletes a playlist, or takes it out of the library. Nobody stays on its page, nor comes back to it. */
+    fun delete(l: Playlist) {
+        sheet = null
+        ways.values.forEach { way -> way.removeAll { it == Page.List(l.id) } }
+        Ask.deleteList(l.id)
     }
 
     /** Asks for what the page shows, where it is not there or old. */

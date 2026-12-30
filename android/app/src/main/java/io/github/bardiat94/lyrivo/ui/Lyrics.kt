@@ -42,7 +42,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -306,12 +308,21 @@ fun LyricsView(lyrics: Lyrics, modifier: Modifier, size: Float, stand: Float = 0
         }
     }
 
+    val ui = LocalUi.current
+    val buzz = LocalHapticFeedback.current
     val hand = if (!touch) Modifier else Modifier
         .scrollable(rememberScrollableState { d -> score.move(-d); score.turn.longValue++; d }, Orientation.Vertical)
         .pointerInput(score) {
-            if (lyrics.timed) detectTapGestures { at ->
-                val y = at.y - height * stand + score.scroll()
-                score.verses.indexOfLast { it.top <= y }.takeIf { it >= 0 }?.let {
+            fun at(p: Offset) = score.verses.indexOfLast { it.top <= p.y - height * stand + score.scroll() }.takeIf { it >= 0 }
+            detectTapGestures(onLongPress = { p ->
+                val song = Now.deck.song
+                val line = at(p)
+                if (song != null && line != null) {
+                    buzz.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ui.sheet = Sheet.Picture(song, line)
+                }
+            }) { p ->
+                if (lyrics.timed) at(p)?.let {
                     Ask.seek(lyrics.lines[it].startMs.toLong())
                     score.back(moving)
                 }

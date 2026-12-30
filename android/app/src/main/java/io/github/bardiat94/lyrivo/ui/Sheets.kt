@@ -1,6 +1,8 @@
 package io.github.bardiat94.lyrivo.ui
 
+import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -58,8 +60,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.bardiat94.lyrivo.Ask
+import io.github.bardiat94.lyrivo.Card
 import io.github.bardiat94.lyrivo.Deck
 import io.github.bardiat94.lyrivo.Now
+import io.github.bardiat94.lyrivo.Playlist
 import io.github.bardiat94.lyrivo.Settings
 import io.github.bardiat94.lyrivo.Track
 import kotlinx.coroutines.CancellationException
@@ -115,12 +119,16 @@ fun Sheets(under: GraphicsLayer) {
                 is Sheet.Song -> SongSheet(sheet.song, sheet.list)
                 is Sheet.Pick -> PickSheet(sheet.song)
                 is Sheet.Details -> DetailsSheet(sheet.song)
+                is Sheet.Share -> ShareSheet(sheet.song)
+                is Sheet.Picture -> PictureSheet(sheet.song, sheet.line)
                 Sheet.Sleep -> SleepSheet()
                 Sheet.Language -> LanguageSheet()
                 Sheet.Keep -> KeepSheet()
                 Sheet.Forget -> ForgetSheet()
                 Sheet.AddList -> AddListSheet()
                 Sheet.Countries -> CountriesSheet()
+                is Sheet.List -> ListSheet(sheet.id)
+                is Sheet.DeleteList -> DeleteListSheet(sheet.list)
                 Sheet.NewList -> Column { SheetTitle("New playlist"); NewList(null) }
             }
         }
@@ -128,13 +136,16 @@ fun Sheets(under: GraphicsLayer) {
 }
 
 @Composable
-private fun Item(icon: Icon?, words: String, what: String? = null, on: Boolean = false, click: () -> Unit) {
+private fun Item(icon: Icon?, words: String, what: String? = null, on: Boolean = false, under: String? = null, click: () -> Unit) {
     val look = look
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).press(RoundedCornerShape(18.dp), deep = false, click = click).padding(horizontal = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         icon?.let { Drawn(it, look.sub) }
         Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             what?.let { Words(it, body(16f), look.sub, lines = 1) }
-            Name(words, body(16f), modifier = Modifier.weight(1f))
+            if (under == null) Name(words, body(16f), modifier = Modifier.weight(1f)) else Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                Name(words, body(16f))
+                Name(under, body(13f), look.sub)
+            }
         }
         if (on) Drawn(Icons.Tick, look.accentText, 22.dp)
     }
@@ -163,10 +174,8 @@ private fun SongSheet(song: Track, list: String?) = Column(Modifier.verticalScro
     }
     Pill(Icons.Mix, "Start mix", Modifier.fillMaxWidth(), filled = true) { done { Ask.mix(song) } }
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-        val share = {
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${song.id}")
-            context.startActivity(Intent.createChooser(send, null))
-        }
+        // Another song than the one that is on has nothing but its link.
+        val share = { if (playing) ui.sheet = Sheet.Share(song) else sendLink(context, link(song.id)) }
         val three = listOf(
             Triple(if (rating == "like") Icons.Liked else Icons.Like, "Like", rating == "like") to { Ask.rate(song, if (rating == "like") "none" else "like") },
             Triple(Icons.Dislike, "Dislike", rating == "dislike") to { Ask.rate(song, if (rating == "dislike") "none" else "dislike") },
@@ -193,11 +202,11 @@ private fun SongSheet(song: Track, list: String?) = Column(Modifier.verticalScro
 private fun PickSheet(song: Track) = Column {
     val ui = LocalUi.current
     val look = look
-    val lists = Now.lists.filter { it.own }
+    val lists = Now.library.lists.filter { it.own }
     val holding = Now.holding?.takeIf { it.song == song.id }?.lists.orEmpty()
-    val pinned = Now.addList?.id
+    val default = Now.addList?.id
     var new by remember { mutableStateOf(false) }
-    SheetTitle("Add to", "The pinned list gets songs with one tap.")
+    SheetTitle("Add to", "One tap on Add goes to the star.")
     LazyColumn(Modifier.weight(1f, false)) {
         items(lists, key = { it.id }) { l ->
             val has = l.id in holding
@@ -210,7 +219,7 @@ private fun PickSheet(song: Track) = Column {
                     Name(l.title, body(16f), modifier = Modifier.weight(1f))
                     if (has) Drawn(Icons.Tick, look.accentText, 22.dp)
                 }
-                Round(Icons.Pin, if (l.id == pinned) "One tap on Add puts songs here" else "Add here with one tap from now on", color = if (l.id == pinned) look.accentText else look.sub) { if (l.id != pinned) Ask.addHere(l.id) }
+                Round(if (l.id == default) Icons.Starred else Icons.Star, if (l.id == default) "One tap on Add puts songs here" else "Add here with one tap from now on", color = if (l.id == default) look.accentText else look.sub) { if (l.id != default) Ask.addHere(l.id) }
             }
         }
     }
@@ -231,9 +240,69 @@ private fun NewList(song: Track?) {
 @Composable
 private fun AddListSheet() = Column {
     val ui = LocalUi.current
-    val lists = Now.lists.filter { it.own }
-    SheetTitle("Add list", if (lists.isEmpty()) "You have no playlist of your own yet." else "One tap on Add puts songs there.")
-    LazyColumn(Modifier.weight(1f, false)) { items(lists, key = { it.id }) { l -> Item(Icons.Pin, l.title, on = l.id == Now.addList?.id) { Ask.addHere(l.id); ui.sheet = null } } }
+    val lists = Now.library.lists.filter { it.own }
+    SheetTitle("Default playlist", if (lists.isEmpty()) "You have no playlist of your own yet." else "One tap on Add puts songs there.")
+    LazyColumn(Modifier.weight(1f, false)) { items(lists, key = { it.id }) { l -> Item(Icons.Star, l.title, on = l.id == Now.addList?.id) { Ask.addHere(l.id); ui.sheet = null } } }
+}
+
+@Composable
+private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrollState())) {
+    val ui = LocalUi.current
+    val l = Now.library.lists.find { it.id == id } ?: return@Column LaunchedEffect(id) { ui.sheet = null }
+    val default = Now.addList?.id == id
+    Row(Modifier.padding(horizontal = 6.dp).padding(bottom = 12.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Cover(l.cover, 54.dp, 14.dp)
+        Two(l.title, songsOf(l), 17f)
+        Mark(l)
+    }
+    Pill(Icons.Play, "Play", Modifier.fillMaxWidth().padding(bottom = 8.dp), filled = true) { Ask.play(Card("playlist", id, l.title)); ui.sheet = null }
+    // The default one is at the top as it is.
+    if (!default) {
+        if (l.own) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
+        Item(Icons.Pin, if (l.pinned) "Unpin" else "Pin to the top") { Ask.pin(id, !l.pinned); ui.sheet = null }
+    }
+    if (!l.stays) Item(Icons.Delete, if (l.own) "Delete" else "Remove from library") { ui.sheet = Sheet.DeleteList(l) }
+}
+
+/** A link to a song, or to a moment of it. */
+fun link(song: String, seconds: Long? = null) = "https://music.youtube.com/watch?v=$song" + if (seconds == null) "" else "&t=$seconds"
+
+private fun sendLink(context: Context, link: String) = context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
+
+@Composable
+private fun ShareSheet(song: Track) = Column(Modifier.verticalScroll(rememberScrollState())) {
+    val ui = LocalUi.current
+    val context = LocalContext.current
+    // As it was when this was opened.
+    val lyrics = remember { Now.lyrics?.takeIf { it.lines.isNotEmpty() } }
+    val line = remember { lyrics?.takeIf { it.timed }?.lines?.lastOrNull { it.startMs <= Now.clock() } }
+    val seconds = remember { (line?.startMs?.toLong() ?: Now.clock()) / 1000 }
+    Row(Modifier.padding(horizontal = 6.dp).padding(bottom = 12.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Cover(song.cover, 54.dp, 14.dp)
+        Two(song.title, song.by, 17f)
+    }
+    Item(Icons.Share, "Link to the song") { ui.sheet = null; sendLink(context, link(song.id)) }
+    if (seconds > 0) Item(Icons.Play, "Link that starts at ${clock(seconds)}", under = line?.text) { ui.sheet = null; sendLink(context, link(song.id, seconds)) }
+    if (lyrics != null) Item(Icons.Words, "Picture of a line", under = "To send, or for a story") { ui.sheet = Sheet.Picture(song) }
+}
+
+/** How many songs a playlist has, as far as that is known. */
+fun songsOf(l: Playlist) = about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size)
+
+/** The question before a playlist goes, what it means, and the answer that does it. */
+fun deleting(l: Playlist) =
+    if (l.own) Triple("Delete this playlist for good?", "It goes from YouTube Music too, on all your devices.", "Delete it")
+    else Triple("Remove it from your library?", "The playlist itself stays on YouTube Music.", "Remove it")
+
+@Composable
+private fun DeleteListSheet(l: Playlist) = Column {
+    val ui = LocalUi.current
+    val (question, note, yes) = deleting(l)
+    // The second half of a double tap deletes nothing.
+    val since = remember { SystemClock.uptimeMillis() }
+    SheetTitle(question, "${l.title}, ${songsOf(l)}. $note")
+    Item(Icons.Delete, yes) { if (SystemClock.uptimeMillis() - since > 500) ui.delete(l) }
+    Item(Icons.Close, "Keep it") { ui.sheet = null }
 }
 
 /** "in 12 min", or "after this song", when the music stops by itself. */

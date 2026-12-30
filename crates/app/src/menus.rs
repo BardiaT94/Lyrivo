@@ -7,13 +7,13 @@ use egui::{Align2, Key, Modifiers, Order as Layer, Pos2, Rect, Sense, Ui, pos2, 
 use model::{Rating, Track};
 
 use crate::app::App;
-use crate::backend::Command;
+use crate::backend::{Command, Reading};
 use crate::deck::{Order, Sleep, Stops};
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
 use crate::keeping::{CHOICES, used};
 use crate::theme::Panel;
-use crate::{fonts, kit};
+use crate::{fonts, kit, share};
 
 const PAD: f32 = 8.0;
 const ITEM: f32 = 40.0;
@@ -24,6 +24,8 @@ const LIST: f32 = 44.0;
 const ORIGINAL: f32 = 58.0;
 const LARGE: f32 = 50.0;
 const TRANSLATE: f32 = 66.0;
+/// The question before a playlist goes.
+const QUESTION: f32 = 92.0;
 
 #[derive(Clone)]
 pub enum Menu {
@@ -32,7 +34,15 @@ pub enum Menu {
     /// `bar`: the one that plays, with what is about the playing.
     Song { song: Arc<Track>, list: Option<String>, bar: bool },
     Pick(Arc<Track>),
+    /// To send it to somebody, from this line of it on.
+    Share(Arc<Track>, Option<usize>),
+    /// A picture of its lines: see `share.rs`.
+    Picture,
     Details(Arc<Track>),
+    /// What can be done with a playlist, by its id.
+    List(String),
+    /// Whether it is really to go.
+    DeleteList(model::Playlist),
     /// Whose charts Home shows.
     Countries,
     Sleep,
@@ -68,6 +78,18 @@ const ARTISTS: usize = 2;
 /// How many items lead to its artists and its album.
 fn leads(song: &Track) -> usize {
     song.artists.len().min(ARTISTS) + song.album.is_some() as usize
+}
+
+/// What the menu of a playlist can do.
+#[derive(Clone, Copy, PartialEq)]
+enum ListItem {
+    Play,
+    Default,
+    Pin(bool),
+    /// To this place; `None` at the end, where it goes no further.
+    Move(Option<usize>),
+    Rule,
+    Delete,
 }
 
 /// Draws one thing under another.
@@ -121,7 +143,7 @@ impl App {
     }
 
     fn own_lists(&self) -> Vec<model::Playlist> {
-        self.lists_in_order().into_iter().filter(|l| l.own).collect()
+        self.now.lists.iter().filter(|l| l.own).cloned().collect()
     }
 
     fn menu_size(&self, what: &Menu, all: Rect) -> egui::Vec2 {
@@ -133,6 +155,10 @@ impl App {
                 let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.own && p.id == *l));
                 TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
             }
+            Menu::List(id) => self.list_items(id).iter().map(|i| if i.2 == ListItem::Rule { RULE } else { ITEM }).sum(),
+            Menu::Share(song, line) => (2 + self.moment(song, *line).is_some() as usize + self.has_words(song) as usize) as f32 * ITEM,
+            Menu::Picture => return App::picture_size(all),
+            Menu::DeleteList(_) => return vec2(330.0, QUESTION + 2.0 * ITEM + 2.0 * PAD),
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
             Menu::Forget => 56.0 + 2.0 * ITEM,
@@ -151,6 +177,10 @@ impl App {
     }
 
     pub fn menu(&mut self, all: Rect) {
+        if !self.menu.as_ref().is_some_and(|m| matches!(m.what, Menu::Picture)) {
+            // Closed: its pixels and its fonts go.
+            self.share = None;
+        }
         let Some(open) = &self.menu else { return };
         let ctx = self.ctx.clone();
         let (what, anchor, since) = (open.what.clone(), open.anchor, open.since);
@@ -160,9 +190,12 @@ impl App {
         if t < 1.0 {
             ctx.request_repaint();
         }
-        let above = anchor.top() - 10.0 - size.y >= 10.0;
+        // One that belongs to a place under the mouse opens down and to the right of it.
+        let mouse = anchor.width() == 0.0;
+        let above = !mouse && anchor.top() - 10.0 - size.y >= 10.0;
         let y = if above { anchor.top() - 10.0 - size.y } else { (anchor.bottom() + 8.0).min(all.bottom() - size.y - 10.0) };
-        let x = (anchor.right() - size.x).clamp(10.0, (all.right() - size.x - 10.0).max(10.0));
+        let x = (if mouse { anchor.left() } else { anchor.right() - size.x }).clamp(10.0, (all.right() - size.x - 10.0).max(10.0));
+        let (x, y) = if matches!(what, Menu::Picture) { (all.center().x - size.x / 2.0, all.center().y - size.y / 2.0) } else { (x, y) };
         let r = Rect::from_min_size(pos2(x, y + 8.0 * (1.0 - egui::emath::easing::cubic_out(t))), size);
         let mut keep = true;
         egui::Area::new(egui::Id::unique("menu")).order(Layer::Foreground).fixed_pos(r.min).constrain(false).fade_in(false).show(&ctx, |ui| {
@@ -173,7 +206,11 @@ impl App {
                 Menu::Volume => self.volume_menu(ui, r),
                 Menu::Song { song, list, bar } => self.song_menu(ui, r, anchor, &song, list.as_deref(), bar),
                 Menu::Pick(song) => self.pick_menu(ui, r, &song),
+                Menu::Share(song, line) => self.share_menu(ui, r, anchor, &song, line),
+                Menu::Picture => self.picture_menu(ui, r),
                 Menu::Details(song) => self.details_menu(ui, r, &song),
+                Menu::List(id) => self.list_menu(ui, r, anchor, &id),
+                Menu::DeleteList(list) => self.delete_list_menu(ui, r, &list, ctx.input(|i| i.time) - since),
                 Menu::Countries => self.countries_menu(ui, r),
                 Menu::Sleep => self.sleep_menu(ui, r),
                 Menu::Keep => self.keep_menu(ui, r),
@@ -188,6 +225,13 @@ impl App {
         if same && (!keep || away || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.menu = None;
         }
+    }
+
+    /// An item that cannot be used now keeps its place, so that the others keep theirs.
+    fn item_off(&self, ui: &Ui, r: Rect, icon: Icon, name: &str) {
+        let faint = self.look.sub.gamma_multiply(0.5);
+        kit::icon(ui.painter(), icon, pos2(r.left() + 22.0, r.center().y), 20.0, faint);
+        kit::line(ui.painter(), pos2(r.left() + 44.0, r.center().y), r.width() - 56.0, name, fonts::body(14.0), faint);
     }
 
     fn item(&self, ui: &Ui, r: Rect, icon: Icon, name: &str) -> bool {
@@ -228,7 +272,7 @@ impl App {
         let choices = [
             (icons::LIKE, "Like", rating == Rating::Like),
             (icons::DISLIKE, "Dislike", rating == Rating::Dislike),
-            (icons::SHARE, "Copy link", false),
+            (icons::SHARE, "Share", false),
         ];
         for (k, (icon, name, on)) in choices.into_iter().enumerate() {
             let b = Rect::from_min_size(pos2(trio.left() + k as f32 * (wide + 6.0), trio.top()), vec2(wide, TRIO));
@@ -245,8 +289,8 @@ impl App {
                     0 => self.edit(Edit::Rate((**song).clone(), if on { Rating::None } else { Rating::Like })),
                     1 => self.edit(Edit::Rate((**song).clone(), if on { Rating::None } else { Rating::Dislike })),
                     _ => {
-                        ui.ctx().copy_text(format!("https://music.youtube.com/watch?v={}", song.id));
-                        self.say("Link copied");
+                        self.open_menu(Menu::Share(song.clone(), None), anchor);
+                        return true;
                     }
                 }
             }
@@ -295,12 +339,132 @@ impl App {
         keep
     }
 
+    /// Where a link into the song would begin, in ms: at this line, or where the song is.
+    fn moment(&self, song: &Track, line: Option<usize>) -> Option<u32> {
+        let deck = self.now.deck.song.as_ref().filter(|s| s.id == song.id).map(|_| &self.now.deck)?;
+        let ms = deck.clock.ms() as u32;
+        let lyrics = deck.lyrics.as_ref().filter(|l| l.timed);
+        let line = lyrics.and_then(|l| l.lines.get(line.or_else(|| crate::sheet::sung_line(l, ms))?));
+        Some(line.map_or(ms, |l| l.start_ms)).filter(|ms| *ms >= 1000)
+    }
+
+    fn share_menu(&mut self, ui: &Ui, r: Rect, anchor: Rect, song: &Arc<Track>, line: Option<usize>) -> bool {
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        if self.item(ui, c.take(ITEM), icons::SHARE, "Copy link") {
+            ui.ctx().copy_text(share::link(&song.id, None));
+            self.say("Link copied");
+            return false;
+        }
+        if let Some(ms) = self.moment(song, line)
+            && self.item(ui, c.take(ITEM), icons::PLAY, &format!("Copy link that starts at {}", kit::clock(ms / 1000)))
+        {
+            ui.ctx().copy_text(share::link(&song.id, Some(ms)));
+            self.say(&format!("Link copied. It starts at {}", kit::clock(ms / 1000)));
+            return false;
+        }
+        if self.item(ui, c.take(ITEM), icons::TALK, "Send in Telegram") {
+            self.open_link(&share::telegram(song));
+            return false;
+        }
+        if self.has_words(song) && self.item(ui, c.take(ITEM), icons::WORDS, if line.is_some() { "Picture of this line" } else { "Picture of a line" }) {
+            if self.begin_picture(line) {
+                self.open_menu(Menu::Picture, anchor);
+            }
+            return true;
+        }
+        true
+    }
+
+    fn list_items(&self, id: &str) -> Vec<(Icon, &'static str, ListItem)> {
+        let Some(l) = self.now.lists.iter().find(|l| l.id == id) else { return vec![] };
+        let mut all = vec![(icons::PLAY, "Play", ListItem::Play)];
+        // The default one is at the top as it is.
+        if self.now.add_list.as_ref().is_none_or(|a| a.id != id) {
+            if l.own {
+                all.push((icons::STAR, "Make it the default", ListItem::Default));
+            }
+            let pinned = self.now.pinned.contains(&l.id);
+            all.push((icons::PIN, if pinned { "Unpin" } else { "Pin to the top" }, ListItem::Pin(!pinned)));
+        }
+        if let Some((at, count)) = self.now.place(id).filter(|p| p.1 > 1) {
+            all.push((icons::UP, "Move up", ListItem::Move(at.checked_sub(1))));
+            all.push((icons::DOWN, "Move down", ListItem::Move(Some(at + 1).filter(|to| *to < count))));
+        }
+        if !lyrivo_core::arrange::stays(id) {
+            all.push((icons::DELETE, "", ListItem::Rule));
+            all.push((icons::DELETE, if l.own { "Delete" } else { "Remove from library" }, ListItem::Delete));
+        }
+        all
+    }
+
+    fn list_menu(&mut self, ui: &Ui, r: Rect, anchor: Rect, id: &str) -> bool {
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let items = self.list_items(id);
+        let mut keep = !items.is_empty();
+        for (icon, name, what) in items {
+            let list = id.to_owned();
+            match what {
+                ListItem::Rule => self.rule(ui, c.take(RULE)),
+                ListItem::Move(None) => self.item_off(ui, c.take(ITEM), icon, name),
+                _ if !self.item(ui, c.take(ITEM), icon, name) => {}
+                // It stays open: one place is seldom far enough.
+                ListItem::Move(Some(to)) => self.edit(Edit::Place { list, to }),
+                ListItem::Play => {
+                    let title = self.now.lists.iter().find(|l| l.id == id).map(|l| l.title.clone()).unwrap_or_default();
+                    let card = model::Card { kind: model::Kind::Playlist, id: list, title, subtitle: String::new(), cover: None, song: None };
+                    self.ask(Command::PlayCard { card, shuffled: false });
+                    keep = false;
+                }
+                ListItem::Default => {
+                    self.edit(Edit::AddHere(list));
+                    keep = false;
+                }
+                ListItem::Pin(on) => {
+                    self.edit(Edit::Pin { list, on });
+                    keep = false;
+                }
+                ListItem::Delete => {
+                    if let Some(l) = self.now.lists.iter().find(|l| l.id == id).cloned() {
+                        self.open_menu(Menu::DeleteList(l), anchor);
+                    }
+                    return true;
+                }
+            }
+        }
+        keep
+    }
+
+    /// `open`: for how many seconds. The second half of a double click deletes nothing.
+    fn delete_list_menu(&mut self, ui: &Ui, r: Rect, list: &model::Playlist, open: f64) -> bool {
+        const SOON: f64 = 0.5;
+        let look = self.look;
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(QUESTION);
+        let read = self.now.songs.get(&list.id).filter(|s| s.reading == Reading::No).map(|s| s.tracks.len());
+        let count = crate::app::about(&list.subtitle, read);
+        let (question, note, yes, no) = if list.own {
+            ("Delete this playlist for good?", "It goes from YouTube Music too, on all your devices.", "Delete it", "Keep it")
+        } else {
+            ("Remove it from your library?", "The playlist itself stays on YouTube Music.", "Remove it", "Keep it")
+        };
+        let (x, width) = (head.left() + 12.0, head.width() - 24.0);
+        kit::line(ui.painter(), pos2(x, head.top() + 16.0), width, question, fonts::semi(15.0), look.text);
+        kit::line(ui.painter(), pos2(x, head.top() + 40.0), width, &format!("{}, {count}", list.title), fonts::body(14.0), look.text);
+        kit::line(ui.painter(), pos2(x, head.top() + 62.0), width, note, fonts::body(13.0), look.sub);
+        if self.item(ui, c.take(ITEM), icons::DELETE, yes) && open > SOON {
+            self.leave_list(&list.id);
+            self.edit(Edit::DeleteList(list.id.clone()));
+            return false;
+        }
+        !self.item(ui, c.take(ITEM), icons::CLOSE, no)
+    }
+
     fn pick_menu(&mut self, ui: &mut Ui, r: Rect, song: &Arc<Track>) -> bool {
         let look = self.look;
         let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
         let head = c.take(56.0);
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Add to", fonts::semi(15.0), look.text);
-        let note = "The pinned list gets songs with one click.";
+        let note = "One click on Add goes to the star.";
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
         let mut keep = true;
         let lists = self.own_lists();
@@ -336,10 +500,11 @@ impl App {
                     });
                     keep = false;
                 }
-                let pinned = add.as_ref() == Some(&l.id);
-                let name = if pinned { "One click on Add puts songs here" } else { "Add here with one click from now on" };
-                let pin = pos2(r.right() - 20.0, r.center().y);
-                if kit::round(ui, &look, pin, icons::PIN, ("pin", &l.id), name, pinned, look.sub).clicked() && !pinned {
+                let default = add.as_ref() == Some(&l.id);
+                let name = if default { "One click on Add puts songs here" } else { "Add here with one click from now on" };
+                let star = pos2(r.right() - 20.0, r.center().y);
+                let icon = if default { icons::STARRED } else { icons::STAR };
+                if kit::round(ui, &look, star, icon, ("star", &l.id), name, default, look.sub).clicked() && !default {
                     self.edit(Edit::AddHere(l.id.clone()));
                 }
             }
@@ -447,7 +612,7 @@ impl App {
         let look = self.look;
         let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
         let head = c.take(56.0);
-        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Add list", fonts::semi(15.0), look.text);
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Default playlist", fonts::semi(15.0), look.text);
         let lists = self.own_lists();
         let note = if lists.is_empty() { "You have no playlist of your own yet." } else { "One click on Add puts songs there." };
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
@@ -470,7 +635,7 @@ impl App {
                 self.cover(ui, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(32.0, 32.0)), 8.0, l.cover.as_deref());
                 kit::line(ui.painter(), pos2(r.left() + 52.0, r.center().y), r.width() - 92.0, &l.title, fonts::body(14.0), look.text);
                 if on {
-                    kit::icon(ui.painter(), icons::PIN, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                    kit::icon(ui.painter(), icons::STARRED, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
                 }
                 kit::focus(ui, &look, &press, 13.0);
                 if press.clicked() {

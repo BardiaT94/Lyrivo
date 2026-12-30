@@ -47,8 +47,9 @@ pub enum Page {
 
 impl Page {
     /// The ones in the side, which are always one click away: no way back is offered there.
+    /// Settings have one, as somebody only looks in and goes on where they were.
     fn main(&self) -> bool {
-        matches!(self, Page::Home | Page::Search | Page::Concerts | Page::Settings)
+        matches!(self, Page::Home | Page::Search | Page::Concerts)
     }
 }
 
@@ -70,7 +71,7 @@ pub struct App {
     saver: Saver,
     pub page: Page,
     /// The pages before this one.
-    pub back: Vec<Page>,
+    pub back: crate::way::Way,
     pub search: crate::search::Typed,
     /// The lyrics over the page.
     pub sheet: crate::sheet::Sheet,
@@ -92,6 +93,9 @@ pub struct App {
     pub ctx: Context,
     pub menu: Option<crate::menus::Open>,
     pub said: Option<crate::bar::Said>,
+    /// The picture of a line that is being made, and the look chosen last.
+    pub share: Option<crate::share::Share>,
+    pub style: crate::picture::Style,
     /// The number of the last news that was shown.
     pub heard: u64,
     /// Settings: which themes are listed, and the name being looked for.
@@ -126,7 +130,7 @@ impl App {
             settings,
             saver: Saver::start(),
             page: Page::Home,
-            back: vec![],
+            back: Default::default(),
             search: Default::default(),
             sheet: Default::default(),
             sounded: false,
@@ -142,6 +146,8 @@ impl App {
             ctx: ctx.clone(),
             menu: None,
             said: None,
+            share: None,
+            style: Default::default(),
             heard: 0,
             dark: look.dark(),
             wanted: String::new(),
@@ -360,7 +366,7 @@ impl App {
     fn lists(&mut self, ui: &mut Ui, area: Rect) {
         const ROW: f32 = 50.0;
         let look = self.look;
-        let lists = self.lists_in_order();
+        let lists = self.now.lists.clone();
         let quiet = |ui: &Ui, y: f32, s: &str| {
             kit::lines(ui.painter(), pos2(area.left() + 12.0, y), area.width() - 24.0, 4, s, &fonts::body(12.5), look.sub)
         };
@@ -387,6 +393,8 @@ impl App {
         let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
         egui::ScrollArea::vertical().id_salt("lists").auto_shrink(false).scroll_bar_visibility(bar).show(&mut ui, |ui| {
             let top = ui.max_rect().min;
+            // The one that is dragged, and the height it would come to, where that is another.
+            let mut dragged: Option<(Rect, Option<f32>)> = None;
             ui.allocate_rect(Rect::from_min_size(top, vec2(rows.width(), lists.len() as f32 * ROW)), Sense::hover());
             for (k, l) in lists.iter().enumerate() {
                 let r = Rect::from_min_size(top + vec2(0.0, k as f32 * ROW), vec2(rows.width(), ROW));
@@ -395,55 +403,106 @@ impl App {
                 }
                 let page = Page::List(l.id.clone());
                 let here = self.page == page;
-                let press = kit::choose(ui, r, ("list", &l.id), &l.title, here);
+                let mut press = kit::choose(ui, r, ("list", &l.id), &l.title, here);
+                let place = self.now.place(&l.id).filter(|p| p.1 > 1);
+                if let Some((at, count)) = place {
+                    press = press.interact(Sense::drag());
+                    if (press.dragged() || press.drag_stopped())
+                        && let Some(p) = press.interact_pointer_pos()
+                    {
+                        // Between which two of its kind it would come to stand.
+                        let first = top.y + (k - at) as f32 * ROW;
+                        let gap = ((p.y - first) / ROW).round().clamp(0.0, count as f32) as usize;
+                        let to = if gap > at { gap - 1 } else { gap };
+                        if press.dragged() {
+                            dragged = Some((r, (to != at).then_some(first + gap as f32 * ROW)));
+                            // Near an end of the list it moves on.
+                            let by = if p.y < rows.top() + 24.0 { 6.0 } else if p.y > rows.bottom() - 24.0 { -6.0 } else { 0.0 };
+                            if by != 0.0 {
+                                ui.scroll_with_delta(vec2(0.0, by));
+                                ui.ctx().request_repaint();
+                            }
+                        } else if to != at {
+                            self.edit(Edit::Place { list: l.id.clone(), to });
+                        }
+                    }
+                }
                 let warm = kit::warmth(ui, &press);
                 let back = if here { look.accent.gamma_multiply(0.26) } else { look.veil(0.08 * warm) };
                 kit::fill(ui.painter(), r, 14.0, back);
                 let cover = Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(38.0, 38.0));
                 self.cover(ui, cover, 9.0, l.cover.as_deref());
-                let pinned = self.now.add_list.as_ref().is_some_and(|a| a.id == l.id);
-                let (x, w) = (cover.right() + 10.0, r.width() - 66.0 - if pinned { 28.0 } else { 0.0 });
-                if pinned {
-                    kit::icon(ui.painter(), icons::PIN, pos2(r.right() - 20.0, r.center().y), 20.0, look.accent_text);
+                let mark = self.mark(&l.id);
+                let (x, w) = (cover.right() + 10.0, r.width() - 66.0 - if mark.is_some() { 28.0 } else { 0.0 });
+                if let Some((icon, color)) = mark {
+                    kit::icon(ui.painter(), icon, pos2(r.right() - 20.0, r.center().y), 20.0, color);
                 }
                 kit::line(ui.painter(), pos2(x, r.top() + 17.0), w, &l.title, fonts::semi(14.0), look.text);
                 let read = self.now.songs.get(&l.id).filter(|s| s.reading == Reading::No).map(|s| s.tracks.len());
                 kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &about(&l.subtitle, read), fonts::body(12.5), look.sub);
                 kit::focus(ui, &look, &press, 14.0);
                 if press.clicked() {
-                    self.go(page);
+                    self.go_aside(page);
+                }
+                if press.secondary_clicked() {
+                    // Beside the names, which stay in sight while one of them moves.
+                    let at = pos2(r.right() - 36.0, press.interact_pointer_pos().unwrap_or(r.center()).y);
+                    self.open_menu(Menu::List(l.id.clone()), Rect::from_min_size(at, egui::Vec2::ZERO));
+                }
+            }
+            if let Some((r, y)) = dragged {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                ui.painter().rect_stroke(r.shrink(1.0), 14.0, egui::Stroke::new(1.5, look.accent), egui::StrokeKind::Inside);
+                if let Some(y) = y {
+                    ui.painter().hline(r.left() + 6.0..=r.right() - 6.0, y, egui::Stroke::new(3.0, look.accent));
                 }
             }
         });
     }
 
-    /// The playlists, the pinned one first.
-    pub fn lists_in_order(&self) -> Vec<model::Playlist> {
-        let pinned = self.now.add_list.as_ref().map(|a| a.id.as_str());
-        let mut all = self.now.lists.to_vec();
-        // The others keep YouTube's order.
-        all.sort_by_key(|l| Some(l.id.as_str()) != pinned);
-        all
+    /// The star of the playlist that gets songs with one click, or the pin of one that is
+    /// kept at the top.
+    fn mark(&self, list: &str) -> Option<(Icon, egui::Color32)> {
+        if self.now.add_list.as_ref().is_some_and(|a| a.id == list) {
+            return Some((icons::STARRED, self.look.accent_text));
+        }
+        self.now.pinned.iter().any(|p| p == list).then_some((icons::PIN, self.look.sub))
     }
 
     /// Opens a page, and remembers this one.
     pub fn go(&mut self, page: Page) {
-        const MOST: usize = 50;
         self.sheet.open = false;
         if page == self.page {
             return;
         }
-        self.back.push(std::mem::replace(&mut self.page, page));
-        if self.back.len() > MOST {
-            self.back.remove(0);
-        }
+        self.back.go(std::mem::replace(&mut self.page, page), &self.page);
         self.arrived();
     }
 
-    pub fn go_back(&mut self) {
-        if let Some(p) = self.back.pop() {
-            self.page = p;
+    /// Opens a playlist from the side: back from there is Home.
+    fn go_aside(&mut self, page: Page) {
+        self.sheet.open = false;
+        if page != self.page {
+            (self.page, self.back) = (page, Default::default());
+            self.back.begin();
             self.arrived();
+        }
+    }
+
+    pub fn go_back(&mut self) {
+        let page = self.back.back();
+        if page != self.page {
+            self.page = page;
+            self.arrived();
+        }
+    }
+
+    /// A playlist is about to be deleted: nobody stays on its page, nor comes back to it.
+    pub fn leave_list(&mut self, id: &str) {
+        let page = Page::List(id.to_owned());
+        self.back.forget(&page);
+        if self.page == page {
+            self.go_back();
         }
     }
 
@@ -487,6 +546,10 @@ impl App {
         if let Command::Translate(to) = &c {
             self.demo.translate(to.as_deref());
         }
+        #[cfg(feature = "demo")]
+        if let Command::Edit(e) = &c {
+            self.demo.edit(e);
+        }
         if let Some(b) = &self.backend {
             b.send(c);
         }
@@ -526,7 +589,7 @@ impl App {
         let shown = area.show(&mut ui, |ui| {
             let mut at = ui.max_rect().min + vec2(28.0, if strip > 0.0 { 6.0 } else { 24.0 });
             let width = (page.width() - 56.0).min(1280.0 - 56.0);
-            if !self.back.is_empty() && !self.page.main() {
+            if !self.page.main() {
                 let look = self.look;
                 if kit::round(ui, &look, at + vec2(9.0, 9.0), icons::BACK, "back", "Back", false, look.sub).clicked() {
                     self.go_back();
@@ -557,6 +620,13 @@ impl App {
         let look = self.look;
         let list = self.now.lists.iter().find(|l| l.id == id).cloned();
         let songs = self.now.songs.get(id).cloned().unwrap_or_default();
+        if list.is_some() {
+            // Across from the way back.
+            let more = kit::round(ui, &look, pos2(at.x + width - 19.0, at.y - 27.0), icons::MORE, "more", "More", false, look.sub);
+            if more.clicked() {
+                self.open_menu(Menu::List(id.to_owned()), more.rect);
+            }
+        }
         let name = if songs.title.is_empty() { list.as_ref().map_or("", |l| &l.title) } else { &songs.title };
 
         let cover = list.as_ref().and_then(|l| l.cover.as_deref()).or(songs.cover.as_deref());
@@ -578,18 +648,13 @@ impl App {
         let mut y = at.y + HEAD + 22.0;
         if here > 0 {
             let play = |at| Command::Play(Order::Play { songs: songs.tracks.clone(), at, list: Some(id.to_owned()) });
-            let mut buttons = vec![(icons::PLAY, "Play"), (icons::SHUFFLE, "Shuffle"), (icons::MIX, "Start mix")];
-            let own = list.as_ref().is_some_and(|l| l.own);
-            if own && self.now.add_list.as_ref().is_none_or(|a| a.id != id) {
-                buttons.push((icons::PIN, "Make this my Add list"));
-            }
+            let buttons = [(icons::PLAY, "Play"), (icons::SHUFFLE, "Shuffle"), (icons::MIX, "Start mix")];
             let (pressed, bottom) = kit::icon_buttons(ui, &look, pos2(x, under + 24.0), at.x + width, &buttons);
             match pressed.map(|k| buttons[k].1) {
                 None => {}
                 Some("Play") => self.ask(play(Some(0))),
                 Some("Shuffle") => self.ask(play(None)),
-                Some("Start mix") => self.ask(Command::MixList(id.to_owned())),
-                Some(_) => self.edit(Edit::AddHere(id.to_owned())),
+                Some(_) => self.ask(Command::MixList(id.to_owned())),
             }
             y = y.max(bottom + 22.0);
         }
@@ -647,7 +712,7 @@ impl App {
                 right -= 90.0;
                 if kit::button(&ui, &look, Rect::from_min_size(pos2(right, r.center().y - 19.0), vec2(82.0, 38.0)), "Switch", true) {
                     self.ask(Command::Switch(k.id.clone()));
-                    self.back.clear();
+                    self.back = Default::default();
                 }
             }
             let x = face.right() + 14.0;
@@ -739,8 +804,8 @@ impl App {
 
         y = heading(ui, y, "Playing");
         let name = self.now.add_list.as_ref().map_or("Choose one".to_owned(), |a| a.title.clone());
-        let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::PIN, &name, Menu::AddList);
-        y += option(ui, y, "Add list", "Where one click on Add puts a song", wide);
+        let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::STARRED, &name, Menu::AddList);
+        y += option(ui, y, "Default playlist", "Where one click on Add puts a song", wide);
         let name = self.stops_in().map_or("Off".to_owned(), |s| format!("Stops {s}"));
         let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::MOON, &name, Menu::Sleep);
         y += option(ui, y, "Sleep timer", "The music fades out and stops", wide);
@@ -880,7 +945,7 @@ pub fn plain(ui: &Ui, p: Plate, rim: Rim) {
 }
 
 pub fn title(ui: &Ui, look: &Look, at: egui::Pos2, text: &str) -> f32 {
-    ui.painter().text(at, Align2::LEFT_TOP, text, fonts::bold(30.0), look.text).bottom()
+    ui.painter().text(at, Align2::LEFT_TOP, kit::visual(text), fonts::bold(30.0), look.text).bottom()
 }
 
 /// A theme as a small window of its colors.

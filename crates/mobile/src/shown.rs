@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lyrivo_core::accounts::Accounts;
+use lyrivo_core::arrange::stays;
 use lyrivo_core::backend::{Reading, Snapshot, Who};
 use lyrivo_core::deck::{Deck, Going, Stops};
 use lyrivo_core::keeping::{self, Room};
@@ -53,9 +54,18 @@ struct Person<'a> {
     adding: bool,
 }
 
+/// A playlist, whether it is kept at the top, and whether it can leave the library.
+#[derive(Serialize)]
+struct Listed<'a> {
+    #[serde(flatten)]
+    list: &'a Playlist,
+    pinned: bool,
+    stays: bool,
+}
+
 #[derive(Serialize)]
 struct Library<'a> {
-    lists: &'a [Playlist],
+    lists: Vec<Listed<'a>>,
     #[serde(flatten)]
     read: Read<'a>,
 }
@@ -296,8 +306,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
         };
         n.who = Some(Person { state, account, accounts: &new.accounts, adding: new.adding });
     }
-    if first || !same(&old.lists, &new.lists) || old.reading != new.reading {
-        n.library = Some(Library { lists: &new.lists, read: (&new.reading).into() });
+    if first || !same(&old.lists, &new.lists) || !same(&old.pinned, &new.pinned) || old.reading != new.reading {
+        let lists = new.lists.iter().map(|l| Listed { list: l, pinned: new.pinned.contains(&l.id), stays: stays(&l.id) }).collect();
+        n.library = Some(Library { lists, read: (&new.reading).into() });
     }
     if first || !same_deck(&old.deck, &new.deck) || told.is_some_and(|t| t.moved(new.deck.clock.ms())) {
         n.deck = Some(playing(&new.deck));

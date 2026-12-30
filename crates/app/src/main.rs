@@ -18,14 +18,17 @@ mod icons;
 mod kit;
 mod memory;
 mod menus;
+mod picture;
 mod pictures;
 mod rows;
 mod search;
 mod settings;
+mod share;
 mod sheet;
 mod system;
 mod theme;
 mod verses;
+mod way;
 mod window;
 
 #[cfg(feature = "demo")]

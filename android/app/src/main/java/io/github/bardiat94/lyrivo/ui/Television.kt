@@ -3,6 +3,8 @@ package io.github.bardiat94.lyrivo.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.compose.ui.graphics.graphicsLayer
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +92,7 @@ import kotlinx.coroutines.delay
 private val EDGE = 48.dp
 private val TOP = 27.dp
 private val RAIL = 92.dp
+private val OK = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
 
 /** A television, seen from across the room and moved with a remote. What is chosen grows and gets a frame. */
 @Composable
@@ -117,6 +120,15 @@ fun Television(ui: Ui) = CompositionLocalProvider(LocalUi provides ui, LocalTele
                     if (keys[0] > before + 1) return@LaunchedEffect
                     if (runCatching { inside.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                 }
+            }
+            // A sheet that closes gives the remote back to what it was opened from.
+            var covered by remember { mutableStateOf(false) }
+            LaunchedEffect(ui.sheet == null) {
+                if (ui.sheet == null && covered) {
+                    delay(60)
+                    runCatching { inside.requestFocus() }
+                }
+                covered = ui.sheet != null
             }
             Rail(inside)
         }
@@ -318,8 +330,7 @@ private fun TvThread(m: Mix, start: () -> Unit) {
 private fun TvLists() {
     val ui = LocalUi.current
     val library = Now.library
-    val lists = Now.lists
-    val pinned = Now.addList?.id
+    val lists = library.lists
     Column(Modifier.fillMaxSize().padding(top = TOP)) {
         Words("Playlists", bold(36f), modifier = Modifier.padding(start = 16.dp, bottom = 12.dp))
         library.trouble?.let { why -> Box(Modifier.padding(start = 16.dp)) { Trouble(why) { Ask.refresh() } } }
@@ -334,18 +345,21 @@ private fun TvLists() {
             horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             items(lists, key = { it.id }) { l ->
-                Row(Modifier.fillMaxWidth().press(RoundedCornerShape(22.dp)) { ui.go(Page.List(l.id)) }.background(look.veil(0.08f)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().press(RoundedCornerShape(22.dp), long = { ui.sheet = Sheet.List(l.id) }) { ui.go(Page.List(l.id)) }.background(look.veil(0.08f)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     Cover(l.cover, 72.dp, 16.dp)
                     Column(Modifier.weight(1f)) {
                         Name(l.title, semi(18f))
                         Name(about(l.subtitle, null), body(15.5f), look.sub)
                     }
-                    if (l.id == pinned) Drawn(Icons.Pin, look.accentText, 22.dp)
+                    Mark(l)
                 }
             }
         }
     }
 }
+
+/** One line of a sheet. `stay`: the sheet stays open after it. `off`: it can do nothing now. */
+private class Pick(val name: String, val on: Boolean, val stay: Boolean = false, val off: Boolean = false, val press: () -> Unit)
 
 /** At the left what it is and what can be done with it, at the right its songs. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -378,6 +392,7 @@ private fun TvList(id: String) {
             Pill(Icons.Shuffle, "Shuffle") { play(null) }
             Pill(Icons.Mix, "Start mix") { Ask.mixList(id); ui.playerOpen = true }
         }
+        if (list != null) Round(Icons.More, "More", back = look.veil(0.13f), size = 52.dp) { ui.sheet = Sheet.List(id) }
     }) {
         songs?.trouble?.let { why -> item("trouble") { Trouble(why) { Ask.open(id) } } }
         itemsIndexed(here, key = { k, t -> "$k ${t.id}" }) { k, t -> TvSong(t) { play(k) } }
@@ -690,36 +705,60 @@ private fun TvSheet(sheet: Sheet) {
         delay(80)
         runCatching { first.requestFocus() }
     }
-    val lists = Now.lists.filter { it.own }
+    val lists = Now.library.lists.filter { it.own }
     val (title, choices) = when (sheet) {
-        is Sheet.Pick -> "Add to" to lists.map { l -> Triple(l.title, Now.holding?.takeIf { it.song == sheet.song.id }?.lists?.contains(l.id) == true) { if (Now.addList == null) Ask.addHere(l.id); Ask.add(sheet.song, l.id) } }
-        Sheet.AddList -> "Add puts songs into" to lists.map { l -> Triple(l.title, l.id == Now.addList?.id) { Ask.addHere(l.id) } }
+        is Sheet.Pick -> "Add to" to lists.map { l -> Pick(l.title, Now.holding?.takeIf { it.song == sheet.song.id }?.lists?.contains(l.id) == true) { if (Now.addList == null) Ask.addHere(l.id); Ask.add(sheet.song, l.id) } }
+        is Sheet.List -> {
+            val l = Now.library.lists.find { it.id == sheet.id } ?: return LaunchedEffect(sheet) { ui.sheet = null }
+            l.title to buildList {
+                add(Pick("Play", false) { Ask.play(Card("playlist", l.id, l.title)); ui.playerOpen = true })
+                if (l.id != Now.addList?.id) {
+                    if (l.own) add(Pick("Make it the default", false) { Ask.addHere(l.id) })
+                    add(Pick(if (l.pinned) "Unpin" else "Pin to the top", false) { Ask.pin(l.id, !l.pinned) })
+                }
+                Now.place(l)?.takeIf { it.second > 1 }?.let { (at, count) ->
+                    // They stand side by side here: up and down would be wrong.
+                    add(Pick("Move forward", false, true, at == 0) { Ask.place(l.id, at - 1) })
+                    add(Pick("Move back", false, true, at == count - 1) { Ask.place(l.id, at + 1) })
+                }
+                if (!l.stays) add(Pick(if (l.own) "Delete" else "Remove from library", false) { ui.sheet = Sheet.DeleteList(l) })
+            }
+        }
+        is Sheet.DeleteList -> deleting(sheet.list).let { (question, _, yes) -> question to listOf(Pick("Keep it", false) {}, Pick(yes, false) { ui.delete(sheet.list) }) }
+        Sheet.AddList -> "Add puts songs into" to lists.map { l -> Pick(l.title, l.id == Now.addList?.id) { Ask.addHere(l.id) } }
         Sheet.Sleep -> "Stop the music" to listOf(
-            Triple("In 15 minutes", false) { Ask.sleepIn(15) }, Triple("In 30 minutes", false) { Ask.sleepIn(30) }, Triple("In an hour", false) { Ask.sleepIn(60) },
-            Triple("After this song", Now.deck.stopsAfterSong) { Ask.sleepAfterSong() }, Triple("Never", stopsIn(Now.deck) == null) { Ask.sleepNever() },
+            Pick("In 15 minutes", false) { Ask.sleepIn(15) }, Pick("In 30 minutes", false) { Ask.sleepIn(30) }, Pick("In an hour", false) { Ask.sleepIn(60) },
+            Pick("After this song", Now.deck.stopsAfterSong) { Ask.sleepAfterSong() }, Pick("Never", stopsIn(Now.deck) == null) { Ask.sleepNever() },
         )
         Sheet.Keep -> {
             val room = Now.room
-            "Keep at most" to room?.choices.orEmpty().map { c -> Triple(c.name, c.mb == room?.mostMb) { Ask.keepSongs(c.mb) } }
+            "Keep at most" to room?.choices.orEmpty().map { c -> Pick(c.name, c.mb == room?.mostMb) { Ask.keepSongs(c.mb) } }
         }
-        Sheet.Forget -> "Delete all songs kept here?" to listOf(Triple("Leave them here", false) {}, Triple("Delete them", false) { Ask.forgetSongs() })
+        Sheet.Forget -> "Delete all songs kept here?" to listOf(Pick("Leave them here", false) {}, Pick("Delete them", false) { Ask.forgetSongs() })
         // The others belong to a finger.
         else -> return LaunchedEffect(sheet) { ui.sheet = null }
     }
     // Not on "Nothing", which would delete all songs with one press too many.
-    val start = if (sheet == Sheet.Keep) choices.indexOfFirst { it.second }.coerceAtLeast(0) else 0
+    val start = if (sheet == Sheet.Keep) choices.indexOfFirst { it.on }.coerceAtLeast(0) else 0
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), Alignment.CenterEnd) {
-        Column(Modifier.width(400.dp).fillMaxHeight().background(look.base).padding(start = 26.dp, end = EDGE, top = TOP)) {
+        // OK may still be held from what opened this: only a new press counts.
+        val fresh = Modifier.onPreviewKeyEvent { it.nativeKeyEvent.repeatCount > 0 && it.nativeKeyEvent.keyCode in OK }
+        Column(fresh.width(400.dp).fillMaxHeight().background(look.base).padding(start = 26.dp, end = EDGE, top = TOP)) {
             Words(title, bold(28f), modifier = Modifier.padding(bottom = 12.dp))
+            if (sheet is Sheet.DeleteList) Words("${sheet.list.title}, ${songsOf(sheet.list)}. ${deleting(sheet.list).second}", body(18f), look.sub, Modifier.padding(bottom = 10.dp))
             if (choices.isEmpty()) Words("You have no playlist of your own yet.", body(18f), look.sub, Modifier.focusRequester(first).focusable())
             LazyColumn(Modifier.focusProperties { onExit = { cancelFocusChange() } }.focusGroup(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                itemsIndexed(choices) { k, (name, on, press) ->
+                itemsIndexed(choices) { k, c ->
                     Row(
-                        (if (k == start) Modifier.focusRequester(first) else Modifier).fillMaxWidth().heightIn(min = 56.dp).press(RoundedCornerShape(18.dp), deep = false, role = Role.RadioButton) { press(); ui.sheet = null }.semantics { selected = on }.padding(horizontal = 16.dp),
+                        (if (k == start) Modifier.focusRequester(first) else Modifier).fillMaxWidth().heightIn(min = 56.dp).press(RoundedCornerShape(18.dp), deep = false, role = Role.RadioButton) {
+                            if (!c.off) c.press()
+                            // Another one may have taken its place.
+                            if (!c.stay && ui.sheet == sheet) ui.sheet = null
+                        }.semantics { selected = c.on }.graphicsLayer { alpha = if (c.off) 0.4f else 1f }.padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Name(name, body(19f), modifier = Modifier.weight(1f))
-                        if (on) Drawn(Icons.Tick, look.accentText)
+                        Name(c.name, body(19f), modifier = Modifier.weight(1f))
+                        if (c.on) Drawn(Icons.Tick, look.accentText)
                     }
                 }
             }

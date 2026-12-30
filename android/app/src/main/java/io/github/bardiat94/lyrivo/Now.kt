@@ -47,11 +47,15 @@ data class Track(
     val by get() = artists.joinToString(", ") { it.name }
 }
 
-@Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false)
+/** `pinned`: kept at the top. `stays`: YouTube's own, which cannot leave the library. */
+@Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false, val pinned: Boolean = false, val stays: Boolean = false)
 @Serializable data class Card(val kind: String, val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val song: Track? = null)
 @Serializable data class Shelf(val title: String, val cards: List<Card>)
 @Serializable data class Mix(val song: Track, val songs: List<Track>)
-@Serializable data class Account(val name: String, val premium: Boolean = false, val handle: String = "", val picture: String? = null)
+@Serializable data class Account(val name: String, val premium: Boolean = false, val handle: String = "", val picture: String? = null) {
+    /** What one is called: the first of the names. */
+    val first get() = name.trim().split(Regex("\\s+")).first().ifEmpty { null }
+}
 @Serializable data class Known(val id: String, val account: Account)
 @Serializable data class Accounts(val now: String = "", val all: List<Known> = listOf())
 @Serializable data class Who(val state: String = "unknown", val account: Account? = null, val accounts: Accounts = Accounts(), val adding: Boolean = false)
@@ -188,8 +192,12 @@ object Now {
     /** Where the song is, in ms. The debug build's made-up songs have a clock of their own. */
     var clock: () -> Long = Engine::position
 
-    /** The playlists, the pinned one first; the others keep YouTube's order. */
-    val lists get() = library.lists.sortedBy { it.id != addList?.id }
+    /** The place of a playlist among those it can change places with, and how many they are. The default one always stands first. */
+    fun place(l: Playlist): Pair<Int, Int>? {
+        if (l.id == addList?.id) return null
+        val with = library.lists.filter { it.id != addList?.id && it.pinned == l.pinned }
+        return with.indexOfFirst { it.id == l.id } to with.size
+    }
 
     /** Reads for as long as the process lives. `deck`: called after what plays changed. */
     fun follow(deck: () -> Unit) = thread(name = "news", isDaemon = true) {
@@ -296,6 +304,11 @@ object Ask {
     fun takeOut(song: String, list: String? = null) = send("take_out") { put("song", song); list?.let { put("list", it) } }
     fun newList(title: String, t: Track?) = send("new_list") { put("title", title); t?.let { song(it) } }
     fun addHere(list: String) = send("add_here") { put("list", list) }
+    fun pin(list: String, on: Boolean) = send("pin") { put("list", list); put("on", on) }
+
+    /** Puts a playlist at this place among the pinned ones, or among the others. */
+    fun place(list: String, to: Int) = send("place") { put("list", list); put("to", to) }
+    fun deleteList(list: String) = send("delete_list") { put("list", list) }
     fun rate(t: Track, how: String) = send("rate") { song(t); put("how", how) }
     fun undo() = send("undo")
     fun where(song: String) = send("where") { put("song", song) }

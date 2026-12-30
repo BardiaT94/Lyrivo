@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Made-up songs for the debug build of the Android app, to look at screens without an account.
 
-    tools/android-demo.py [playing] [bench] [nolyrics] [ms=59000] [song=2] [translate=fa] [--serial emulator-5580]
+    tools/android-demo.py [playing] [bench] [nolyrics] [many] [ms=59000] [song=2] [translate=fa] [--serial emulator-5580]
 
 The songs, their covers and their words are invented; covers are drawn here and served from
 files of the app itself.
@@ -50,11 +50,13 @@ def demo(args):
     song, ms = int(opts.get("song", 0)), int(opts.get("ms", 59000))
     lines = PERSIAN if song in (2, 7) else LINES
     lists = [("L0", "Ours", 2460), ("L1", "Favorites", 1861), ("L2", "For the road", 214), ("L3", "Quiet", 97), ("L4", "ایرانی", 388)]
+    if "many" in args:
+        lists += [(f"L{k}", f"List {k}", 10 * k) for k in range(5, 20)]
     account = {"name": "Sam Rivers", "premium": True, "handle": "@sam"}
     tracks = [track(k, True) for k in range(60)]
     return {
         "who": {"state": "someone", "account": account, "accounts": {"now": "", "all": [{"id": "", "account": account}, {"id": "2", "account": {"name": "Robin", "premium": False}}]}, "adding": False},
-        "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": True} for k, (i, t, n) in enumerate(lists)], "reading": False},
+        "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": k < 4, "pinned": k in (1, 2)} for k, (i, t, n) in enumerate(lists)], "reading": False},
         "deck": {"song": track(song), "list": "L0", "going": "yes" if "playing" in args else "not", "ms": ms, "length_ms": SONGS[song][3] * 1000, "shuffled": False, "repeat": "off", "volume": 1.0, "lyrics_read": True, "translating": "de" if "translating" in args else None, "untranslated": "de" if "untranslated" in args else None},
         "lyrics": None if "nolyrics" in args else {"timed": True, "from": "youtube", "lines": [{"start_ms": a * 1000, "end_ms": (a + d) * 1000, "text": t, "verse": k % 4 == 0} for k, (a, t, d) in enumerate(lines)]},
         "translation": {"lang": opts["translate"], "from": "en", "lines": TRANSLATED[opts["translate"]]} if opts.get("translate") in TRANSLATED else None,

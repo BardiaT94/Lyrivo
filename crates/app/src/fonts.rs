@@ -2,6 +2,7 @@
 //! in. The other scripts come from the system's own fonts, a moment after the window opens.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use egui::epaint::text::VariationCoords;
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
@@ -13,8 +14,16 @@ const VAZIR_SEMI: &[u8] = include_bytes!("../assets/Vazirmatn-SemiBold.ttf");
 const SEMI: &str = "semi";
 const BOLD: &str = "bold";
 
+/// The system's fonts, once they are found.
+static OTHERS: OnceLock<Vec<FontData>> = OnceLock::new();
+
 pub fn install(ctx: &Context) {
-    ctx.set_fonts(definitions(&[]));
+    ctx.set_fonts(known());
+}
+
+/// Every font there is by now, for letters that are not drawn in the window.
+pub fn known() -> FontDefinitions {
+    definitions(OTHERS.get().map_or(&[], Vec::as_slice))
 }
 
 /// Finds the system's fonts for the scripts ours lack. It takes a moment, so it does not
@@ -22,9 +31,10 @@ pub fn install(ctx: &Context) {
 pub fn more(ctx: &Context) {
     let ctx = ctx.clone();
     let find = move || {
-        let fonts: Vec<FontData> = system().iter().filter_map(|(file, index)| map(file, *index)).collect();
+        // A second window finds them there.
+        let fonts = OTHERS.get_or_init(|| system().iter().filter_map(|(file, index)| map(file, *index)).collect());
         if !fonts.is_empty() {
-            ctx.set_fonts(definitions(&fonts));
+            ctx.set_fonts(definitions(fonts));
             ctx.request_repaint();
         }
     };

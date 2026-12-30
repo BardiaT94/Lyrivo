@@ -2,7 +2,7 @@
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
-//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES]
 //!        [--outside] [--buttons] [--welcome] [--sheet words|next [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
@@ -159,9 +159,13 @@ pub struct Demo {
     playing: bool,
     /// Pressed since the last picture.
     orders: RefCell<Vec<Order>>,
+    edits: RefCell<Vec<Edit>>,
     /// The words in another language were asked for: "" for the original.
     language: RefCell<Option<String>>,
     original_large: bool,
+    /// For a picture of a line: its look, and how many lines.
+    look: usize,
+    lines: usize,
     /// In a build with the network: the song of the open list to play, and how loud.
     start: Option<usize>,
     volume: Option<f32>,
@@ -268,6 +272,11 @@ impl Demo {
                 "--translate" => d.language = Some(next()).into(),
                 "--original-large" => d.original_large = true,
                 "--menu" => d.menu = next(),
+                "--picture" => {
+                    let all = next();
+                    let mut n = all.split(',').filter_map(|n| n.parse().ok());
+                    (d.menu, d.look, d.lines) = ("picture".into(), n.next().unwrap_or(0) % 3, n.next().unwrap_or(1));
+                }
                 "--sheet" => d.sheet = Some(if next() == "next" { Tab::Next } else { Tab::Words }),
                 "--free" => d.free = next().parse().ok(),
                 "--at" => d.at = next().parse().ok(),
@@ -317,6 +326,37 @@ impl Demo {
 
     pub fn order(&self, o: &Order) {
         self.orders.borrow_mut().push(o.clone());
+    }
+
+    pub fn edit(&self, e: &Edit) {
+        self.edits.borrow_mut().push(e.clone());
+    }
+
+    /// Playlists change places here as they do in the backend.
+    fn arrange(app: &mut App) {
+        for e in app.demo.edits.take() {
+            let mut now = (*app.now).clone();
+            let (lists, pinned) = (Arc::make_mut(&mut now.lists), Arc::make_mut(&mut now.pinned));
+            match e {
+                _ if app.demo.real => {}
+                Edit::Place { list, to } => {
+                    if let (Some(at), Some((from, _))) = (lists.iter().position(|l| l.id == list), app.now.place(&list)) {
+                        let l = lists.remove(at);
+                        lists.insert(at + to - from, l);
+                    }
+                }
+                Edit::Pin { list, on } => {
+                    pinned.retain(|p| *p != list);
+                    if on {
+                        pinned.push(list);
+                    }
+                    lists.sort_by_key(|l| (l.id != "ours", pinned.iter().position(|p| *p == l.id).unwrap_or(9)));
+                }
+                Edit::DeleteList(list) => lists.retain(|l| l.id != list),
+                _ => {}
+            }
+            app.now = Arc::new(now);
+        }
     }
 
     pub fn translate(&self, to: Option<&str>) {
@@ -449,7 +489,7 @@ impl Demo {
         let songs = Songs { title: "Ours".into(), cover: None, total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
         let ids = ["0", "2", "4"].map(str::to_owned).into();
         Snapshot {
-            who: Who::Someone(Default::default()),
+            who: Who::Someone(model::Account { name: "Robin Hale".into(), ..Default::default() }),
             accounts: crate::accounts::Accounts {
                 now: String::new(),
                 all: [("", "Robin", true), ("2", "Sam", false)]
@@ -459,7 +499,8 @@ impl Demo {
                     })
                     .into(),
             },
-            lists: vec![list("ours", "Ours"), list("quiet", "Quiet")].into(),
+            lists: vec![list("ours", "Ours"), list("quiet", "Quiet"), list("road", "For the road"), list("favorites", "Favorites"), Playlist { own: false, ..list("rain", "Coffee and Rain") }].into(),
+            pinned: vec!["quiet".to_owned(), "road".into()].into(),
             room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000 }),
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
@@ -552,7 +593,7 @@ impl Demo {
                     (Page::Album(_), Some(id)) => Page::Album(id),
                     (p, _) => p,
                 };
-                app.back = vec![Page::Home];
+                app.back.begin();
             }
             if let Some(v) = app.demo.volume {
                 app.ask(Command::Play(Order::Volume(v)));
@@ -599,6 +640,7 @@ impl Demo {
         {
             app.sheet.scrolled(to);
         }
+        Self::turn(app);
         if !app.demo.menu.is_empty()
             && let Some(song) = app.now.deck.song.clone()
         {
@@ -611,14 +653,27 @@ impl Demo {
                 "addlist" => Menu::AddList,
                 "language" => Menu::Language,
                 "keep" => Menu::Keep,
+                "share" => Menu::Share(song, None),
+                "picture" => {
+                    app.style = crate::picture::STYLES[app.demo.look].0;
+                    app.begin_picture(None);
+                    app.pictured(app.demo.lines);
+                    Menu::Picture
+                }
+                "list" => Menu::List("road".into()),
+                "defaultlist" => Menu::List("ours".into()),
+                "otherlist" => Menu::List("rain".into()),
+                "delete" => Menu::DeleteList(app.now.lists[0].clone()),
+                "remove" => Menu::DeleteList(app.now.lists[4].clone()),
                 "forget" => Menu::Forget,
                 _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()), bar: true },
             };
             let corner = ctx.content_rect().right_bottom();
-            app.open_menu(what, Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0)));
+            let mouse = matches!(what, Menu::List(_) | Menu::DeleteList(_)).then(|| Rect::from_min_size(egui::pos2(150.0, 340.0), egui::Vec2::ZERO));
+            app.open_menu(what, mouse.unwrap_or(Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0))));
         }
         Self::obey(app);
-        Self::turn(app);
+        Self::arrange(app);
         // The Nth song of the page, as soon as it is there.
         if let (Page::List(id), Some(n)) = (&app.page, app.demo.start)
             && let Some(songs) = app.now.songs.get(id).filter(|s| s.tracks.len() > n)

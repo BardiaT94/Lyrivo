@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -55,6 +58,7 @@ import io.github.bardiat94.lyrivo.From
 import io.github.bardiat94.lyrivo.Mix
 import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Paper
+import io.github.bardiat94.lyrivo.Playlist
 import io.github.bardiat94.lyrivo.Songs
 import io.github.bardiat94.lyrivo.Track
 import kotlinx.coroutines.delay
@@ -122,11 +126,14 @@ private fun Strip(cards: List<Card>, room: PaddingValues) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = sides(room)) {
         itemsIndexed(cards, key = { k, c -> "$k ${c.id}" }) { _, c ->
             val round = c.kind == "artist"
-            Column(Modifier.width(132.dp).press(RoundedCornerShape(20.dp), c.title) { ui.open(c) }.padding(bottom = 6.dp)) {
+            Column(Modifier.width(132.dp).press(RoundedCornerShape(20.dp), c.title) { ui.open(c) }.padding(bottom = 8.dp)) {
                 Cover(c.cover, 132.dp, if (round) 66.dp else 18.dp)
                 Spacer(Modifier.size(7.dp))
-                Name(c.title, semi(14.5f))
-                Name(c.subtitle, body(13f), look.sub)
+                // Clear of the round corners, which would cut the first letter.
+                Column(Modifier.padding(horizontal = 4.dp)) {
+                    Name(c.title, semi(14.5f))
+                    Name(c.subtitle, body(13f), look.sub)
+                }
             }
         }
     }
@@ -137,9 +144,9 @@ private fun sides(room: PaddingValues) = LocalLayoutDirection.current.let { Padd
 
 /** A page that scrolls: its parts keep the margins, strips of cards do not. */
 @Composable
-private fun Scroll(room: PaddingValues, parts: LazyListScope.(PaddingValues) -> Unit) {
+private fun Scroll(room: PaddingValues, state: LazyListState = rememberLazyListState(), parts: LazyListScope.(PaddingValues) -> Unit) {
     val side = sides(room)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) { parts(side) }
+    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) { parts(side) }
 }
 
 private fun LazyListScope.part(side: PaddingValues, key: Any? = null, what: @Composable () -> Unit) = item(key) { Box(Modifier.fillMaxWidth().padding(side)) { what() } }
@@ -156,11 +163,12 @@ private fun LazyListScope.songs(side: PaddingValues, name: String, songs: List<T
     }
 
 @Composable
-private fun Back(title: String? = null) {
+private fun Back(title: String? = null, end: (@Composable () -> Unit)? = null) {
     val ui = LocalUi.current
     Row(Modifier.offset(x = (-12).dp).padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Round(Icons.Back, "Back") { ui.back() }
         title?.let { Title(it) }
+        end?.let { Spacer(Modifier.weight(1f)); Box(Modifier.offset(x = 24.dp)) { it() } }
     }
 }
 
@@ -179,7 +187,8 @@ private fun HomePage(room: PaddingValues) {
         part(side, "top") {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val hour = remember { LocalTime.now().hour }
-                Title(if (hour in 5..11) "Good morning" else if (hour in 12..17) "Good afternoon" else "Good evening", Modifier.weight(1f))
+                val greeting = if (hour in 5..11) "Good morning" else if (hour in 12..17) "Good afternoon" else "Good evening"
+                Title(who.account?.first?.let { "$greeting, $it" } ?: greeting, Modifier.weight(1f))
                 Box(Modifier.size(48.dp).press(CircleShape, "Settings and account") { ui.go(Page.Settings) }, Alignment.Center) {
                     val a = who.account
                     if (a != null) Face(a.name, a.picture, 36.dp) else Drawn(Icons.Settings, look.sub)
@@ -287,7 +296,7 @@ private fun Welcome(waiting: Boolean) = Column(Modifier.fillMaxWidth().padding(v
 @Composable
 private fun FirstList(lists: List<Pair<String, String>>) = Column {
     Heading("Where should one tap on Add put songs?")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { lists.forEach { (id, title) -> Chip(title, Icons.Pin) { Ask.addHere(id) } } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { lists.forEach { (id, title) -> Chip(title, Icons.Star) { Ask.addHere(id) } } }
 }
 
 @Composable
@@ -386,9 +395,10 @@ private fun Best(c: Card) {
 private fun ListsPage(room: PaddingValues) {
     val ui = LocalUi.current
     val library = Now.library
-    val lists = Now.lists
-    val pinned = Now.addList?.id
-    Scroll(room) { side ->
+    val carry = with(LocalDensity.current) { rememberCarry(room.calculateTopPadding().toPx(), room.calculateBottomPadding().toPx()) }
+    val lists = carry.shown(library.lists)
+    val look = look
+    Scroll(room, carry.list) { side ->
         part(side, "top") {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Title("Playlists", Modifier.weight(1f))
@@ -402,13 +412,22 @@ private fun ListsPage(room: PaddingValues) {
             lists.isEmpty() && library.trouble == null -> part(side, "none") { Note("You have no playlists yet. Add a song to a new one with the button beside it.") }
         }
         itemsIndexed(lists, key = { _, l -> l.id }) { _, l ->
-            Row(Modifier.padding(side).wider(8.dp).press(RoundedCornerShape(20.dp), deep = false) { ui.go(Page.List(l.id)) }.padding(8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            val up = carry.held && carry.id == l.id
+            // The others make room; the lifted one is where the finger is.
+            val place = if (carry.id == l.id) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+            Row(place.lifted(carry, l.id).padding(side).wider(8.dp).press(RoundedCornerShape(20.dp), deep = false) { ui.go(Page.List(l.id)) }.carried(carry, l) { ui.sheet = Sheet.List(l.id) }.background(if (up) look.mantle else Color.Transparent).background(if (up) look.chosen else Color.Transparent).padding(8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Cover(l.cover, 60.dp, 14.dp)
-                Two(l.title, about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size), 16f)
-                if (l.id == pinned) Drawn(Icons.Pin, look.accentText, 22.dp)
+                Two(l.title, songsOf(l), 16f)
+                Mark(l)
             }
         }
     }
+}
+
+/** The star of the playlist that gets songs with one tap, or the pin of one that is kept at the top. */
+@Composable
+fun Mark(l: Playlist) {
+    if (l.id == Now.addList?.id) Drawn(Icons.Starred, look.accentText, 22.dp) else if (l.pinned) Drawn(Icons.Pin, look.sub, 22.dp)
 }
 
 /** The large picture and name of a playlist, an album or an artist, and what can be done with it. */
@@ -428,7 +447,8 @@ private fun ListPage(id: String, room: PaddingValues) {
     val songs = Now.songs[id] ?: Songs(reading = true)
     val here = songs.tracks.size
     val total = songs.total ?: here
-    val pinned = Now.addList?.id == id
+    val default = Now.addList?.id == id
+    val ui = LocalUi.current
     // Who added a song is only worth its place where several people do.
     val shared = remember(songs.tracks) { songs.tracks.mapNotNull { it.added.by?.id }.distinct().size > 1 }
     val count = when {
@@ -439,14 +459,13 @@ private fun ListPage(id: String, room: PaddingValues) {
         else -> "${thousands(here)} songs"
     }
     Scroll(room) { side ->
-        part(side, "back") { Back() }
+        part(side, "back") { Back { if (list != null) Round(Icons.More, "More") { ui.sheet = Sheet.List(id) } } }
         part(side, "head") {
-            Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, { Words(if (pinned && here > 0) "$count. Add puts songs here." else count, body(), look.sub) }) {
+            Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, { Words(if (default && here > 0) "$count. Add puts songs here." else count, body(), look.sub) }) {
                 if (here > 0) {
                     Pill(Icons.Play, "Play", filled = true) { Ask.play(From.list(id), 0) }
                     Pill(Icons.Shuffle, "Shuffle") { Ask.play(From.list(id), null) }
                     Round(Icons.Mix, "Start mix", back = look.veil(0.13f)) { Ask.mixList(id) }
-                    if (list?.own == true && !pinned) Pill(Icons.Pin, "Make this my Add list") { Ask.addHere(id) }
                 }
             }
         }

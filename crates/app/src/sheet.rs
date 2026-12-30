@@ -378,6 +378,10 @@ impl App {
                 if press.clicked() {
                     seek = Some(lyrics.lines[k].start_ms);
                 }
+                if press.secondary_clicked() {
+                    let at = press.interact_pointer_pos().unwrap_or(place.center());
+                    self.open_menu(Menu::Share(song.clone(), Some(k)), Rect::from_min_size(at, egui::Vec2::ZERO));
+                }
             }
             let l = &lyrics.lines[k];
             let sung = (on && moving).then(|| (ms.saturating_sub(l.start_ms) as f32 / ((l.end_ms - l.start_ms).max(1) as f32 * SUNG)).min(1.0));
@@ -558,7 +562,7 @@ impl Sheet {
 }
 
 /// The line that is sung at `ms`, or was last. `None` before the first.
-fn sung_line(l: &Lyrics, ms: u32) -> Option<usize> {
+pub fn sung_line(l: &Lyrics, ms: u32) -> Option<usize> {
     l.lines.partition_point(|l| l.start_ms <= ms).checked_sub(1)
 }
 
@@ -595,7 +599,7 @@ fn broken_rows(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
 }
 
 /// The same number of rows, about as long as each other: no word stands alone in the last one.
-fn balanced_rows(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
+pub fn balanced_rows(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
     let mut rows = broken_rows(text, |s| wide(s) <= room);
     if rows.len() < 2 {
         return rows;

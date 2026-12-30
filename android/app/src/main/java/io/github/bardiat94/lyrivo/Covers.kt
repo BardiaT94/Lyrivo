@@ -17,6 +17,7 @@ import kotlin.math.sqrt
 object Covers {
     private val MOST = (Runtime.getRuntime().maxMemory() / 6).coerceAtMost(72L shl 20)
     private const val AGAIN_MS = 60_000L
+    const val LARGE = 1080
 
     /** One cover in one size, on its way or here. Only the main thread touches these. */
     class Slot(val url: String, val side: Int) {
@@ -34,8 +35,9 @@ object Covers {
     private var bytes = 0L
 
     /** The place for the cover at `url`, for a picture so many pixels wide. */
-    fun slot(url: String, pixels: Int): Slot {
-        val side = Engine.side(pixels)
+    fun slot(url: String, pixels: Int) = place(url, Engine.side(pixels))
+
+    private fun place(url: String, side: Int): Slot {
         slots[url to side]?.let { s ->
             if (s.failed != 0L && SystemClock.elapsedRealtime() - s.failed > AGAIN_MS) ask(s)
             return s
@@ -52,9 +54,13 @@ object Covers {
     }
 
     /** Calls `then` on the main thread with the cover, once it is here, or with null. */
-    fun get(url: String, pixels: Int, then: (Bitmap?) -> Unit) {
-        val s = slot(url, pixels)
-        if (s.bitmap != null || s.failed != 0L) then(s.bitmap) else s.waiting += then
+    fun get(url: String, pixels: Int, then: (Bitmap?) -> Unit) = slot(url, pixels).wait(then)
+
+    /** The same, larger than any place in the app: for a picture of a line. */
+    fun large(url: String, then: (Bitmap?) -> Unit) = place(url, LARGE).wait(then)
+
+    private fun Slot.wait(then: (Bitmap?) -> Unit) {
+        if (bitmap != null || failed != 0L) then(bitmap) else waiting += then
     }
 
     /** From the engine's threads. */

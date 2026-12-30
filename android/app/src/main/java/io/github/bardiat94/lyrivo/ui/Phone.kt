@@ -232,7 +232,7 @@ private fun Mini(song: Track, scope: kotlinx.coroutines.CoroutineScope) {
     }
 }
 
-/** One tap puts the song into the pinned playlist, a second one takes it out. */
+/** One tap puts the song into the default playlist, a second one takes it out. */
 @Composable
 fun AddButton(song: Track, quiet: Boolean = false) {
     val ui = LocalUi.current

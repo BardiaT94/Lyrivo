@@ -26,7 +26,7 @@ class Demo : BroadcastReceiver() {
         if (intent.getBooleanExtra("prepare", false)) return prepare(context.applicationContext)
         val file = File(context.getExternalFilesDir(null), "demo.json")
         if (!file.exists()) return
-        Ask.engine = {}
+        Ask.engine = { Log.i("Lyrivo", "asked: ${String(it)}") }
         covers()
         thread {
             Now.tell(file.readBytes())
@@ -68,7 +68,7 @@ class Demo : BroadcastReceiver() {
     /** Plain shapes, one for each song. */
     private fun covers() {
         val colors = intArrayOf(0x6c8fb8, 0xc98b5e, 0x5f9e8f, 0xd0a13f, 0xa86f9c, 0x5d7f5a, 0x7e86c4, 0xb85f63, 0x7fa65a, 0xc4705a)
-        for ((k, c) in colors.withIndex()) for (side in intArrayOf(96, 192, 320, 544)) {
+        for ((k, c) in colors.withIndex()) for (side in if (k % 2 == 0 && k < 4) intArrayOf(96, 192, 320, 544, Covers.LARGE) else intArrayOf(96, 192, 320, 544)) {
             val b = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
             Canvas(b).run {
                 drawColor(c or (0xff shl 24))
@@ -79,7 +79,7 @@ class Demo : BroadcastReceiver() {
                 drawRect(0f, 70f, 100f, 100f, dark)
             }
             val bytes = ByteBuffer.allocate(b.byteCount).also(b::copyPixelsToBuffer).array()
-            Covers.slot("made-up:$k", side)
+            if (side == Covers.LARGE) Covers.large("made-up:$k") {} else Covers.slot("made-up:$k", side)
             Handler(Looper.getMainLooper()).postDelayed({ Covers.arrived("made-up:$k", side, bytes, false) }, 700)
         }
     }

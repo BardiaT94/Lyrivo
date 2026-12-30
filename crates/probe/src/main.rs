@@ -18,7 +18,8 @@ probe play SONG [--volume 0.3] [--seconds N] [--seek S]
 probe file PATH...                       plays a .webm or .m4a, or .aac segments of 5 s
 probe solver                            does the solver work on today's player script
 These change your account and need --yes:
-probe new-playlist NAME --yes | add PLAYLIST SONG --yes | remove PLAYLIST SONG --yes";
+probe new-playlist NAME --yes | add PLAYLIST SONG --yes | remove PLAYLIST SONG --yes
+probe delete-playlist ID --yes          only an empty one";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -151,6 +152,13 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
         ["new-playlist", name @ ..] if !name.is_empty() => {
             consent()?;
             println!("{}", yt.create_playlist(&name.join(" ")).await?);
+        }
+        ["delete-playlist", id] => {
+            consent()?;
+            let (title, songs) = yt.playlist(id).await?;
+            anyhow::ensure!(songs.is_empty(), "{title} has {} songs; this deletes only empty ones", songs.len());
+            yt.delete_playlist(id).await?;
+            println!("{title} is deleted");
         }
         ["add", playlist, song] => {
             consent()?;

@@ -421,6 +421,16 @@ impl YouTube {
         v["playlistId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music returned no playlist"))
     }
 
+    /// Deletes one of the account's own playlists, for good.
+    pub async fn delete_playlist(&self, id: &str) -> anyhow::Result<()> {
+        self.edit("playlist/delete", json!({"playlistId": id})).await.map(drop)
+    }
+
+    /// Takes somebody else's playlist out of the library. The playlist itself stays.
+    pub async fn leave_playlist(&self, id: &str) -> anyhow::Result<()> {
+        self.edit("like/removelike", json!({"target": {"playlistId": id}})).await.map(drop)
+    }
+
     /// Adds a song and returns the new entry's id; `None` when the playlist had it already.
     pub async fn add_to_playlist(&self, playlist: &str, song: &str) -> anyhow::Result<Option<String>> {
         let action = json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": song, "dedupeOption": "DEDUPE_OPTION_DROP_DUPLICATE"});

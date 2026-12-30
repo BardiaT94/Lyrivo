@@ -112,7 +112,10 @@ pub struct Snapshot {
     pub accounts: Accounts,
     /// Google's page is open for one more account.
     pub adding: bool,
+    /// The library, in the order it is shown in.
     pub lists: Arc<Vec<Playlist>>,
+    /// The playlists that are kept at the top, by their ids.
+    pub pinned: Arc<Vec<String>>,
     pub reading: Reading,
     pub songs: HashMap<String, Songs>,
     pub deck: Deck,
@@ -317,16 +320,13 @@ impl Worker {
 
     /// What was there when Lyrivo was closed, before anything is asked.
     pub fn show_kept(&self) {
+        let lists = self.theirs();
         let store = lock(&self.store);
-        let lists = store.playlists().unwrap_or_else(|e| {
-            log::warn!("playlists not read from disk: {e:#}");
-            vec![]
-        });
         let who = store.note(ACCOUNT).ok().flatten().map_or(Who::Unknown, Who::Someone);
         let ratings = store.ratings().unwrap_or_default();
         drop(store);
-        self.change(|s| (s.lists, s.who, s.ratings) = (lists.into(), who, ratings.into()));
-        self.show_add_list();
+        self.change(|s| (s.who, s.ratings) = (who, ratings.into()));
+        self.show_lists(&lists);
         self.show_kept_pages();
     }
 
@@ -486,8 +486,8 @@ impl Worker {
                 if let Err(e) = lock(&self.store).set_playlists(&lists) {
                     log::warn!("the playlists are not kept: {e:#}");
                 }
-                self.change(|s| (s.lists, s.reading) = (lists.into(), Reading::No));
-                self.show_add_list();
+                self.show_lists(&lists);
+                self.change(|s| s.reading = Reading::No);
             }
             Err(e) => {
                 log::warn!("the playlists were not read: {e:#}");
