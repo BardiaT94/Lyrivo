@@ -61,6 +61,9 @@ sealed interface Sheet {
     /** What can be done with a playlist. */
     data class List(val id: String) : Sheet
 
+    /** How far its download is, and what can be done about it. */
+    data class Download(val id: String) : Sheet
+
     /** Whether it is really to go. */
     data class DeleteList(val list: Playlist) : Sheet
     data object NewList : Sheet
@@ -120,6 +123,22 @@ class Ui {
         sheet = null
         ways.values.forEach { way -> way.removeAll { it == Page.List(l.id) } }
         Ask.deleteList(l.id)
+    }
+
+    /** A download that was chosen just now: if it is very large, the question about it opens by itself. */
+    var chosen by mutableStateOf<String?>(null)
+        private set
+
+    fun download(list: String) {
+        chosen = list
+        Ask.download(list)
+    }
+
+    fun answered() {
+        val list = chosen ?: return
+        val state = Now.downloads[list]?.state ?: return
+        if (state != "coming") chosen = null
+        if (state == "large") sheet = Sheet.Download(list)
     }
 
     /** Asks for what the page shows, where it is not there or old. */

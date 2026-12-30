@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Rect, vec2};
+use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::light::Light;
 use lyrivo_core::pictures::RgbImage;
 use lyrivo_core::talk::{Answers, Comments};
@@ -253,6 +254,8 @@ impl Demo {
                             Some("out") => edit(Edit::TakeOut { list: String::new(), song: String::new() }),
                             Some("undo") => edit(Edit::Undo(Undo::Keep(0))),
                             Some("here") => edit(Edit::AddHere(n.unwrap_or(0).to_string())),
+                            Some("download") => Command::Download(n.unwrap_or(0).to_string()),
+                            Some("undownload") => Command::Undownload(n.unwrap_or(0).to_string()),
                             Some("mix") => Command::Mix(Track::default()),
                             Some("card") => Command::PlayCard { card: card(Kind::Playlist, "", "", 0), shuffled: false },
                             Some("album") => Command::PlayCard { card: card(Kind::Album, "", "", 0), shuffled: false },
@@ -429,6 +432,8 @@ impl Demo {
                 let all = if card.kind == Kind::Album { &charts.albums } else { &charts.lists };
                 Command::PlayCard { card: all.first().cloned().unwrap_or(card), shuffled }
             }
+            Command::Download(n) => Command::Download(n.parse().ok().and_then(|n: usize| app.now.lists.get(n)).map(|l| l.id.clone()).unwrap_or_default()),
+            Command::Undownload(n) => Command::Undownload(n.parse().ok().and_then(|n: usize| app.now.lists.get(n)).map(|l| l.id.clone()).unwrap_or_default()),
             Command::MixList(_) => Command::MixList(app.now.lists.last().map(|l| l.id.clone()).unwrap_or_default()),
             Command::Edit(Edit::Add { .. }) => Command::Edit(Edit::Add { list, song }),
             Command::Edit(Edit::TakeOut { .. }) => Command::Edit(Edit::TakeOut { list, song: song.id }),
@@ -496,7 +501,7 @@ impl Demo {
         let songs = Songs { title: "Ours".into(), cover: None, total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
         let ids = ["0", "2", "4"].map(str::to_owned).into();
         Snapshot {
-            who: Who::Someone(model::Account { name: "Robin Hale".into(), ..Default::default() }),
+            who: Who::Someone(model::Account { name: "Robin Hale".into(), premium: true, ..Default::default() }),
             accounts: crate::accounts::Accounts {
                 now: String::new(),
                 all: [("", "Robin", true), ("2", "Sam", false)]
@@ -508,9 +513,10 @@ impl Demo {
             },
             lists: vec![list("ours", "Ours"), list("quiet", "Quiet"), list("road", "For the road"), list("favorites", "Favorites"), Playlist { own: false, ..list("rain", "Coffee and Rain") }].into(),
             pinned: vec!["quiet".to_owned(), "road".into()].into(),
-            room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000 }),
+            room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000, loaded: 33, loaded_bytes: 290_000_000, warn: true }),
             songs: [("ours".to_owned(), songs)].into(),
             add_list: Some(AddList { id: "ours".into(), title: "Ours".into(), songs: Arc::new(ids) }),
+            downloads: Arc::new([("ours", 9, State::Coming), ("quiet", 24, State::Here), ("road", 0, State::Large("Your downloads would take about 21.3 GB. That is more than 10 GB.".into()))].map(|(l, here, state)| (l.to_owned(), Download { here, all: 24, state })).into()),
             comments: Self::comments().into(),
             ratings: Arc::new([("0".to_owned(), Rating::Like)].into()),
             home: Self::home(&song).into(),
@@ -699,6 +705,7 @@ impl Demo {
                 }
                 "list" => Menu::List("road".into()),
                 "defaultlist" => Menu::List("ours".into()),
+                "download" => Menu::Download("road".into()),
                 "otherlist" => Menu::List("rain".into()),
                 "delete" => Menu::DeleteList(app.now.lists[0].clone()),
                 "remove" => Menu::DeleteList(app.now.lists[4].clone()),
@@ -706,7 +713,7 @@ impl Demo {
                 _ => Menu::Song { song, list: app.now.lists.first().map(|l| l.id.clone()), bar: true },
             };
             let corner = ctx.content_rect().right_bottom();
-            let mouse = matches!(what, Menu::List(_) | Menu::DeleteList(_)).then(|| Rect::from_min_size(egui::pos2(150.0, 340.0), egui::Vec2::ZERO));
+            let mouse = matches!(what, Menu::List(_) | Menu::DeleteList(_) | Menu::Download(_)).then(|| Rect::from_min_size(egui::pos2(150.0, 340.0), egui::Vec2::ZERO));
             app.open_menu(what, mouse.unwrap_or(Rect::from_center_size(corner - vec2(63.0, 92.0), vec2(38.0, 38.0))));
         }
         Self::obey(app);

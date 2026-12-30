@@ -11,7 +11,7 @@ own account, its engine is written in Rust, and it is no web page in a window.
   any of them. On the lyrics page the words light up as they are sung, and one press shows them in another
   language beside the original. What people wrote under the song on YouTube is one tab away.
 - **Easy on your data.** Songs you have heard stay on the device, up to a size you choose, and play again without
-  the internet. "Save data" fetches a smaller version, and no more of a song than you listen to.
+  the internet. With YouTube Premium, a whole playlist can be downloaded. "Save data" fetches a smaller version, and no more of a song than you listen to.
 - **Start a mix from any song** with one large button.
 - **Add with one click** to the playlist you always use, and take a song out the same way. Pin the others you need
   to the top, and put them in your own order.

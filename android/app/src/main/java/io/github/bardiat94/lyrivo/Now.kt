@@ -95,7 +95,7 @@ data class Deck(
 
 /** The songs that stay on the device, how many there may be, and what may be chosen: MB and its name. */
 @Serializable
-data class Room(val mostMb: Int, val saver: Boolean, val some: Boolean, val used: String, val choices: List<Choice>) {
+data class Room(val mostMb: Int, val saver: Boolean, val some: Boolean, val used: String, val loaded: String = "", val warn: Boolean = true, val choices: List<Choice>) {
     @Serializable data class Choice(val mb: Int, val name: String)
     val now get() = choices.find { it.mb == mostMb }?.name ?: "$mostMb MB"
 }
@@ -130,6 +130,9 @@ data class Talk(
     val trouble: String? = null,
     val answers: Map<String, Written> = mapOf(),
 )
+
+/** How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or "stopped"; `trouble` says more of the last two. */
+@Serializable data class Download(val here: Int = 0, val all: Int = 0, val state: String = "coming", val trouble: String? = null)
 
 @Serializable data class Country(val code: String, val name: String)
 @Serializable data class Charts(val country: String, val countries: List<Country>, val lists: List<Card>, val albums: List<Card>, val artists: List<Card>)
@@ -176,6 +179,7 @@ private data class News(
     val holding: Holding? = OLD_HOLDING,
     val said: Said? = OLD_SAID,
     val room: Room? = null,
+    val downloads: Map<String, Download>? = null,
     val home: Home? = null,
     val charts: Paper<Charts>? = null,
     val look: Look? = null,
@@ -213,6 +217,8 @@ object Now {
         private set
     var room by mutableStateOf<Room?>(null)
         private set
+    var downloads by mutableStateOf(mapOf<String, Download>())
+        private set
     var home by mutableStateOf(Home())
         private set
     var charts by mutableStateOf(Paper<Charts>())
@@ -235,11 +241,13 @@ object Now {
         return with.indexOfFirst { it.id == l.id } to with.size
     }
 
-    /** Reads for as long as the process lives. `deck`: called after what plays changed. */
-    fun follow(deck: () -> Unit) = thread(name = "news", isDaemon = true) {
+    /** Reads for as long as the process lives. `deck`: called after what plays changed; `loads`: after downloads did. */
+    fun follow(loads: () -> Unit, deck: () -> Unit) = thread(name = "news", isDaemon = true) {
         while (true) {
             try {
+                val before = downloads
                 if (tell(Engine.news())) deck()
+                if (downloads !== before) loads()
             } catch (e: Exception) {
                 Log.e("Lyrivo", "news that cannot be read", e)
                 Thread.sleep(500)
@@ -269,6 +277,7 @@ object Now {
         if (n.holding !== OLD_HOLDING) holding = n.holding
         if (n.said !== OLD_SAID) said = n.said
         n.room?.let { room = it }
+        n.downloads?.let { downloads = it }
         n.home?.let { home = it }
         n.charts?.let { charts = it }
         n.look?.let { look = it }
@@ -334,6 +343,11 @@ object Ask {
 
     fun keepSongs(mb: Int) = send("keep_songs") { put("mb", mb) }
     fun forgetSongs() = send("forget_songs")
+    fun download(list: String) = send("download") { put("list", list) }
+    fun undownload(list: String) = send("undownload") { put("list", list) }
+    fun downloadLarge(list: String, neverAsk: Boolean) = send("download_large") { put("list", list); put("never_ask", neverAsk) }
+    fun warnLarge(on: Boolean) = send("warn_large") { put("on", on) }
+    fun downloadAnyway() = send("download_anyway")
     fun saveData(on: Boolean) = send("save_data") { put("on", on) }
 
     /** The lyrics of the song that is on in this language; without one, as they are sung. */

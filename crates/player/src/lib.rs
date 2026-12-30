@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+pub use buffer::blocks;
 use buffer::{Blocks, Reader};
 use decode::{Decode, FileDecoder};
 use resample::Resampler;

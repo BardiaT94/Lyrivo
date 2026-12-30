@@ -129,6 +129,7 @@ fun Sheets(under: GraphicsLayer) {
                 Sheet.Countries -> CountriesSheet()
                 is Sheet.List -> ListSheet(sheet.id)
                 is Sheet.DeleteList -> DeleteListSheet(sheet.list)
+                is Sheet.Download -> DownloadSheet(sheet.id)
                 Sheet.NewList -> Column { SheetTitle("New playlist"); NewList(null) }
             }
         }
@@ -263,6 +264,8 @@ private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrol
         if (l.own) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
         Item(Icons.Pin, if (l.pinned) "Unpin" else "Pin to the top") { Ask.pin(id, !l.pinned); ui.sheet = null }
     }
+    if (id in Now.downloads) Item(Icons.Keep, "Remove the download") { Ask.undownload(id); ui.sheet = null }
+    else if (canDownload) Item(Icons.Keep, "Download") { ui.sheet = null; ui.download(id) }
     if (!l.stays) Item(Icons.Delete, if (l.own) "Delete" else "Remove from library") { ui.sheet = Sheet.DeleteList(l) }
 }
 
@@ -288,8 +291,36 @@ private fun ShareSheet(song: Track) = Column(Modifier.verticalScroll(rememberScr
     if (lyrics != null) Item(Icons.Words, "Picture of a line", under = "To send, or for a story") { ui.sheet = Sheet.Picture(song) }
 }
 
-/** How many songs a playlist has, as far as that is known. */
-fun songsOf(l: Playlist) = about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size)
+/** How many songs a playlist has, as far as that is known, and how many are here. */
+fun songsOf(l: Playlist): String {
+    val count = about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size)
+    val d = Now.downloads[l.id] ?: return count
+    return if (d.state == "here") "$count, downloaded" else "${thousands(d.here)} of ${thousands(d.all)} downloaded"
+}
+
+/** YouTube lets those with Premium keep songs for later. */
+val canDownload get() = Now.who.account?.premium == true
+
+@Composable
+private fun DownloadSheet(id: String) = Column {
+    val ui = LocalUi.current
+    val d = Now.downloads[id] ?: return@Column LaunchedEffect(id) { ui.sheet = null }
+    val note = when (d.state) {
+        "coming" -> "The others come one after another, also while the phone is locked."
+        "here" -> if (d.here < d.all) "YouTube does not give the others." else "They play without the internet."
+        "wifi" -> "This is mobile internet. It goes on with Wi-Fi."
+        else -> d.trouble
+    }
+    val large = d.state == "large"
+    SheetTitle(if (large && d.here == 0) "This is a very large download" else "${thousands(d.here)} of ${thousands(d.all)} songs are here", note)
+    if (d.state == "wifi") Item(Icons.Keep, "Go on with mobile internet") { Ask.downloadAnyway(); ui.sheet = null }
+    if (large) {
+        Item(Icons.Keep, "Download it all the same") { Ask.downloadLarge(id, false); ui.sheet = null }
+        Item(Icons.Tick, "Download it, and do not ask again") { Ask.downloadLarge(id, true); ui.sheet = null }
+    }
+    if (d.state == "stopped") Item(Icons.Repeat, "Try again") { Ask.download(id); ui.sheet = null }
+    Item(Icons.Close, if (large && d.here == 0) "Leave it" else "Remove the download") { Ask.undownload(id); ui.sheet = null }
+}
 
 /** The question before a playlist goes, what it means, and the answer that does it. */
 fun deleting(l: Playlist) =
@@ -335,7 +366,7 @@ private fun KeepSheet() = Column(Modifier.verticalScroll(rememberScrollState()))
 @Composable
 private fun ForgetSheet() = Column {
     val ui = LocalUi.current
-    SheetTitle("Delete all songs kept here?", Now.room?.used)
+    SheetTitle("Delete all songs kept here?", Now.room?.run { if (loaded.isEmpty()) used else "$used. Your downloads stay." })
     Item(Icons.Tick, "Delete them") { Ask.forgetSongs(); ui.sheet = null }
     Item(Icons.Close, "Leave them here") { ui.sheet = null }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Align2, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use lyrivo_core::downloads::State;
 use lyrivo_core::light::{self, Light, toward};
 use lyrivo_core::theme::ACCENTS;
 use lyrivo_core::themes::{ALL, Palette};
@@ -96,6 +97,8 @@ pub struct App {
     /// The picture of a line that is being made, and the look chosen last.
     pub share: Option<crate::share::Share>,
     pub style: crate::picture::Style,
+    /// A download that was chosen just now, and where.
+    pub asked_large: Option<(String, egui::Pos2)>,
     /// The number of the last news that was shown.
     pub heard: u64,
     /// Settings: which themes are listed, and the name being looked for.
@@ -148,6 +151,7 @@ impl App {
             said: None,
             share: None,
             style: Default::default(),
+            asked_large: None,
             heard: 0,
             dark: look.dark(),
             wanted: String::new(),
@@ -253,6 +257,7 @@ impl App {
                 self.bar(ui, all, bar);
             });
         self.toast(all, page);
+        self.large_question();
         self.menu(all);
     }
 
@@ -439,7 +444,13 @@ impl App {
                 }
                 kit::line(ui.painter(), pos2(x, r.top() + 17.0), w, &l.title, fonts::semi(14.0), look.text);
                 let read = self.now.songs.get(&l.id).filter(|s| s.reading == Reading::No).map(|s| s.tracks.len());
-                kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &about(&l.subtitle, read), fonts::body(12.5), look.sub);
+                let count = about(&l.subtitle, read);
+                let count = match self.now.downloads.get(&l.id) {
+                    Some(d) if d.state == State::Here => format!("{count}, downloaded"),
+                    Some(d) => format!("{} of {} downloaded", kit::thousands(d.here), kit::thousands(d.all)),
+                    None => count,
+                };
+                kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &count, fonts::body(12.5), look.sub);
                 kit::focus(ui, &look, &press, 14.0);
                 if press.clicked() {
                     self.go_aside(page);
@@ -458,6 +469,10 @@ impl App {
                 }
             }
         });
+    }
+
+    pub fn has_premium(&self) -> bool {
+        matches!(&self.now.who, Who::Someone(a) if a.premium)
     }
 
     /// The star of the playlist that gets songs with one click, or the pin of one that is
@@ -616,6 +631,19 @@ impl App {
         self.demo.scrolls(shown.content_size.y - page.height());
     }
 
+    /// Somebody just chose a very large download: the question about it opens by itself.
+    pub fn large_question(&mut self) {
+        let Some((id, at)) = self.asked_large.clone() else { return };
+        match self.now.downloads.get(&id).map(|d| &d.state) {
+            Some(State::Large(_)) => {
+                self.asked_large = None;
+                self.open_menu(Menu::Download(id), Rect::from_min_size(at + vec2(0.0, 12.0), egui::Vec2::ZERO));
+            }
+            Some(State::Coming) | None => {}
+            Some(_) => self.asked_large = None,
+        }
+    }
+
     fn list_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32, id: &str) -> f32 {
         let look = self.look;
         let list = self.now.lists.iter().find(|l| l.id == id).cloned();
@@ -648,13 +676,34 @@ impl App {
         let mut y = at.y + HEAD + 22.0;
         if here > 0 {
             let play = |at| Command::Play(Order::Play { songs: songs.tracks.clone(), at, list: Some(id.to_owned()) });
-            let buttons = [(icons::PLAY, "Play"), (icons::SHUFFLE, "Shuffle"), (icons::MIX, "Start mix")];
+            let mut buttons = vec![(icons::PLAY, "Play"), (icons::SHUFFLE, "Shuffle"), (icons::MIX, "Start mix")];
+            let download = self.now.downloads.get(id).cloned();
+            let how_far = download.as_ref().map(|d| match d.state {
+                State::Coming => format!("{} of {}", kit::thousands(d.here), kit::thousands(d.all)),
+                State::Here => "Downloaded".into(),
+                State::Wifi => "Waits for Wi-Fi".into(),
+                State::Large(_) => "Waits for you".into(),
+                State::Stopped(_) => "Waits".into(),
+            });
+            match (&how_far, list.is_some() && self.has_premium()) {
+                (Some(words), _) => buttons.push((if words == "Downloaded" { icons::TICK } else { icons::KEEP }, words)),
+                (None, true) => buttons.push((icons::KEEP, "Download")),
+                _ => {}
+            }
             let (pressed, bottom) = kit::icon_buttons(ui, &look, pos2(x, under + 24.0), at.x + width, &buttons);
             match pressed.map(|k| buttons[k].1) {
                 None => {}
                 Some("Play") => self.ask(play(Some(0))),
                 Some("Shuffle") => self.ask(play(None)),
-                Some(_) => self.ask(Command::MixList(id.to_owned())),
+                Some("Start mix") => self.ask(Command::MixList(id.to_owned())),
+                Some("Download") => {
+                    self.asked_large = Some((id.to_owned(), ui.input(|i| i.pointer.interact_pos()).unwrap_or(pos2(x, under + 68.0))));
+                    self.ask(Command::Download(id.to_owned()));
+                }
+                Some(_) => {
+                    let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(pos2(x, under + 68.0));
+                    self.open_menu(Menu::Download(id.to_owned()), Rect::from_min_size(at + vec2(0.0, 12.0), egui::Vec2::ZERO));
+                }
             }
             y = y.max(bottom + 22.0);
         }
@@ -820,6 +869,11 @@ impl App {
                 format!("What you have heard plays again without the internet. Now: {}", keeping::used(&room))
             };
             y += option(ui, y, "Songs kept here", &note, wide);
+            let (picked, high) = choice(ui, y, "warn", "Ask before large downloads", &if room.loaded_bytes > 0 { format!("When they take more than 10 GB. Now: {}", keeping::loaded(&room)) } else { "When they take more than 10 GB".to_owned() }, &["On", "Off"], !room.warn as usize);
+            if let Some(k) = picked {
+                self.ask(Command::WarnLarge(k == 0));
+            }
+            y += high;
             if room.bytes > 0 {
                 let wide = self.chosen(ui, pos2(at.x + width, y + 9.0), icons::DELETE, "Delete all", Menu::Forget);
                 y += option(ui, y, "Free the space", "The songs come from the internet again when you play them", wide);

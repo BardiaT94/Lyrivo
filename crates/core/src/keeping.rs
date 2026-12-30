@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 use crate::backend::{Worker, lock, words};
 
 const FILE: &str = "keeping.json";
+pub(crate) const NO_SPACE: &str = "The songs cannot be written. Is the disk full?";
 /// While data is saved, this much of a song is fetched before it is heard.
 const AHEAD_MS: u64 = 60_000;
 /// What may be chosen, in MB. The first is nothing at all.
@@ -27,11 +28,13 @@ pub(crate) struct Keeping {
     pub most_mb: u32,
     /// Lower quality, and no more of a song than somebody hears.
     pub saver: bool,
+    /// Downloads ask before they take more than `downloads::LARGE`.
+    pub warn: bool,
 }
 
 impl Default for Keeping {
     fn default() -> Self {
-        Keeping { most_mb: 1_000, saver: false }
+        Keeping { most_mb: 2_000, saver: false, warn: true }
     }
 }
 
@@ -59,15 +62,35 @@ pub struct Room {
     /// Songs that play without the internet.
     pub songs: usize,
     pub bytes: u64,
+    /// The same of downloaded playlists, which are counted apart.
+    pub loaded: usize,
+    pub loaded_bytes: u64,
+    /// Downloads ask before they grow very large.
+    pub warn: bool,
+}
+
+/// "512 MB", "1.2 GB".
+pub fn size(bytes: u64) -> String {
+    match bytes / 1_000_000 {
+        mb @ 0..1_000 => format!("{mb} MB"),
+        mb if mb % 1_000 < 100 => format!("{} GB", mb / 1_000),
+        mb => format!("{}.{} GB", mb / 1_000, mb % 1_000 / 100),
+    }
 }
 
 /// "84 songs, 512 MB".
+fn count(songs: usize, bytes: u64) -> String {
+    format!("{songs} {}, {}", if songs == 1 { "song" } else { "songs" }, size(bytes))
+}
+
+/// The songs that were heard.
 pub fn used(r: &Room) -> String {
-    let size = match r.bytes / 1_000_000 {
-        mb @ 0..1_000 => format!("{mb} MB"),
-        mb => format!("{}.{} GB", mb / 1_000, mb % 1_000 / 100),
-    };
-    format!("{} {}, {size}", r.songs, if r.songs == 1 { "song" } else { "songs" })
+    count(r.songs, r.bytes)
+}
+
+/// The downloaded ones.
+pub fn loaded(r: &Room) -> String {
+    count(r.loaded, r.loaded_bytes)
 }
 
 impl Worker {
@@ -80,7 +103,7 @@ impl Worker {
         let sounds = self.sounds.clone();
         let Ok(used) = tokio::task::spawn_blocking(move || sounds.used()).await else { return };
         let k = *lock(&self.keeping);
-        let room = Room { most_mb: k.most_mb, saver: k.saver, songs: used.songs, bytes: used.bytes };
+        let room = Room { most_mb: k.most_mb, saver: k.saver, songs: used.songs, bytes: used.bytes, loaded: used.held, loaded_bytes: used.held_bytes, warn: k.warn };
         if lock(&self.shown).room != Some(room) {
             self.change(|s| s.room = Some(room));
         }
@@ -98,12 +121,15 @@ impl Worker {
         let sounds = self.sounds.clone();
         let _ = tokio::task::spawn_blocking(move || sounds.keep_at_most(new.bytes())).await;
         self.show_room().await;
+        // What waited because of it goes on.
+        self.look_at_downloads();
     }
 
     pub(crate) async fn forget_songs(&self) {
         let sounds = self.sounds.clone();
         let _ = tokio::task::spawn_blocking(move || sounds.forget_all()).await;
         self.show_room().await;
+        self.show_downloads().await;
         self.say("The songs kept here are deleted".into(), None);
     }
 }
@@ -129,33 +155,79 @@ fn about(s: &Stream, song: &Track, little: bool) -> Sound {
     }
 }
 
-/// The sound of a song for the player, and its length in ms.
-pub(crate) async fn source(worker: &Arc<Worker>, song: &Track) -> anyhow::Result<(Source, u64)> {
+/// The sound to take for a song: the one that is here, or one from YouTube with its address.
+/// It says as well whether all of it is here.
+async fn pick(worker: &Worker, song: &Track) -> anyhow::Result<(Sound, Option<Arc<Stream>>, bool)> {
     let asked = Instant::now();
     let saver = worker.saver();
     let want = if saver { Some(Quality::Little) } else { worker.yt.premium_known().map(|p| if p { Quality::Premium } else { Quality::Plain }) };
     let (sounds, id) = (worker.sounds.clone(), song.id.clone());
     let here = tokio::task::spawn_blocking(move || sounds.find(&id)).await?;
-    let (sound, stream) = match here {
+    let picked = match here {
         Some((sound, whole)) if will_do(&sound, whole, want) => {
             log::info!("{} here after {:?}: itag {}, {} kbps", if whole { "all of it is" } else { "a part of it is" }, asked.elapsed(), sound.itag, sound.bitrate / 1000);
-            (sound, None)
+            (sound, None, whole)
         }
         here => match worker.yt.stream(&song.id, saver).await {
             Ok(s) => {
                 log::info!("an address after {:?}: itag {}, {} kbps, {}", asked.elapsed(), s.itag, s.bitrate / 1000, s.client);
-                (about(&s, song, saver), Some(Arc::new(s)))
+                (about(&s, song, saver), Some(Arc::new(s)), false)
             }
             // Better a little less good than not at all.
             Err(e) => match here.filter(|(_, whole)| *whole && ytm::offline(&e)) {
-                Some((sound, _)) => (sound, None),
+                Some((sound, _)) => (sound, None, true),
                 None => return Err(e),
             },
         },
     };
+    Ok(picked)
+}
+
+async fn supply(worker: &Arc<Worker>, song: &Track, sound: &Sound, stream: Option<Arc<Stream>>) -> anyhow::Result<Supply> {
     let (sounds, id, s) = (worker.sounds.clone(), song.id.clone(), sound.clone());
     let keeps = tokio::task::spawn_blocking(move || sounds.begin(&id, &s)).await?;
-    let from = Arc::new(Supply { worker: Arc::downgrade(worker), song: song.id.clone(), sound: sound.clone(), keeps, now: Mutex::new((0, stream)), again: Default::default() });
+    Ok(Supply { worker: Arc::downgrade(worker), song: song.id.clone(), sound: sound.clone(), keeps, now: Mutex::new((0, stream)), again: Default::default() })
+}
+
+/// Fetches all of a song, to stay. An error is in words.
+pub(crate) async fn fetch_whole(worker: &Arc<Worker>, song: &Track) -> Result<(), String> {
+    const TOGETHER: usize = 3;
+    const TRIES: usize = 3;
+    let (sound, stream, whole) = pick(worker, song).await.map_err(|e| words(&e))?;
+    if whole {
+        return Ok(());
+    }
+    let from = supply(worker, song, &sound, stream).await.map_err(|e| words(&e))?;
+    if !from.keeps {
+        return Err(NO_SPACE.into());
+    }
+    let parts: Vec<Part> = match &sound.form {
+        Form::File { size } => player::blocks(*size).map(|(a, b)| Part::Bytes(a, b)).collect(),
+        Form::Segments { starts } => (0..starts.len()).map(Part::Segment).collect(),
+    };
+    let one = async |part: Part| {
+        let mut tried = 0;
+        loop {
+            tried += 1;
+            match from.read(part).await {
+                Ok(_) => return Ok(()),
+                Err(why) if tried == TRIES || why == crate::backend::NO_CONNECTION => return Err(why),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(400 << tried)).await,
+            }
+        }
+    };
+    for some in parts.chunks(TOGETHER) {
+        futures_util::future::try_join_all(some.iter().map(|p| one(*p))).await?;
+    }
+    // The parts are written behind the player's back: a full disk says nothing to anybody.
+    if worker.sounds.whole(std::slice::from_ref(&song.id)) == 1 { Ok(()) } else { Err(NO_SPACE.into()) }
+}
+
+/// The sound of a song for the player, and its length in ms.
+pub(crate) async fn source(worker: &Arc<Worker>, song: &Track) -> anyhow::Result<(Source, u64)> {
+    let saver = worker.saver();
+    let (sound, stream, _) = pick(worker, song).await?;
+    let from = Arc::new(supply(worker, song, &sound, stream).await?);
     let handle = Handle::current();
     let media = match &sound.form {
         Form::File { size } => {
@@ -281,8 +353,8 @@ mod tests {
     fn what_was_chosen_is_there_next_time() {
         let dir = std::env::temp_dir().join(format!("keeping-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Keeping::read(&dir), Keeping { most_mb: 1_000, saver: false });
-        let k = Keeping { most_mb: 0, saver: true };
+        assert_eq!(Keeping::read(&dir), Keeping { most_mb: 2_000, saver: false, warn: true });
+        let k = Keeping { most_mb: 0, saver: true, warn: false };
         k.write(&dir).unwrap();
         assert_eq!(Keeping::read(&dir), k);
         std::fs::remove_dir_all(&dir).unwrap();

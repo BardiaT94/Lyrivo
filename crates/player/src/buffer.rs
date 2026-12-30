@@ -45,6 +45,11 @@ fn start_of(block: usize) -> u64 {
     if block == 0 { 0 } else { FIRST + (block as u64 - 1) * BLOCK }
 }
 
+/// The parts a file of this size is fetched in: the first byte of each, and its last.
+pub fn blocks(size: u64) -> impl Iterator<Item = (u64, u64)> {
+    (0..).map(start_of).take_while(move |a| *a < size).enumerate().map(move |(k, a)| (a, start_of(k + 1).min(size) - 1))
+}
+
 impl Shared {
     fn work(&self, fetch: &FetchBlock) {
         loop {

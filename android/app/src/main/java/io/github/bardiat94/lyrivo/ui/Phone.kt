@@ -89,6 +89,7 @@ fun Phone(ui: Ui) = CompositionLocalProvider(LocalUi provides ui) {
     val bars = WindowInsets.systemBars.asPaddingValues()
     LaunchedEffect(deck.on) { if (deck.on) ui.sounded = true }
     LaunchedEffect(Unit) { ui.arrived() }
+    LaunchedEffect(Now.downloads) { ui.answered() }
     LaunchedEffect(ui.playerOpen, deck.song == null) { ui.movePlayer(ui.playerOpen && deck.song != null) }
 
     val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()

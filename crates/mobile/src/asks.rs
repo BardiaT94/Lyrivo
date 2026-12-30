@@ -67,6 +67,13 @@ pub enum Ask {
     KeepSongs { mb: u32 },
     ForgetSongs,
     SaveData { on: bool },
+    /// A whole playlist, to hear it without the internet; and away with it.
+    Download { list: String },
+    Undownload { list: String },
+    DownloadAnyway,
+    /// All of a very large one; `never_ask`: from now on without a question.
+    DownloadLarge { list: String, never_ask: bool },
+    WarnLarge { on: bool },
     /// What people wrote under a song, more of it, and the answers to one.
     Comments { song: String },
     MoreComments,
@@ -133,6 +140,11 @@ impl Ask {
             Ask::SleepNever => play(Order::Sleep(None)),
             Ask::KeepSongs { mb } => Some(Command::KeepSongs(mb)),
             Ask::ForgetSongs => Some(Command::ForgetSongs),
+            Ask::Download { list } => Some(Command::Download(list)),
+            Ask::Undownload { list } => Some(Command::Undownload(list)),
+            Ask::DownloadLarge { list, never_ask } => Some(Command::DownloadLarge(list, never_ask)),
+            Ask::WarnLarge { on } => Some(Command::WarnLarge(on)),
+            Ask::DownloadAnyway => Some(Command::DownloadAnyway),
             Ask::SaveData { on } => Some(Command::SaveData(on)),
             Ask::Comments { song } => Some(Command::Comments(song)),
             Ask::MoreComments => Some(Command::MoreComments),

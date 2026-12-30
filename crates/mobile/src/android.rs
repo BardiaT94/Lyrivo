@@ -142,6 +142,10 @@ impl System for Phone {
         ready
     }
 
+    fn metered(&self) -> bool {
+        self.host.call(|env, class| env.call_static_method(class, "metered", "()Z", &[])?.z()).unwrap_or(false)
+    }
+
     fn changed(&self) {
         self.news.ring();
     }

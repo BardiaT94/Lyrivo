@@ -7,6 +7,7 @@ use std::time::Instant;
 use lyrivo_core::accounts::Accounts;
 use lyrivo_core::arrange::stays;
 use lyrivo_core::backend::{Reading, Snapshot, Who};
+use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::deck::{Deck, Going, Stops};
 use lyrivo_core::keeping::{self, Room};
 use lyrivo_core::pages::{Home, Mix, Sheet};
@@ -177,6 +178,30 @@ impl<'a> From<&'a Comments> for Talk<'a> {
     }
 }
 
+/// How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or
+/// "stopped"; the last two say more in words.
+#[derive(Serialize)]
+struct Fetching<'a> {
+    here: usize,
+    all: usize,
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trouble: Option<&'a str>,
+}
+
+impl<'a> From<&'a Download> for Fetching<'a> {
+    fn from(d: &'a Download) -> Self {
+        let (state, trouble) = match &d.state {
+            State::Coming => ("coming", None),
+            State::Here => ("here", None),
+            State::Wifi => ("wifi", None),
+            State::Large(why) => ("large", Some(why.as_str())),
+            State::Stopped(why) => ("stopped", Some(why.as_str())),
+        };
+        Fetching { here: d.here, all: d.all, state, trouble }
+    }
+}
+
 /// The songs that stay on the device, and how many there may be.
 #[derive(Serialize)]
 struct Stays {
@@ -185,6 +210,9 @@ struct Stays {
     some: bool,
     /// "84 songs, 512 MB".
     used: String,
+    /// The same of downloads; empty without any.
+    loaded: String,
+    warn: bool,
     choices: Vec<Choice>,
 }
 
@@ -196,7 +224,7 @@ struct Choice {
 
 impl From<Room> for Stays {
     fn from(r: Room) -> Self {
-        Stays { most_mb: r.most_mb, saver: r.saver, some: r.bytes > 0, used: keeping::used(&r), choices: keeping::CHOICES.iter().map(|&(mb, name)| Choice { mb, name }).collect() }
+        Stays { most_mb: r.most_mb, saver: r.saver, some: r.bytes > 0, used: keeping::used(&r), loaded: if r.loaded_bytes > 0 { keeping::loaded(&r) } else { String::new() }, warn: r.warn, choices: keeping::CHOICES.iter().map(|&(mb, name)| Choice { mb, name }).collect() }
     }
 }
 
@@ -231,6 +259,8 @@ struct News<'a> {
     said: Maybe<Said<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     room: Option<Stays>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    downloads: Option<HashMap<&'a str, Fetching<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home: Option<FirstPage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -384,6 +414,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     let (a, b) = (&old.look, &new.look);
     if !same(&a.own, &b.own) || !same_sheet(&a.found, &b.found) || (&a.words, &a.asked, a.all_songs, a.all_videos) != (&b.words, &b.asked, b.all_songs, b.all_videos) {
         n.look = Some(Looked { words: &b.words, own: &b.own, asked: &b.asked, found: (&b.found).into(), all_songs: b.all_songs, all_videos: b.all_videos });
+    }
+    if !same(&old.downloads, &new.downloads) {
+        n.downloads = Some(new.downloads.iter().map(|(l, d)| (l.as_str(), d.into())).collect());
     }
     if !same(&old.comments, &new.comments) {
         n.comments = Some((&*new.comments).into());

@@ -68,6 +68,15 @@ pub enum Command {
     KeepSongs(u32),
     /// Those that are here now go.
     ForgetSongs,
+    /// Fetches a whole playlist, to hear it without the internet; and takes it away again.
+    Download(String),
+    Undownload(String),
+    /// All of a very large one; with `true`, nobody is asked again.
+    DownloadLarge(String, bool),
+    /// Whether to ask before downloads grow very large.
+    WarnLarge(bool),
+    /// Downloads go on with mobile internet too.
+    DownloadAnyway,
     /// Less data for a little less to hear.
     SaveData(bool),
     /// What people wrote under a song.
@@ -139,6 +148,8 @@ pub struct Snapshot {
     pub comments: Arc<crate::talk::Comments>,
     /// The songs that play without the internet, and how many there may be.
     pub room: Option<Room>,
+    /// The playlists that are to be here whole.
+    pub downloads: Arc<HashMap<String, crate::downloads::Download>>,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -239,6 +250,12 @@ pub(crate) struct Worker {
     pub covers: Arc<Covers>,
     pub sounds: Arc<Sounds>,
     pub(crate) keeping: Mutex<Keeping>,
+    pub(crate) chosen: Mutex<crate::downloads::Chosen>,
+    pub(crate) doing: Mutex<crate::downloads::Doing>,
+    /// The task that downloads: to look, to begin anew, and on mobile internet too.
+    pub(crate) kick: tokio::sync::Notify,
+    pub(crate) again: std::sync::atomic::AtomicBool,
+    pub(crate) anyway: std::sync::atomic::AtomicBool,
     lrclib: lyrics::Lrclib,
     pub google: lyrics::translate::Google,
     /// The session as the system keeps it.
@@ -264,10 +281,15 @@ impl Worker {
         let mut yt = YouTube::new(&folders.cache, &folders.rules())?;
         let covers = Arc::new(Covers::new(&folders.cache.join("covers"), COVERS));
         let keeping = Keeping::read(&folders.data);
-        let sounds = Arc::new(Sounds::new(&folders.cache.join("songs"), keeping.bytes()));
+        // Not with what the system may clear away; that is where they were at first.
+        let (songs, before) = (folders.data.join("songs"), folders.cache.join("songs"));
+        if before.exists() && !songs.exists() && let Err(e) = std::fs::rename(&before, &songs) {
+            log::warn!("the songs kept before stay where they are: {e}");
+        }
+        let sounds = Arc::new(Sounds::new(&songs, keeping.bytes()));
         let (rules, elsewhere) = (folders.rules(), system.clone());
         yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -275,7 +297,11 @@ impl Worker {
         tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.system.clone()));
         tokio::spawn(deck::run(self.clone(), deck.0, deck.1));
         let me = self.clone();
-        tokio::spawn(async move { me.show_room().await });
+        tokio::spawn(async move {
+            me.show_room().await;
+            me.show_downloads().await;
+        });
+        tokio::spawn(self.clone().downloads());
         let me = self.clone();
         tokio::spawn(async move { me.begin().await });
         while let Some(c) = from.recv().await {
@@ -294,6 +320,11 @@ impl Worker {
                     Command::KeepSongs(mb) => me.choose(|k| k.most_mb = mb).await,
                     Command::SaveData(on) => me.choose(|k| k.saver = on).await,
                     Command::ForgetSongs => me.forget_songs().await,
+                    Command::Download(list) => me.download(&list).await,
+                    Command::Undownload(list) => me.undownload(&list).await,
+                    Command::DownloadLarge(list, never_ask) => me.download_large(&list, never_ask).await,
+                    Command::WarnLarge(on) => me.choose(|k| k.warn = on).await,
+                    Command::DownloadAnyway => me.download_anyway().await,
                     Command::Translate(to) => me.translate(to).await,
                     Command::Comments(song) => me.comments(&song).await,
                     Command::MoreComments => me.more_comments().await,
@@ -384,6 +415,8 @@ impl Worker {
         if let Some(id) = add {
             self.open(&id).await;
         }
+        self.show_downloads().await;
+        self.look_at_downloads();
         self.pages_ready().await;
     }
 
@@ -630,10 +663,12 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+pub const NO_CONNECTION: &str = "There is no connection to YouTube Music. Check the internet, then try again.";
+
 /// An error in words that help.
 pub fn words(e: &anyhow::Error) -> String {
     if ytm::offline(e) {
-        return "There is no connection to YouTube Music. Check the internet, then try again.".into();
+        return NO_CONNECTION.into();
     }
     let mut s = format!("{e:#}");
     if let Some(first) = s.get(..1) {

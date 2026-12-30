@@ -25,6 +25,11 @@ pub trait System: Send + Sync + 'static {
         ytm::prepare_player(rules, base)
     }
 
+    /// Whether the internet is one that is paid by what goes through it.
+    fn metered(&self) -> bool {
+        false
+    }
+
     /// There is something new to show. Called from any thread, often: it must not wait.
     fn changed(&self);
 }

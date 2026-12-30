@@ -62,8 +62,9 @@ def demo(args):
         "translation": {"lang": opts["translate"], "from": "en", "lines": TRANSLATED[opts["translate"]]} if opts.get("translate") in TRANSLATED else None,
         "next": [track(k) for k in range(1, 9)],
         "ratings": {"song0": "like"},
+        "downloads": {"L0": {"here": 412, "all": 2460, "state": "coming"}, "L1": {"here": 1861, "all": 1861, "state": "here"}, "L2": {"here": 0, "all": 214, "state": "large", "trouble": "Your downloads would take about 21.3 GB. That is more than 10 GB."}},
         "add_list": {"id": "L0", "title": "Ours", "songs": ["song1", "song4"]},
-        "room": {"most_mb": 1000, "saver": False, "some": True, "used": "84 songs, 512 MB", "choices": [{"mb": m, "name": n} for m, n in ((0, "Nothing"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB"), (5000, "5 GB"), (10000, "10 GB"))]},
+        "room": {"most_mb": 1000, "saver": False, "some": True, "used": "84 songs, 512 MB", "loaded": "33 songs, 290 MB", "warn": True, "choices": [{"mb": m, "name": n} for m, n in ((0, "Nothing"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB"), (5000, "5 GB"), (10000, "10 GB"))]},
         "comments": {"song": f"song{song}", "count": "1,204", "off": False, "more": False, "reading": False, "all": [
             {"id": "a", "by": "@tidewatcher", "face": cover(3), "when": "2 years ago", "text": "The line about the reeds gets me every single time ❤️", "likes": "1.2K", "loved": True, "count": "3", "answered": True},
             {"id": "b", "by": "@noravale", "face": cover(0), "artist": True, "when": "2 years ago", "text": "Written in one evening, on a kitchen table. Thank you for listening 🌊", "likes": "4.8K"},

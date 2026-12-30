@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     /** What was shown grows old while the app is out of sight. */
     override fun onRestart() {
         super.onRestart()
+        DownloadService.seen()
         ui.arrived()
     }
 }

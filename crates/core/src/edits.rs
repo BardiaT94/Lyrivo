@@ -146,6 +146,10 @@ impl Worker {
                 }
             });
         }
+        // A download follows its playlist.
+        if lock(&self.shown).downloads.contains_key(list) {
+            self.look_at_downloads();
+        }
         let looked = lock(&self.shown).holding.as_ref().map(|h| h.0.clone());
         if let Some(song) = looked {
             self.find(song);
@@ -347,6 +351,9 @@ impl Worker {
         self.read_again(id);
         self.change(|s| drop(s.songs.remove(id)));
         self.unarrange(id);
+        if lock(&self.shown).downloads.contains_key(id) {
+            self.undownload(id).await;
+        }
         self.say(if own { format!("{title} is deleted") } else { format!("{title} is out of your library") }, None);
     }
 

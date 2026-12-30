@@ -196,6 +196,7 @@ impl Worker {
             if let Err(e) = lock(&self.store).forget_account() {
                 log::warn!("the library is still on disk: {e:#}");
             }
+            self.forget_downloads(id);
             self.change(|s| *s = Snapshot { who: Who::Nobody, accounts: s.accounts.clone(), deck: std::mem::take(&mut s.deck), ..Default::default() });
         } else {
             self.forget_library(id);
@@ -210,6 +211,7 @@ impl Worker {
     }
 
     fn forget_library(&self, id: &str) {
+        self.forget_downloads(id);
         match open_store(&self.data, id).and_then(|mut s| s.forget_account()) {
             Ok(()) => {}
             Err(e) => log::warn!("the library is still on disk: {e:#}"),

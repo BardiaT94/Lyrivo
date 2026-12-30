@@ -25,7 +25,7 @@ class App : Application() {
         Engine.start(this, Host::class.java, cacheDir.path, File(filesDir, "data").path, File(filesDir, "config").path)
         val main = Handler(Looper.getMainLooper())
         val playback = Playback(this)
-        Now.follow { main.post(playback::update) }
+        Now.follow({ main.post { DownloadService.refresh(this) } }) { main.post(playback::update) }
     }
 
     private fun process(): String? {

@@ -122,6 +122,7 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
         Heading("Data")
         val note = if (room.mostMb == 0) "Every song comes from the internet each time" else "What you have heard plays again without the internet. Now: ${room.used}"
         Option("Songs kept here", note) { Pill(Icons.Keep, room.now) { ui.sheet = Sheet.Keep } }
+        Option("Ask before large downloads", "When they take more than 10 GB" + if (room.loaded.isEmpty()) "" else ". Now: ${room.loaded}") { Choice(listOf("On", "Off"), if (room.warn) 0 else 1) { Ask.warnLarge(it == 0) } }
         if (room.some) Option("Free the space", "The songs come from the internet again when you play them") { Pill(Icons.Delete, "Delete all") { ui.sheet = Sheet.Forget } }
         Option("Save data", "Lower quality, and no more of a song than you hear") { Choice(listOf("On", "Off"), if (room.saver) 0 else 1) { Ask.saveData(it == 0) } }
     }

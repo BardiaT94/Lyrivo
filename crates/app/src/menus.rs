@@ -9,6 +9,7 @@ use model::{Rating, Track};
 use crate::app::App;
 use crate::backend::{Command, Reading};
 use crate::deck::{Order, Sleep, Stops};
+use lyrivo_core::downloads::State;
 use crate::edits::Edit;
 use crate::icons::{self, Icon};
 use crate::keeping::{CHOICES, used};
@@ -41,6 +42,8 @@ pub enum Menu {
     Details(Arc<Track>),
     /// What can be done with a playlist, by its id.
     List(String),
+    /// How far its download is, and what can be done about it.
+    Download(String),
     /// Whether it is really to go.
     DeleteList(model::Playlist),
     /// Whose charts Home shows.
@@ -89,6 +92,7 @@ enum ListItem {
     Pin(bool),
     /// To this place; `None` at the end, where it goes no further.
     Move(Option<usize>),
+    Download(bool),
     Rule,
     Delete,
 }
@@ -159,6 +163,7 @@ impl App {
             Menu::List(id) => self.list_items(id).iter().map(|i| if i.2 == ListItem::Rule { RULE } else { ITEM }).sum(),
             Menu::Share(song, line) => (2 + self.moment(song, *line).is_some() as usize + self.has_words(song) as usize) as f32 * ITEM,
             Menu::Picture => return App::picture_size(all),
+            Menu::Download(id) => return vec2(330.0, 2.0 * PAD + 70.0 + ITEM * (1 + self.stuck(id).is_some() as usize + self.now.downloads.get(id).is_some_and(|d| matches!(d.state, State::Large(_))) as usize) as f32),
             Menu::DeleteList(_) => return vec2(330.0, QUESTION + 2.0 * ITEM + 2.0 * PAD),
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
@@ -211,6 +216,7 @@ impl App {
                 Menu::Picture => self.picture_menu(ui, r),
                 Menu::Details(song) => self.details_menu(ui, r, &song),
                 Menu::List(id) => self.list_menu(ui, r, anchor, &id),
+                Menu::Download(id) => self.download_menu(ui, r, &id),
                 Menu::DeleteList(list) => self.delete_list_menu(ui, r, &list, ctx.input(|i| i.time) - since),
                 Menu::Countries => self.countries_menu(ui, r),
                 Menu::Sleep => self.sleep_menu(ui, r),
@@ -389,6 +395,11 @@ impl App {
         } else {
             all.push((icons::STARRED, "No longer the default", ListItem::NoDefault));
         }
+        if self.now.downloads.contains_key(id) {
+            all.push((icons::KEEP, "Remove the download", ListItem::Download(false)));
+        } else if self.has_premium() {
+            all.push((icons::KEEP, "Download", ListItem::Download(true)));
+        }
         if let Some((at, count)) = self.now.place(id).filter(|p| p.1 > 1) {
             all.push((icons::UP, "Move up", ListItem::Move(at.checked_sub(1))));
             all.push((icons::DOWN, "Move down", ListItem::Move(Some(at + 1).filter(|to| *to < count))));
@@ -422,6 +433,13 @@ impl App {
                     self.edit(Edit::AddHere(list));
                     keep = false;
                 }
+                ListItem::Download(on) => {
+                    if on {
+                        self.asked_large = Some((list.clone(), anchor.right_top()));
+                    }
+                    self.ask(if on { Command::Download(list) } else { Command::Undownload(list) });
+                    keep = false;
+                }
                 ListItem::NoDefault => {
                     self.edit(Edit::AddNowhere);
                     keep = false;
@@ -439,6 +457,50 @@ impl App {
             }
         }
         keep
+    }
+
+    /// What can be done where a download waits.
+    fn stuck(&self, id: &str) -> Option<(&'static str, Command)> {
+        match self.now.downloads.get(id)?.state {
+            State::Wifi => Some(("Go on with mobile internet", Command::DownloadAnyway)),
+            State::Large(_) => Some(("Download it all the same", Command::DownloadLarge(id.to_owned(), false))),
+            State::Stopped(_) => Some(("Try again", Command::Download(id.to_owned()))),
+            State::Coming | State::Here => None,
+        }
+    }
+
+    fn download_menu(&mut self, ui: &Ui, r: Rect, id: &str) -> bool {
+        let look = self.look;
+        let Some(d) = self.now.downloads.get(id).cloned() else { return false };
+        let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
+        let head = c.take(70.0);
+        let (x, width) = (head.left() + 12.0, head.width() - 24.0);
+        let large = matches!(d.state, State::Large(_));
+        let count = if large && d.here == 0 { "This is a very large download".to_owned() } else { format!("{} of {} songs are here", kit::thousands(d.here), kit::thousands(d.all)) };
+        kit::line(ui.painter(), pos2(x, head.top() + 16.0), width, &count, fonts::semi(15.0), look.text);
+        let note = match &d.state {
+            State::Coming => "The others come one after another while Lyrivo is open.",
+            State::Here if d.here < d.all => "YouTube does not give the others.",
+            State::Here => "They play without the internet.",
+            State::Wifi => "This is mobile internet. It goes on with Wi-Fi.",
+            State::Large(why) | State::Stopped(why) => why,
+        };
+        kit::lines(ui.painter(), pos2(x, head.top() + 28.0), width, 2, note, &fonts::body(13.0), look.sub);
+        if let Some((name, what)) = self.stuck(id)
+            && self.item(ui, c.take(ITEM), if large { icons::KEEP } else { icons::REPEAT }, name)
+        {
+            self.ask(what);
+            return false;
+        }
+        if large && self.item(ui, c.take(ITEM), icons::TICK, "Download it, and do not ask again") {
+            self.ask(Command::DownloadLarge(id.to_owned(), true));
+            return false;
+        }
+        if self.item(ui, c.take(ITEM), icons::CLOSE, if large && d.here == 0 { "Leave it" } else { "Remove the download" }) {
+            self.ask(Command::Undownload(id.to_owned()));
+            return false;
+        }
+        true
     }
 
     /// `open`: for how many seconds. The second half of a double click deletes nothing.
@@ -607,7 +669,8 @@ impl App {
         let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
         let head = c.take(56.0);
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Delete all songs kept here?", fonts::semi(15.0), look.text);
-        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, &used(&room), fonts::body(13.0), look.sub);
+        let note = if room.loaded_bytes > 0 { format!("{}. Your downloads stay", used(&room)) } else { used(&room) };
+        kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, &note, fonts::body(13.0), look.sub);
         if self.item(ui, c.take(ITEM), icons::TICK, "Delete them") {
             self.ask(Command::ForgetSongs);
             return false;

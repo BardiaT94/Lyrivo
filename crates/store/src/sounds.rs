@@ -2,7 +2,7 @@
 //! folder for each song, with the parts of it as they came from the network; the songs heard
 //! longest ago go first when they get too many.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -84,6 +84,8 @@ impl Song {
 
 #[derive(Default)]
 struct All {
+    /// Songs of playlists somebody wants here: they do not count, and never go by themselves.
+    held: HashSet<String>,
     songs: HashMap<String, Song>,
     read: bool,
 }
@@ -101,6 +103,9 @@ pub struct Used {
     /// The songs that are here from beginning to end.
     pub songs: usize,
     pub bytes: u64,
+    /// The same of those that are held, which are not among the others.
+    pub held: usize,
+    pub held_bytes: u64,
 }
 
 impl Sounds {
@@ -143,10 +148,10 @@ impl Sounds {
     /// song is to be kept: a very long one would push out all others.
     pub fn begin(&self, song: &str, sound: &Sound) -> bool {
         let (Some(dir), most) = (self.folder(song), self.most.load(Relaxed)) else { return false };
-        if sound.bytes() > most / 2 {
+        let mut all = self.all();
+        if sound.bytes() > most / 2 && !all.held.contains(song) {
             return false;
         }
-        let mut all = self.all();
         if let Some(s) = all.songs.get_mut(song).filter(|s| s.sound == *sound) {
             s.heard = SystemTime::now();
             if let Ok(f) = std::fs::File::options().write(true).open(dir.join(ABOUT)) {
@@ -188,7 +193,7 @@ impl Sounds {
 
     /// Keeps a part of a song that has begun.
     pub fn write(&self, song: &str, name: u64, bytes: &[u8]) {
-        let Some(dir) = self.folder(song).filter(|_| self.most.load(Relaxed) > 0) else { return };
+        let Some(dir) = self.folder(song) else { return };
         // Whole or not at all, also when two write the same one.
         let part = dir.join(format!("{name}.{}", self.number.fetch_add(1, Relaxed)));
         if let Err(e) = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, dir.join(name.to_string()))) {
@@ -208,9 +213,11 @@ impl Sounds {
     /// The songs heard longest ago go until the others have room; never the one being written.
     fn tidy(&self, all: &mut All, spare: Option<&str>) {
         let most = self.most.load(Relaxed);
-        let mut sum: u64 = all.songs.values().map(Song::bytes).sum();
+        let held = &all.held;
+        let mut sum: u64 = all.songs.iter().filter(|(id, _)| !held.contains(*id)).map(|(_, s)| s.bytes()).sum();
         while sum > most {
-            let oldest = all.songs.iter().filter(|(id, _)| Some(id.as_str()) != spare).min_by_key(|(_, s)| s.heard).map(|(id, _)| id.clone());
+            let held = &all.held;
+            let oldest = all.songs.iter().filter(|(id, _)| Some(id.as_str()) != spare && !held.contains(*id)).min_by_key(|(_, s)| s.heard).map(|(id, _)| id.clone());
             let Some(id) = oldest else { return };
             sum -= self.remove(all, &id);
         }
@@ -230,12 +237,24 @@ impl Sounds {
         self.remove(&mut self.all(), song);
     }
 
+    /// All that were only heard.
     pub fn forget_all(&self) {
         let mut all = self.all();
-        let songs: Vec<String> = all.songs.keys().cloned().collect();
+        let songs: Vec<String> = all.songs.keys().filter(|id| !all.held.contains(*id)).cloned().collect();
         for s in &songs {
             self.remove(&mut all, s);
         }
+    }
+
+    /// These stay until somebody takes them away.
+    pub fn hold(&self, songs: HashSet<String>) {
+        self.all().held = songs;
+    }
+
+    /// How many of these songs are here from beginning to end.
+    pub fn whole(&self, songs: &[String]) -> usize {
+        let all = self.all();
+        songs.iter().filter(|id| all.songs.get(*id).is_some_and(|s| s.sound.whole(&s.parts))).count()
     }
 
     pub fn keep_at_most(&self, bytes: u64) {
@@ -245,7 +264,13 @@ impl Sounds {
 
     pub fn used(&self) -> Used {
         let all = self.all();
-        Used { songs: all.songs.values().filter(|s| s.sound.whole(&s.parts)).count(), bytes: all.songs.values().map(Song::bytes).sum() }
+        let all = &*all;
+        let count = |held: bool| {
+            let of = || all.songs.iter().filter(move |(id, _)| all.held.contains(*id) == held).map(|(_, s)| s);
+            (of().filter(|s| s.sound.whole(&s.parts)).count(), of().map(Song::bytes).sum())
+        };
+        let ((songs, bytes), (held, held_bytes)) = (count(false), count(true));
+        Used { songs, bytes, held, held_bytes }
     }
 }
 
@@ -300,7 +325,7 @@ mod tests {
         std::fs::write(dir.0.join("a").join("0.7"), "half").unwrap();
         std::fs::create_dir_all(dir.0.join("nothing")).unwrap();
         let s = Sounds::new(&dir.0, 1000);
-        assert_eq!((s.find("a"), s.used()), (Some((file(30), true)), Used { songs: 1, bytes: 30 }));
+        assert_eq!((s.find("a"), s.used()), (Some((file(30), true)), Used { songs: 1, bytes: 30, ..Default::default() }));
         assert!(!dir.0.join("nothing").exists() && !dir.0.join("a").join("0.7").exists());
         // A part that is gone is missing, not wrong.
         std::fs::remove_file(dir.0.join("a").join("10")).unwrap();
@@ -343,6 +368,27 @@ mod tests {
         s.keep_at_most(0);
         assert_eq!((s.used(), s.begin("a", &file(30))), (Used::default(), false));
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn songs_that_are_held_stay_and_take_no_room() {
+        let dir = folder("held");
+        let s = Sounds::new(&dir.0, 60);
+        s.hold(["a".to_owned(), "b".into()].into());
+        for id in ["a", "b", "c", "d", "e"] {
+            assert!(s.begin(id, &file(30)));
+            s.write(id, 0, &[0; 30]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let here = |s: &Sounds| ["a", "b", "c", "d", "e"].map(|id| s.find(id).is_some());
+        assert_eq!(here(&s), [true, true, false, true, true]);
+        assert_eq!(s.used(), Used { songs: 2, bytes: 60, held: 2, held_bytes: 60 });
+        assert_eq!(s.whole(&["a".to_owned(), "c".into(), "d".into()]), 2);
+        // Even where nothing that was heard may stay.
+        s.keep_at_most(0);
+        assert_eq!((here(&s), s.begin("f", &file(3)), s.begin("a", &file(300))), ([true, true, false, false, false], false, true));
+        s.forget_all();
+        assert!(s.find("b").is_some());
     }
 
     #[test]

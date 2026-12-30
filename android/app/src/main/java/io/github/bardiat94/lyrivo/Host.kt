@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.ConnectivityManager
 import android.os.IBinder
 import android.os.Parcel
 import java.util.concurrent.CompletableFuture
@@ -23,6 +24,9 @@ object Host {
     @JvmStatic fun load(id: String): ByteArray? = Secrets.load(app, id)
     @JvmStatic fun save(id: String, session: ByteArray) = Secrets.save(app, id, session)
     @JvmStatic fun delete(id: String) = Secrets.delete(app, id)
+
+    /** Whether this internet is paid by what goes through it. */
+    @JvmStatic fun metered(): Boolean = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
     /** Has the player script prepared in the process of [PrepareService]. */
     @JvmStatic
