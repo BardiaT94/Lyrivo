@@ -270,6 +270,7 @@ private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrol
         if (l.own) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
         Item(Icons.Pin, if (l.pinned) "Unpin" else "Pin to the top") { Ask.pin(id, !l.pinned); ui.sheet = null }
     }
+    if (Now.downloads[id]?.canStop == true) Item(Icons.Tick, "Stop the download here") { Ask.stopDownload(id); ui.sheet = null }
     if (id in Now.downloads) Item(Icons.Keep, "Remove the download") { Ask.undownload(id); ui.sheet = null }
     else if (canDownload) Item(Icons.Keep, "Download") { ui.sheet = null; ui.download(id) }
     if (!l.stays) Item(Icons.Delete, if (l.own) "Delete" else "Remove from library") { ui.sheet = Sheet.DeleteList(l) }
@@ -301,7 +302,7 @@ private fun ShareSheet(song: Track) = Column(Modifier.verticalScroll(rememberScr
 fun songsOf(l: Playlist): String {
     val count = about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size)
     val d = Now.downloads[l.id] ?: return count
-    return if (d.state == "here") "$count, downloaded" else "${thousands(d.here)} of ${thousands(d.all)} downloaded"
+    return if (d.state == "here") "$count, downloaded" else if (d.state == "enough") "$count, ${thousands(d.here)} downloaded" else "${thousands(d.here)} of ${thousands(d.all)} downloaded"
 }
 
 /** YouTube lets those with Premium keep songs for later. */
@@ -314,17 +315,20 @@ private fun DownloadSheet(id: String) = Column {
     val note = when (d.state) {
         "coming" -> "The others come one after another, also while the phone is locked."
         "here" -> if (d.here < d.all) "YouTube does not give the others." else "They play without the internet."
+        "enough" -> "You stopped the download there. They play without the internet."
         "wifi" -> "This is mobile internet. It goes on with Wi-Fi."
         else -> d.trouble
     }
     val large = d.state == "large"
-    SheetTitle(if (large && d.here == 0) "This is a very large download" else "${thousands(d.here)} of ${thousands(d.all)} songs are here", note)
+    SheetTitle(if (large && d.here == 0) "This is a very large download" else if (d.state == "enough") if (d.here == 1) "1 song is here" else "${thousands(d.here)} songs are here" else "${thousands(d.here)} of ${thousands(d.all)} songs are here", note)
     if (d.state == "wifi") Item(Icons.Keep, "Go on with mobile internet") { Ask.downloadAnyway(); ui.sheet = null }
     if (large) {
         Item(Icons.Keep, "Download it all the same") { Ask.downloadLarge(id, false); ui.sheet = null }
         Item(Icons.Tick, "Download it, and do not ask again") { Ask.downloadLarge(id, true); ui.sheet = null }
     }
     if (d.state == "stopped") Item(Icons.Repeat, "Try again") { Ask.download(id); ui.sheet = null }
+    if (d.state == "enough") Item(Icons.Keep, "Download the rest") { Ask.download(id); ui.sheet = null }
+    if (d.canStop) Item(Icons.Tick, "Stop here and keep these") { Ask.stopDownload(id); ui.sheet = null }
     Item(Icons.Close, if (large && d.here == 0) "Leave it" else "Remove the download") { Ask.undownload(id); ui.sheet = null }
 }
 

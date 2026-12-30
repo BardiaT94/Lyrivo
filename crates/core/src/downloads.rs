@@ -45,12 +45,21 @@ pub enum State {
     Coming,
     /// All of it is here that can be had.
     Here,
+    /// Somebody stopped it half way: what is here stays, and nothing more comes.
+    Enough,
     /// This is mobile internet.
     Wifi,
     /// It would be very large, and nobody has said yes to that: how large, in words.
     Large(String),
     /// What went wrong, in words.
     Stopped(String),
+}
+
+impl Download {
+    /// Whether there is something to stop, and something that would stay.
+    pub fn can_stop(&self) -> bool {
+        self.here > 0 && !matches!(self.state, State::Here | State::Enough)
+    }
 }
 
 /// The songs of each playlist that was chosen, under its account and its id: an account
@@ -61,6 +70,8 @@ pub(crate) struct Chosen {
     lists: BTreeMap<String, Vec<String>>,
     /// The ones that may be very large.
     large: BTreeSet<String>,
+    /// The ones that were stopped: their songs are only those that were here then.
+    stopped: BTreeSet<String>,
 }
 
 fn key(account: &str, list: &str) -> String {
@@ -137,7 +148,11 @@ impl Worker {
             d.states.remove(list);
             d.refused.clear();
         }
-        self.choose_downloads(|c| drop(c.lists.insert(key(&self.account_id(), list), songs)));
+        self.choose_downloads(|c| {
+            let key = key(&self.account_id(), list);
+            c.stopped.remove(&key);
+            c.lists.insert(key, songs);
+        });
         self.show_downloads().await;
         self.look_at_downloads();
     }
@@ -182,12 +197,43 @@ impl Worker {
         self.look_at_downloads();
     }
 
+    /// Fetches no more of a playlist and keeps the songs that are here, until somebody wants
+    /// the others after all.
+    pub async fn stop_download(&self, list: &str) {
+        let key = key(&self.account_id(), list);
+        // First of all nothing more comes; the song that is on its way still ends.
+        self.choose_downloads(|c| {
+            if c.lists.contains_key(&key) {
+                c.stopped.insert(key.clone());
+            }
+        });
+        let songs = lock(&self.chosen).lists.get(&key).cloned().unwrap_or_default();
+        let sounds = self.sounds.clone();
+        let whole = move || songs.into_iter().filter(|s| sounds.whole(std::slice::from_ref(s)) == 1).collect::<Vec<_>>();
+        let here = tokio::task::spawn_blocking(whole).await.unwrap_or_default();
+        if here.is_empty() {
+            return self.undownload(list).await;
+        }
+        self.choose_downloads(|c| {
+            c.large.remove(&key);
+            // Somebody may have taken it away meanwhile, or gone on.
+            if c.stopped.contains(&key) && let Some(songs) = c.lists.get_mut(&key) {
+                *songs = here;
+            }
+        });
+        lock(&self.doing).states.remove(list);
+        self.look_at_downloads();
+        self.show_downloads().await;
+        self.show_room().await;
+    }
+
     /// The playlist stays, its songs go, but for those another download has too.
     pub async fn undownload(&self, list: &str) {
         let mut gone = vec![];
         self.choose_downloads(|c| {
             let key = key(&self.account_id(), list);
             c.large.remove(&key);
+            c.stopped.remove(&key);
             gone = c.lists.remove(&key).unwrap_or_default();
         });
         lock(&self.doing).states.remove(list);
@@ -205,12 +251,15 @@ impl Worker {
         self.choose_downloads(|c| {
             c.lists.retain(|k, _| other(k));
             c.large.retain(other);
+            c.stopped.retain(other);
         });
     }
 
     /// Tells the window how far each is.
     pub(crate) async fn show_downloads(&self) {
         let lists = lock(&self.chosen).of(&self.account_id());
+        let stopped = lock(&self.chosen).stopped.clone();
+        let account = self.account_id();
         let sounds = self.sounds.clone();
         let counted = tokio::task::spawn_blocking(move || lists.into_iter().map(|(l, songs)| (l, sounds.whole(&songs), songs)).collect::<Vec<_>>()).await;
         let all: HashMap<String, Download> = {
@@ -218,7 +267,7 @@ impl Worker {
             let one = |(list, here, songs): (String, usize, Vec<String>)| {
                 let refused = songs.iter().filter(|s| d.refused.contains(*s)).count();
                 let whole = !songs.is_empty() && here + refused >= songs.len();
-                let state = if whole { State::Here } else { d.states.get(&list).cloned().unwrap_or_default() };
+                let state = if stopped.contains(&key(&account, &list)) { State::Enough } else if whole { State::Here } else { d.states.get(&list).cloned().unwrap_or_default() };
                 (list, Download { here, all: songs.len(), state })
             };
             counted.unwrap_or_default().into_iter().map(one).collect()
@@ -258,6 +307,8 @@ impl Worker {
             while self.again.swap(false, Relaxed) {
                 let shown = lock(&self.shown).downloads.clone();
                 let mut lists = lock(&self.chosen).of(&self.account_id());
+                let stopped = lock(&self.chosen).stopped.clone();
+                lists.retain(|(l, _)| !stopped.contains(&key(&self.account_id(), l)));
                 // A short one does not wait for hours behind a long one.
                 lists.sort_by_key(|(l, songs)| songs.len() - shown.get(l).map_or(0, |d| d.here.min(songs.len())));
                 for (list, _) in lists {
@@ -272,7 +323,10 @@ impl Worker {
 
     async fn fetch_list(self: &Arc<Self>, list: &str) -> Left {
         let (turn, account) = (self.turn(), self.account_id());
-        let gone = || turn != self.turn() || !lock(&self.chosen).lists.contains_key(&key(&account, list));
+        let gone = || {
+            let (c, key) = (lock(&self.chosen), key(&account, list));
+            turn != self.turn() || !c.lists.contains_key(&key) || c.stopped.contains(&key)
+        };
         if !self.has_premium() {
             return Left::Done;
         }
@@ -412,10 +466,20 @@ mod tests {
         lock(&w.doing).refused.insert("b".into());
         w.show_downloads().await;
         assert_eq!(far("L"), Some((2, 3, State::Here)));
+        // Stopped, it is what is here; the others come once they are wanted after all.
+        w.stop_download("M").await;
+        assert_eq!((far("M"), Chosen::read(&folders.data).songs().contains("d")), (Some((1, 1, State::Enough)), false));
+        w.download("M").await;
+        assert_eq!(far("M"), Some((1, 2, State::Coming)));
         w.undownload("L").await;
         let here = ["a", "c", "x"].map(|id| w.sounds.find(id).is_some());
         assert_eq!((far("L"), here), (None, [false, true, true]));
         assert_eq!(Chosen::read(&folders.data).songs().len(), 2);
+        // Where nothing is here yet, nothing is left of it.
+        w.change(|s| _ = s.songs.insert("N".into(), songs("yz")));
+        w.download("N").await;
+        w.stop_download("N").await;
+        assert_eq!((far("N"), Chosen::read(&folders.data).stopped.len()), (None, 0));
         // Windows keeps the folder while the library in it is still open.
         let _ = std::fs::remove_dir_all(dir);
     }

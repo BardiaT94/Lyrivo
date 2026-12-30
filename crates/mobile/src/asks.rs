@@ -70,6 +70,8 @@ pub enum Ask {
     /// A whole playlist, to hear it without the internet; and away with it.
     Download { list: String },
     Undownload { list: String },
+    /// No more songs of it: those that are here stay.
+    StopDownload { list: String },
     DownloadAnyway,
     /// All of a very large one; `never_ask`: from now on without a question.
     DownloadLarge { list: String, never_ask: bool },
@@ -147,6 +149,7 @@ impl Ask {
             Ask::ForgetSongs => Some(Command::ForgetSongs),
             Ask::Download { list } => Some(Command::Download(list)),
             Ask::Undownload { list } => Some(Command::Undownload(list)),
+            Ask::StopDownload { list } => Some(Command::StopDownload(list)),
             Ask::DownloadLarge { list, never_ask } => Some(Command::DownloadLarge(list, never_ask)),
             Ask::WarnLarge { on } => Some(Command::WarnLarge(on)),
             Ask::DownloadAnyway => Some(Command::DownloadAnyway),

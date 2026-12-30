@@ -468,9 +468,10 @@ private fun ListPage(id: String, room: PaddingValues) {
                     Pill(Icons.Shuffle, "Shuffle") { Ask.play(From.list(id), null) }
                     Round(Icons.Mix, "Start mix", back = look.veil(0.13f)) { Ask.mixList(id) }
                     val d = Now.downloads[id]
-                    if (d != null) Pill(if (d.state == "here") Icons.Tick else Icons.Keep, when (d.state) {
+                    if (d != null) Pill(if (d.state == "here" || d.state == "enough") Icons.Tick else Icons.Keep, when (d.state) {
                         "coming" -> "${thousands(d.here)} of ${thousands(d.all)}"
                         "here" -> "Downloaded"
+                        "enough" -> "${thousands(d.here)} downloaded"
                         "wifi" -> "Waits for Wi-Fi"
                         "large" -> "Waits for you"
                         else -> "Waits"

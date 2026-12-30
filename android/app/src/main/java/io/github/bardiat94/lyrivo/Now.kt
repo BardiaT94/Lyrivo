@@ -161,8 +161,11 @@ data class Near(val place: String = "", val miles: Int? = null, val wrong: Strin
     @Serializable data class Far(val miles: Int? = null, val name: String)
 }
 
-/** How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or "stopped"; `trouble` says more of the last two. */
-@Serializable data class Download(val here: Int = 0, val all: Int = 0, val state: String = "coming", val trouble: String? = null)
+/** How far the download of a playlist is. `state`: "coming", "here", "enough" (somebody stopped it), "wifi", "large" or "stopped"; `trouble` says more of the last two. */
+@Serializable data class Download(val here: Int = 0, val all: Int = 0, val state: String = "coming", val trouble: String? = null) {
+    /** There is something to stop, and something that would stay. */
+    val canStop get() = here > 0 && state != "here" && state != "enough"
+}
 
 @Serializable data class Country(val code: String, val name: String)
 @Serializable data class Charts(val country: String, val countries: List<Country>, val lists: List<Card>, val albums: List<Card>, val artists: List<Card>)
@@ -393,6 +396,8 @@ object Ask {
     fun forgetSongs() = send("forget_songs")
     fun download(list: String) = send("download") { put("list", list) }
     fun undownload(list: String) = send("undownload") { put("list", list) }
+    /** No more songs of it: those that are here stay. */
+    fun stopDownload(list: String) = send("stop_download") { put("list", list) }
     fun downloadLarge(list: String, neverAsk: Boolean) = send("download_large") { put("list", list); put("never_ask", neverAsk) }
     fun warnLarge(on: Boolean) = send("warn_large") { put("on", on) }
     fun downloadAnyway() = send("download_anyway")

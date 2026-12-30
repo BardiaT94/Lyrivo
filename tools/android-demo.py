@@ -74,7 +74,7 @@ def demo(args):
         "translation": {"lang": opts["translate"], "from": "en", "lines": TRANSLATED[opts["translate"]]} if opts.get("translate") in TRANSLATED else None,
         "next": [track(k) for k in range(1, 9)],
         "ratings": {"song0": "like"},
-        "downloads": {"L0": {"here": 412, "all": 2460, "state": "coming"}, "L1": {"here": 1861, "all": 1861, "state": "here"}, "L2": {"here": 0, "all": 214, "state": "large", "trouble": "Your downloads would take about 21.3 GB. That is more than 10 GB."}},
+        "downloads": {"L3": {"here": 15, "all": 15, "state": "enough"}, "L0": {"here": 412, "all": 2460, "state": "coming"}, "L1": {"here": 1861, "all": 1861, "state": "here"}, "L2": {"here": 0, "all": 214, "state": "large", "trouble": "Your downloads would take about 21.3 GB. That is more than 10 GB."}},
         "add_list": {"id": "L0", "title": "Ours", "songs": ["song1", "song4"]},
         "room": {"most_mb": 1000, "saver": False, "some": True, "used": "84 songs, 512 MB", "loaded": "33 songs, 290 MB", "warn": True, "choices": [{"mb": m, "name": n} for m, n in ((0, "Nothing"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB"), (5000, "5 GB"), (10000, "10 GB"))]},
         "comments": {"song": f"song{song}", "count": "1,204", "off": False, "more": False, "reading": False, "all": [
@@ -88,7 +88,7 @@ def demo(args):
         "near": {"place": "Tampa, FL", "miles": 100, "choices": [{"miles": 50, "name": "50 miles"}, {"miles": 100, "name": "100 miles"}, {"miles": 250, "name": "250 miles"}, {"miles": None, "name": "Any"}]},
         "tours": {"UCNora Vale": tour(0, 4)},
         "home": {"loved": [{"song": track(k), "songs": [track(k), track(k + 2), track(k + 5), track(k + 3)]} for k in (3, 2, 8)], "recent": [track(k) for k in (0, 9, 2, 1, 4, 5, 7)], "albums": [card("album", k) for k in range(6)], "shelves": [{"title": "Mixed for you", "cards": [card("playlist", k) for k in range(6)]}, {"title": "Artists like these", "cards": [card("artist", k) for k in range(6)]}], "reading": False},
-        "songs": {"L0": {"title": "Ours", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}},
+        "songs": {"L3": {"title": "Quiet", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}, "L0": {"title": "Ours", "cover": None, "total": 60, "from": 0, "tracks": tracks, "reading": False}},
         "artists": {"UCNora Vale": {"it": {"name": "Nora Vale", "known_by": "503K listeners each month", "picture": cover(0), "songs": [track(0), track(6)], "all_songs": "L9", "mix": "RDEM", "shelves": [{"title": "Albums", "cards": [card("album", 0), card("album", 3)]}], "about": "Nora Vale writes songs about water. " * 20, "from_wikipedia": True, "channel": "UC", "followed": False}, "reading": False}},
         "albums": {"MPRELow Tide": {"it": {"title": "Low Tide", "about": "Album, 2026", "artists": [{"name": "Nora Vale", "id": "UCNora Vale"}], "cover": cover(0), "list": "OLAK", "songs": [track(0), track(6)]}, "reading": False}},
     }

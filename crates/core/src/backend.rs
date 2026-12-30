@@ -71,6 +71,8 @@ pub enum Command {
     /// Fetches a whole playlist, to hear it without the internet; and takes it away again.
     Download(String),
     Undownload(String),
+    /// No more songs of it: those that are here stay.
+    StopDownload(String),
     /// All of a very large one; with `true`, nobody is asked again.
     DownloadLarge(String, bool),
     /// Whether to ask before downloads grow very large.
@@ -336,6 +338,7 @@ impl Worker {
                     Command::ForgetSongs => me.forget_songs().await,
                     Command::Download(list) => me.download(&list).await,
                     Command::Undownload(list) => me.undownload(&list).await,
+                    Command::StopDownload(list) => me.stop_download(&list).await,
                     Command::DownloadLarge(list, never_ask) => me.download_large(&list, never_ask).await,
                     Command::WarnLarge(on) => me.choose(|k| k.warn = on).await,
                     Command::DownloadAnyway => me.download_anyway().await,

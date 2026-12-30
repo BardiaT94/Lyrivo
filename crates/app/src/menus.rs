@@ -96,6 +96,8 @@ enum ListItem {
     /// To this place; `None` at the end, where it goes no further.
     Move(Option<usize>),
     Download(bool),
+    /// No more of it.
+    Enough,
     Rule,
     Delete,
 }
@@ -166,7 +168,7 @@ impl App {
             Menu::List(id) => self.list_items(id).iter().map(|i| if i.2 == ListItem::Rule { RULE } else { ITEM }).sum(),
             Menu::Share(song, line) => (2 + self.moment(song, *line).is_some() as usize + self.has_words(song) as usize) as f32 * ITEM,
             Menu::Picture => return App::picture_size(all),
-            Menu::Download(id) => return vec2(330.0, 2.0 * PAD + 70.0 + ITEM * (1 + self.stuck(id).is_some() as usize + self.now.downloads.get(id).is_some_and(|d| matches!(d.state, State::Large(_))) as usize) as f32),
+            Menu::Download(id) => return vec2(330.0, 2.0 * PAD + 70.0 + ITEM * (1 + self.stuck(id).is_some() as usize + self.now.downloads.get(id).is_some_and(|d| d.can_stop()) as usize + self.now.downloads.get(id).is_some_and(|d| matches!(d.state, State::Large(_))) as usize) as f32),
             Menu::DeleteList(_) => return vec2(330.0, QUESTION + 2.0 * ITEM + 2.0 * PAD),
             Menu::Sleep => 40.0 + SLEEPS.len() as f32 * ITEM,
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
@@ -401,6 +403,9 @@ impl App {
             all.push((icons::STARRED, "No longer the default", ListItem::NoDefault));
         }
         if self.now.downloads.contains_key(id) {
+            if self.now.downloads.get(id).is_some_and(|d| d.can_stop()) {
+                all.push((icons::TICK, "Stop the download here", ListItem::Enough));
+            }
             all.push((icons::KEEP, "Remove the download", ListItem::Download(false)));
         } else if self.has_premium() {
             all.push((icons::KEEP, "Download", ListItem::Download(true)));
@@ -445,6 +450,10 @@ impl App {
                     self.ask(if on { Command::Download(list) } else { Command::Undownload(list) });
                     keep = false;
                 }
+                ListItem::Enough => {
+                    self.ask(Command::StopDownload(list));
+                    keep = false;
+                }
                 ListItem::NoDefault => {
                     self.edit(Edit::AddNowhere);
                     keep = false;
@@ -470,6 +479,7 @@ impl App {
             State::Wifi => Some(("Go on with mobile internet", Command::DownloadAnyway)),
             State::Large(_) => Some(("Download it all the same", Command::DownloadLarge(id.to_owned(), false))),
             State::Stopped(_) => Some(("Try again", Command::Download(id.to_owned()))),
+            State::Enough => Some(("Download the rest", Command::Download(id.to_owned()))),
             State::Coming | State::Here => None,
         }
     }
@@ -481,10 +491,15 @@ impl App {
         let head = c.take(70.0);
         let (x, width) = (head.left() + 12.0, head.width() - 24.0);
         let large = matches!(d.state, State::Large(_));
-        let count = if large && d.here == 0 { "This is a very large download".to_owned() } else { format!("{} of {} songs are here", kit::thousands(d.here), kit::thousands(d.all)) };
+        let count = if large && d.here == 0 {
+            "This is a very large download".to_owned()
+        } else if d.state == State::Enough {
+            format!("{} {} here", kit::thousands(d.here), if d.here == 1 { "song is" } else { "songs are" })
+        } else { format!("{} of {} songs are here", kit::thousands(d.here), kit::thousands(d.all)) };
         kit::line(ui.painter(), pos2(x, head.top() + 16.0), width, &count, fonts::semi(15.0), look.text);
         let note = match &d.state {
             State::Coming => "The others come one after another while Lyrivo is open.",
+            State::Enough => "You stopped the download there. They play without the internet.",
             State::Here if d.here < d.all => "YouTube does not give the others.",
             State::Here => "They play without the internet.",
             State::Wifi => "This is mobile internet. It goes on with Wi-Fi.",
@@ -492,13 +507,17 @@ impl App {
         };
         kit::lines(ui.painter(), pos2(x, head.top() + 28.0), width, 2, note, &fonts::body(13.0), look.sub);
         if let Some((name, what)) = self.stuck(id)
-            && self.item(ui, c.take(ITEM), if large { icons::KEEP } else { icons::REPEAT }, name)
+            && self.item(ui, c.take(ITEM), if large || d.state == State::Enough { icons::KEEP } else { icons::REPEAT }, name)
         {
             self.ask(what);
             return false;
         }
         if large && self.item(ui, c.take(ITEM), icons::TICK, "Download it, and do not ask again") {
             self.ask(Command::DownloadLarge(id.to_owned(), true));
+            return false;
+        }
+        if d.can_stop() && self.item(ui, c.take(ITEM), icons::TICK, "Stop here and keep these") {
+            self.ask(Command::StopDownload(id.to_owned()));
             return false;
         }
         if self.item(ui, c.take(ITEM), icons::CLOSE, if large && d.here == 0 { "Leave it" } else { "Remove the download" }) {

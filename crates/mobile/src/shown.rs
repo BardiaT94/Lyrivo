@@ -264,7 +264,7 @@ impl<'a> From<&'a Near> for Place<'a> {
     }
 }
 
-/// How far the download of a playlist is. `state`: "coming", "here", "wifi", "large" or
+/// How far the download of a playlist is. `state`: "coming", "here", "enough", "wifi", "large" or
 /// "stopped"; the last two say more in words.
 #[derive(Serialize)]
 struct Fetching<'a> {
@@ -280,6 +280,7 @@ impl<'a> From<&'a Download> for Fetching<'a> {
         let (state, trouble) = match &d.state {
             State::Coming => ("coming", None),
             State::Here => ("here", None),
+            State::Enough => ("enough", None),
             State::Wifi => ("wifi", None),
             State::Large(why) => ("large", Some(why.as_str())),
             State::Stopped(why) => ("stopped", Some(why.as_str())),

@@ -17,6 +17,7 @@ class DownloadService : Service() {
     companion object {
         private const val CHANNEL = "download"
         private const val ID = 2
+        private const val STOP = "stop"
         private var here: DownloadService? = null
 
         /** Android gave no more time for today: it goes on when the app is open. */
@@ -53,6 +54,8 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         front()
+        // Of the one the notification is about; what is here of it stays.
+        if (intent?.action == STOP) intent.getStringExtra(STOP)?.let { Ask.stopDownload(it) }
         if (coming == null) end()
         return START_NOT_STICKY
     }
@@ -62,12 +65,14 @@ class DownloadService : Service() {
     private fun note(): Notification {
         val (list, d) = coming?.toPair() ?: ("" to Download())
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 0, Intent(this, DownloadService::class.java).setAction(STOP).putExtra(STOP, list), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.verses)
             .setContentTitle("Downloading ${Now.library.lists.find { it.id == list }?.title.orEmpty()}".trim())
             .setContentText("${d.here} of ${d.all} songs")
             .setProgress(d.all, d.here, d.all == 0)
             .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Stop here", stop).build())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()

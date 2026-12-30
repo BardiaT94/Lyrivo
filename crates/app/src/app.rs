@@ -453,6 +453,7 @@ impl App {
                 let count = about(&l.subtitle, read);
                 let count = match self.now.downloads.get(&l.id) {
                     Some(d) if d.state == State::Here => format!("{count}, downloaded"),
+                    Some(d) if d.state == State::Enough => format!("{count}, {} downloaded", kit::thousands(d.here)),
                     Some(d) => format!("{} of {} downloaded", kit::thousands(d.here), kit::thousands(d.all)),
                     None => count,
                 };
@@ -688,12 +689,13 @@ impl App {
             let how_far = download.as_ref().map(|d| match d.state {
                 State::Coming => format!("{} of {}", kit::thousands(d.here), kit::thousands(d.all)),
                 State::Here => "Downloaded".into(),
+                State::Enough => format!("{} downloaded", kit::thousands(d.here)),
                 State::Wifi => "Waits for Wi-Fi".into(),
                 State::Large(_) => "Waits for you".into(),
                 State::Stopped(_) => "Waits".into(),
             });
             match (&how_far, list.is_some() && self.has_premium()) {
-                (Some(words), _) => buttons.push((if words == "Downloaded" { icons::TICK } else { icons::KEEP }, words)),
+                (Some(words), _) => buttons.push((if words.ends_with("ownloaded") { icons::TICK } else { icons::KEEP }, words)),
                 (None, true) => buttons.push((icons::KEEP, "Download")),
                 _ => {}
             }
