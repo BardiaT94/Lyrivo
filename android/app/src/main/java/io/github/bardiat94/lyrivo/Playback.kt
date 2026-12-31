@@ -39,6 +39,12 @@ class Playback(private val app: Context) {
         /** The cover of the song that is on, once it is here. */
         var cover: Bitmap? = null
             private set
+        private var here: Playback? = null
+
+        /** Nothing brings the music back by itself, not even the end of a phone call. */
+        fun stop() {
+            here?.pause()
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -58,6 +64,7 @@ class Playback(private val app: Context) {
     private var loud = false
 
     init {
+        here = this
         session = MediaSession(app, "Lyrivo").apply {
             setCallback(Buttons(), main)
             val open = Intent(app, MainActivity::class.java)

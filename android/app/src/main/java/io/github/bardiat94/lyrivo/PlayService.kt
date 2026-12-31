@@ -87,12 +87,13 @@ class PlayService : Service() {
             .build()
     }
 
-    /** Swiped away in the list of apps: music goes on, silence ends it. */
+    /** Swiped away in the list of apps: whoever closes Lyrivo wants it silent, and gone. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!Now.deck.on) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+        // First, or the news that it stands still would bring the notification back.
+        here = null
+        Playback.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
