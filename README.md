@@ -149,12 +149,38 @@ while and downloads about 1 GB.
 5. The iPhone asks for two things once: **Developer Mode** in Settings > Privacy & Security, and that you trust yourself
    as a developer in Settings > General > VPN & Device Management.
 
-Apple lets an app signed with a free Apple ID open for 7 days. This line makes the Mac sign it again by itself, for as
-long as it meets your iPhone every few days:
+#### Keep it on the iPhone
+
+Apple lets an app that is signed with a free Apple ID open for **7 days**. After that it does not start any more, but
+nothing on the iPhone is lost: the app, your sign-in and your songs are still there. Each time the app is signed again,
+the 7 days begin anew.
+
+Your Mac can do that by itself. Set it up once, with the iPhone unlocked and connected:
 
 ```sh
 tools/iphone-renew.py setup
 ```
+
+If macOS asks whether codesign may use a key, type the password of the Mac and choose **Always Allow**. Wait for the
+word "Done". From then on:
+
+- The Mac has to be on now and then and reach the iPhone: in the same Wi-Fi, on the iPhone's own hotspot, or with the
+  cable. It tries from the third day on, when fewer than 4 days are left.
+- While Lyrivo is open on the iPhone the Mac waits, so that the music does not stop. With fewer than 2 days left it no
+  longer waits.
+- With less than a day and a half left, a message on the Mac says what is wrong.
+
+| You want to | Do this |
+|---|---|
+| see how long the app still opens | `tools/iphone-renew.py status` |
+| renew it now, or bring it back after the 7 days | connect the cable, unlock the iPhone, `tools/iphone-renew.py run` |
+| stop the Mac from doing it | `tools/iphone-renew.py remove` |
+
+Do not delete the app from the iPhone when it has stopped opening, or you have to sign in again. After an update of iOS
+you may have to connect the cable once and tap **Trust**.
+
+For a newer Lyrivo, get the new source with `git pull`, run `tools/ios-engine.sh` and `tools/ios-screens.sh`, and then
+`tools/iphone-renew.py setup` again.
 
 ## Your account and your data
 
