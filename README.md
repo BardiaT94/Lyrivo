@@ -76,7 +76,7 @@ on Ubuntu 24.04, Debian 13, Fedora 40, Arch and anything newer, on a 64-bit Inte
 
 ### Windows 10 or 11
 
-1. Download [LyrivoSetup.exe](https://github.com/BardiaT94/Lyrivo/releases/download/v0.1.1/LyrivoSetup.exe) and open it.
+1. Download [LyrivoSetup.exe](https://github.com/BardiaT94/Lyrivo/releases/download/v0.5.0/LyrivoSetup.exe) and open it.
 2. Windows warns you, because Lyrivo is not signed yet. Click **More info**, then **Run anyway**.
 
 It installs for you alone and needs no admin rights.
@@ -96,7 +96,7 @@ It runs on Apple silicon and on Intel. `brew upgrade --cask lyrivo` brings it up
 
 ### Android 8 or newer
 
-1. On your phone, download [lyrivo-android.apk](https://github.com/BardiaT94/Lyrivo/releases/download/android-v0.1.1/lyrivo-android.apk) and open it.
+1. On your phone, download [lyrivo-android.apk](https://github.com/BardiaT94/Lyrivo/releases/download/android-v0.5.0/lyrivo-android.apk) and open it.
 2. Android asks whether your browser may install apps. Allow it, go back and tap **Install**.
 
 ### Television with Android TV or Google TV
