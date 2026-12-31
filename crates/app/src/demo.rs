@@ -5,10 +5,11 @@
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large]
 //!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
-//!        [--shot FILE.png [--after SECONDS]]
+//!        [--shot FILE.png [--after SECONDS]] [--film FOLDER [--seconds N]]
 //!
 //! With `--seconds` it warms up for two seconds, measures itself for that long, prints one
-//! line of JSON and closes. `--shot` saves a picture of the window and closes.
+//! line of JSON and closes. `--shot` saves a picture of the window and closes. `--film` saves
+//! 25 pictures for each second of the song, however long each one takes to draw.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -117,6 +118,9 @@ const PERSIAN: [(u32, &str, u32); 8] = [
     (71, "هنوز یادم هست", 8),
 ];
 const COVER: u16 = 288;
+/// Pictures a second in a film, and how many go by before it begins.
+const FILM: u32 = 25;
+const BEFORE: u32 = 30;
 const WARM: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -181,6 +185,9 @@ pub struct Demo {
     longest: f32,
     seconds: Option<f64>,
     shot: Option<PathBuf>,
+    /// Where the pictures of a film go, and how many are there.
+    film: Option<PathBuf>,
+    filmed: u32,
     /// Seconds until that.
     after: f32,
     /// Points down the page.
@@ -309,6 +316,7 @@ impl Demo {
                 "--seconds" => d.seconds = next().parse().ok(),
                 "--after" => d.after = next().parse().unwrap_or(d.after),
                 "--down" => d.down = next().parse().ok(),
+                "--film" => d.film = Some(next().into()),
                 "--shot" => d.shot = Some(next().into()),
                 other => eprintln!("not known: {other}"),
             }
@@ -330,6 +338,18 @@ impl Demo {
             s.buttons = Some(true);
         }
         s.original_large |= self.original_large;
+    }
+
+    /// In a film the time goes by its pictures.
+    pub fn film_time(&self, input: &mut egui::RawInput) {
+        if self.film.is_some() {
+            input.time = Some(self.film_seconds());
+            input.predicted_dt = 1.0 / FILM as f32;
+        }
+    }
+
+    fn film_seconds(&self) -> f64 {
+        self.drawn as f64 / FILM as f64
     }
 
     pub fn place(&self, usual: Option<Place>) -> Option<Place> {
@@ -737,7 +757,15 @@ impl Demo {
                 }
             }
         }
-        let gone = app.demo.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        let mut gone = app.demo.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        if app.demo.film.is_some() {
+            gone = app.demo.filmed as f32 / FILM as f32;
+            let mut now = (*app.now).clone();
+            now.deck.going = Going::Yes;
+            now.deck.clock = Clock::Still(app.demo.at.unwrap_or(88_000) + app.demo.filmed as u64 * 1000 / FILM as u64);
+            app.now = Arc::new(now);
+            ctx.request_repaint();
+        }
         while let Some((_, o)) = app.demo.then.first().filter(|s| s.0 <= gone).cloned() {
             app.demo.then.remove(0);
             let o = Self::filled(app, o);
@@ -827,7 +855,7 @@ impl Demo {
         }
         app.quit |= app.demo.done;
         let Some(started) = app.demo.started else { return };
-        if let Some(seconds) = app.demo.seconds {
+        if let Some(seconds) = app.demo.seconds.filter(|_| app.demo.film.is_none()) {
             let gone = started.elapsed();
             let end = WARM + Duration::from_secs_f64(seconds);
             if app.demo.measure.is_none() {
@@ -892,6 +920,13 @@ impl Demo {
         // The first pictures are still finding their sizes and lighting up, and the very
         // first one can take longer than all of `after`.
         self.drawn += 1;
+        if let Some(folder) = self.film.as_ref().filter(|_| self.drawn > BEFORE) {
+            if let Err(e) = save(&painter.read_screen_rgba(size), &folder.join(format!("{:04}.png", self.filmed))) {
+                eprintln!("{}: {e}", folder.display());
+            }
+            self.filmed += 1;
+            self.done = self.filmed as f64 >= self.seconds.unwrap_or(8.0) * FILM as f64;
+        }
         if self.drawn > 20
             && self.started.is_some_and(|s| s.elapsed().as_secs_f32() > self.after)
             && let Some(path) = self.shot.take()

@@ -271,6 +271,8 @@ impl Runner {
         let begun = Instant::now();
         egui_winit::update_viewport_info(&mut p.viewport, &self.ctx, &p.window, false);
         let mut input = p.input.take_egui_input(&p.window);
+        #[cfg(feature = "demo")]
+        app.demo.film_time(&mut input);
         input.viewports.insert(egui::ViewportId::ROOT, p.viewport.clone());
         let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
         for (_, v) in out.viewport_output {

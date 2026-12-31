@@ -1,54 +1,162 @@
-<img src="crates/app/assets/icon/128.png" alt="" width="96">
+<p align="center">
+  <img src="assets/hero.png" alt="Lyrivo on a computer and on a phone: your music, with the lyrics at the center" width="100%">
+</p>
 
-# Lyrivo
+Lyrivo is a free music player for **Linux, Windows, macOS, Android and the iPhone**. It plays from YouTube Music with your own
+account. It is a program of its own, written in Rust, so there is no browser hidden inside it, and it does nothing
+while nothing moves.
 
-Lyrivo is a music player for Linux, macOS, Windows and Android. It plays from YouTube Music with your
-own account, its engine is written in Rust, and it is no web page in a window.
+<p align="center">
+  <b>Install it on &nbsp;<a href="#linux">Linux</a> &nbsp;·&nbsp; <a href="#windows-10-or-11">Windows</a> &nbsp;·&nbsp; <a href="#macos-12-or-newer">macOS</a> &nbsp;·&nbsp; <a href="#android-8-or-newer">Android</a> &nbsp;·&nbsp; <a href="#television-with-android-tv-or-google-tv">Television</a> &nbsp;·&nbsp; <a href="#iphone-ios-17-or-newer">iPhone</a></b>
+</p>
 
-![Lyrivo's window: playlists on the left, the song from last time and mixes in the middle, and the player bar below](assets/home.png)
+## Follow every word
 
-- **Lyrics at the center.** The seek bar is made of the song's own lines, so you see its verses and jump to
-  any of them. On the lyrics page the words light up as they are sung, and one press shows them in another
-  language beside the original. What people wrote under the song on YouTube is one tab away.
-- **Easy on your data.** Songs you have heard stay on the device, up to a size you choose, and play again without
-  the internet. With YouTube Premium, a whole playlist can be downloaded, or as much of it as you want. "Save data" fetches a smaller version, and no more of a song than you listen to.
-- **Start a mix from any song** with one large button.
-- **Add with one click** to the playlist you always use, and take a song out the same way. Pin the others you need
-  to the top, and put them in your own order.
-- **Share** a link that starts at a line of the song, or a picture of its words.
-- **Concerts** of the artists you follow and hear most, wherever in the world they play, and of others near you, with a
-  link to the tickets. Your city stays on the device.
-- **Home, search, artists and albums**, with the charts of 70 countries. A search takes a mood as well as a name.
-- **Light on the computer.** It is built and measured on a small laptop, and does nothing while nothing moves.
-- **Your colors.** 15 themes that each look different, dark and light, and 14 colors for any of them, with glass if you like it and without if you don't.
-- **There when you need it.** Media keys, an icon in the tray, a sleep timer, and several accounts.
+<img src="assets/lyrics.gif" alt="The words of a song light up as they are sung, then the song is shown in Spanish with the original below each line" width="100%">
 
-![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)
+The words light up as they are sung. One press puts another language beside them, and Lyrivo translates whole
+verses, so a sentence that runs over two lines stays one sentence. There are 42 languages.
 
-*The songs in these pictures are made up. Lyrivo is young, above all on macOS and Windows.*
+The seek bar is made of the song's own lines. You see where the verses are, and a click takes you to one.
+
+## A calm Home
+
+It has the song you stopped at, mixes made for you, what you heard lately, and one shelf to look around in. The
+rest has its own place:
+
+- **New** shows what came out lately, with the artists you follow and play first.
+- **Search** takes a song, a name, a line or a mood, and has playlists for moods and genres, Persian ones too.
+- **Concerts** lists the tours of artists you follow or hear most, anywhere in the world, and others near you.
+- **Start mix** is one large button. It works from any song.
+- **Add** puts a song into the playlist you always use with one click, and a second click takes it out.
+
+## The same on your phone
+
+<img src="assets/phone.png" alt="Lyrivo on Android: Home, the lyrics page, and the menu of a song" width="100%">
+
+Songs you have heard play again without the internet, up to a size you choose. "Save data" uses less of your plan.
+With YouTube Premium you can download whole playlists. The lock screen and the buttons of a headset work too.
+
+## In your colors
+
+<img src="assets/colors.png" alt="The lyrics page in four of the themes" width="100%">
+
+15 themes, dark and light, and 14 colors that go with each of them. The light behind the panels comes from the cover
+of the song. You can turn it down or off.
+
+## And more
+
+- Send a link that starts at a line of the song, or a picture of its words.
+- Read what people wrote under the song on YouTube, or go to its music video.
+- Use several accounts, a sleep timer, media keys and an icon in the tray.
+
+The songs in these pictures are made up. They show the next version, 0.1.2, while the downloads are still 0.1.1.
+Lyrivo is young, above all on macOS and Windows. If something breaks, please
+[tell me](https://github.com/BardiaT94/Lyrivo/issues).
 
 ## Install
 
-**macOS** 12 or newer, with [Homebrew](https://brew.sh):
+### Linux
+
+Open a terminal, paste this line and press Enter:
 
 ```sh
-brew install --cask bardiat94/lyrivo/lyrivo
+curl -fsSL https://raw.githubusercontent.com/BardiaT94/Lyrivo/main/packaging/linux/get.sh | sh
 ```
 
-Lyrivo is not notarized by Apple, so macOS stops it the first time. Open it once, then go to
-**System Settings > Privacy & Security** and click **Open Anyway**.
+Then look for **Lyrivo** in your menu of programs. The line downloads the newest version and installs it for you
+alone. It asks for your password only if your system lacks WebKitGTK 4.1, which shows Google's sign-in page. It works
+on Ubuntu 24.04, Debian 13, Fedora 40, Arch and anything newer, on a 64-bit Intel or AMD computer.
 
-**Windows** 10 or newer: `LyrivoSetup.exe` from the [releases](https://github.com/BardiaT94/Lyrivo/releases). It is
-not signed, so Windows warns the first time: **More info**, then **Run anyway**.
+- **Update:** run the same line again.
+- **Remove:** put `-s -- --remove` behind it, so that it ends in `| sh -s -- --remove`. Your settings stay.
+- **No icon in the tray on GNOME?** It needs the extension
+  [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
 
-**Linux**: unpack `lyrivo-linux-x86_64.tar.gz` from the [releases](https://github.com/BardiaT94/Lyrivo/releases) and run
-`install.sh` in it. It needs WebKitGTK 4.1 for the sign-in page.
+### Windows 10 or 11
 
-**Android** 8 or newer: `lyrivo-android.apk` from the [releases](https://github.com/BardiaT94/Lyrivo/releases). Open it on the
-phone and allow your browser to install apps when Android asks. The same file is for televisions with Android TV or
-Google TV, where you sign in with your phone; that part has not been tried on a real television yet.
+1. Download [LyrivoSetup.exe](https://github.com/BardiaT94/Lyrivo/releases/download/v0.1.1/LyrivoSetup.exe) and open it.
+2. Windows warns you, because Lyrivo is not signed yet. Click **More info**, then **Run anyway**.
 
-### From the source, on Linux
+It installs for you alone and needs no admin rights.
+
+### macOS 12 or newer
+
+1. Open Terminal, paste this line and press Enter. It needs [Homebrew](https://brew.sh).
+
+   ```sh
+   brew install --cask bardiat94/lyrivo/lyrivo
+   ```
+
+2. Open Lyrivo. macOS stops it the first time, because Apple has not checked it.
+3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+
+It runs on Apple silicon and on Intel. `brew upgrade --cask lyrivo` brings it up to date.
+
+### Android 8 or newer
+
+1. On your phone, download [lyrivo-android.apk](https://github.com/BardiaT94/Lyrivo/releases/download/android-v0.1.1/lyrivo-android.apk) and open it.
+2. Android asks whether your browser may install apps. Allow it, go back and tap **Install**.
+
+### Television with Android TV or Google TV
+
+1. On the television, install **Downloader by AFTVnews** from the Play Store.
+2. Open it, type `github.com/BardiaT94/Lyrivo/releases` and choose **Go**. Under the newest "Lyrivo for Android",
+   choose `lyrivo-android.apk`.
+3. The television asks whether Downloader may install apps. Choose **Settings**, switch it on, go back and choose
+   **Install**. Some televisions hide this in **Settings > Apps > Security & restrictions > Unknown sources**.
+4. Open Lyrivo there and choose **Sign in with your phone**. The television shows a number.
+5. On your phone, in the same Wi-Fi, open Lyrivo, go to **Settings > Sign in on a television**, and type the number.
+
+Nobody has tried this on a real television yet, only on a simulated one. Televisions by Samsung (Tizen) and LG (webOS)
+cannot run Android apps.
+
+### iPhone, iOS 17 or newer
+
+Lyrivo is not in the App Store, so there is no file to download. With a Mac you can put it on your own iPhone, and a
+free Apple ID is enough. You need Xcode, [Rust](https://rustup.rs) and a JDK of 17 or newer. The first build takes a
+while and downloads about 1 GB.
+
+1. In Terminal on the Mac:
+
+   ```sh
+   git clone https://github.com/BardiaT94/Lyrivo.git
+   cd Lyrivo
+   rustup target add aarch64-apple-ios
+   tools/ios-engine.sh
+   tools/ios-screens.sh
+   ```
+
+   Apple wants a name for the app that nobody else uses. Put your own in place of `yourname`:
+
+   ```sh
+   sed -i '' 's/io.github.bardiat94/yourname/' ios/Lyrivo/Settings.xcconfig
+   open ios/Lyrivo.xcodeproj
+   ```
+
+2. Connect the iPhone with a cable. In Xcode, open **Settings > Apple Accounts** and add your Apple ID.
+3. Click **Lyrivo** at the top left, then **Signing & Capabilities**, and choose yourself as the **Team**.
+4. Choose your iPhone at the top and press the **Run** button.
+5. The iPhone asks for two things once: **Developer Mode** in Settings > Privacy & Security, and that you trust yourself
+   as a developer in Settings > General > VPN & Device Management.
+
+Apple lets an app signed with a free Apple ID open for 7 days. This line makes the Mac sign it again by itself, for as
+long as it meets your iPhone every few days:
+
+```sh
+tools/iphone-renew.py setup
+```
+
+## Your account and your data
+
+You sign in on Google's own page. Lyrivo keeps the sign-in in your system's keyring, on Android sealed by its Keystore, on the iPhone in its keychain.
+When you translate a song, its words go to Google Translate, and only then. Your city, for the concerts, stays on the
+device. Nothing about you is collected.
+
+## Build it yourself
+
+<details>
+<summary><b>Linux</b></summary>
 
 You need [Rust](https://rustup.rs) and the development files of WebKitGTK 4.1, ALSA and D-Bus:
 
@@ -65,19 +173,16 @@ cd Lyrivo
 packaging/linux/install.sh
 ```
 
-It needs no root: the program goes to `~/.local/bin` and into your menu of programs.
-`packaging/linux/install.sh --remove` takes it away again.
-
-GNOME shows icons in the tray only with the extension
-[AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
-
 To look at the window without an account, with made-up songs in it:
 
 ```sh
 cargo run --release -p lyrivo --features demo
 ```
 
-### From the source, on Android
+</details>
+
+<details>
+<summary><b>Android</b></summary>
 
 You need the Android SDK with its NDK, and the Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`:
 
@@ -86,10 +191,10 @@ tools/android-engine.sh
 cd android && ./gradlew :app:assembleDebug
 ```
 
-Your sign-in happens on Google's own page and is kept in your system's keyring, on Android sealed by its Keystore.
-When you translate a song, its words go to Google Translate; nothing is sent there before you ask for it.
+</details>
 
-## How it is laid out
+<details>
+<summary><b>How the source is laid out</b></summary>
 
 | Folder | What it does |
 |---|---|
@@ -98,7 +203,7 @@ When you translate a song, its words go to Google Translate; nothing is sent the
 | `crates/mobile` | that core for Android and iOS, and signing in on a television through the phone |
 | `android/app` | the app for Android phones and televisions, in Kotlin with Compose |
 | `android/shared` | the phone's screens, for Android and the iPhone alike |
-| `ios` | the app for the iPhone, in Swift around those screens; not finished yet |
+| `ios` | the app for the iPhone, in Swift around those screens |
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song; the queue |
 | `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones, and their translation |
@@ -107,6 +212,8 @@ When you translate a song, its words go to Google Translate; nothing is sent the
 | `crates/sign-in` | the sign-in window, a program of its own |
 | `crates/model` | what the others pass to each other |
 | `crates/probe` | the terminal program |
+
+</details>
 
 ## License
 

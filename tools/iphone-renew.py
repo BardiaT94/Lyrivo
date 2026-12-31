@@ -32,7 +32,15 @@ import sys
 import tempfile
 import time
 
-APP = "io.github.bardiat94.lyrivo"
+
+def name_of_the_app():
+    """The bundle identifier. Whoever builds Lyrivo with an Apple ID of their own has another one."""
+    file = pathlib.Path(__file__).resolve().parent.parent / "ios/Lyrivo/Settings.xcconfig"
+    found = re.search(r"^PRODUCT_BUNDLE_IDENTIFIER *= *(\S+)", file.read_text(), re.M) if file.exists() else None
+    return found[1] if found else "io.github.bardiat94.lyrivo"
+
+
+APP = name_of_the_app()
 LABEL = APP + ".renewal"
 DAY = 24 * 3600
 # From here on it is tried, but not while Lyrivo runs: putting a new one there stops the music.
