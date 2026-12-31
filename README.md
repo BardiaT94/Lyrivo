@@ -62,15 +62,23 @@ The songs in these pictures are made up. Lyrivo is young, above all on macOS and
 Open a terminal, paste this line and press Enter:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BardiaT94/Lyrivo/main/packaging/linux/get.sh | sh
+curl -fsSL https://bardiat94.github.io/lyrivo-packages/install.sh | sh
 ```
 
-Then look for **Lyrivo** in your menu of programs. The line downloads the newest version and installs it for you
-alone. It asks for your password only if your system lacks WebKitGTK 4.1, which shows Google's sign-in page. It works
-on Ubuntu 24.04, Debian 13, Fedora 40, Arch and anything newer, on a 64-bit Intel or AMD computer.
+Then look for **Lyrivo** in your menu of programs. On Debian, Ubuntu, Mint, Fedora and Arch the line adds
+[Lyrivo's package repository](https://github.com/BardiaT94/lyrivo-packages), so `apt`, `dnf` or `pacman` updates Lyrivo
+with the rest of your system. On any other Linux it installs Lyrivo for you alone, and the same line updates it.
 
-- **Update:** run the same line again.
-- **Remove:** put `-s -- --remove` behind it, so that it ends in `| sh -s -- --remove`. Your settings stay.
+It needs Ubuntu 24.04, Debian 13, Fedora 40, Arch or anything newer, on a 64-bit Intel or AMD computer.
+
+- **Remove:** `sudo apt remove lyrivo`, `sudo dnf remove lyrivo` or `sudo pacman -Rs lyrivo`. Your settings stay.
+- **Without root:** this line installs and updates Lyrivo in your home folder. With `| sh -s -- --remove` at its end it
+  takes Lyrivo away again.
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/BardiaT94/Lyrivo/main/packaging/linux/get.sh | sh
+  ```
+
 - **No icon in the tray on GNOME?** It needs the extension
   [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
 
