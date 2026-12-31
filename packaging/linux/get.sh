@@ -36,13 +36,14 @@ main() {
         fi || stop "WebKitGTK 4.1 could not be installed."
     fi
 
-    # The versions for Android have releases of their own.
-    tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=30" | grep -o '"tag_name": *"v[0-9][^"]*"' | head -n 1 | cut -d '"' -f 4) || true
-    [ -n "$tag" ] || stop "GitHub did not say which version is the newest. Try again in a few minutes."
+    # Not from GitHub's API, which answers only so many questions from one network.
+    version=$(curl -fsSL "https://raw.githubusercontent.com/$repo/main/packaging/latest.json" | grep -o '"version": *"[0-9.]*"' | head -n 1 | cut -d '"' -f 4) || true
+    [ -n "$version" ] || stop "GitHub did not say which version is the newest. Try again in a few minutes."
+    tag=v$version
 
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
-    echo "Downloading Lyrivo ${tag#v}"
+    echo "Downloading Lyrivo $version"
     curl -fL --progress-bar "https://github.com/$repo/releases/download/$tag/$file.tar.gz" -o "$dir/$file.tar.gz" || stop "the download did not work. Try again."
     tar -xzf "$dir/$file.tar.gz" -C "$dir"
     "$dir/$file/lyrivo" --version >/dev/null 2>&1 || stop "it does not run on this system, which may be too old. Ubuntu 24.04, Debian 13 and Fedora 40 are new enough."
