@@ -1,7 +1,7 @@
 //! Whether there is a newer Lyrivo, and newer rules for what YouTube has changed. Both stand in
 //! one small file on Lyrivo's page on GitHub, `packaging/latest.json`, which is read once a day.
 //! Newer rules are fetched and used at once. A newer Lyrivo is only told of: it is never
-//! installed by itself.
+//! installed by itself. Where a package manager brings it, nothing is said.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -87,6 +87,11 @@ pub struct Update {
     pub url: String,
 }
 
+/// apt, dnf or pacman put it here, and bring the next version with the rest of the system.
+fn packaged() -> bool {
+    cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|p| p.starts_with("/usr/bin"))
+}
+
 /// "0.10.0" is newer than "0.9.2".
 fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split('.').map(|n| n.parse().unwrap_or(0)).chain(std::iter::repeat(0)).take(4).collect::<Vec<u32>>();
@@ -109,7 +114,7 @@ impl Worker {
 
     fn show_update(&self, kept: &Kept) {
         // Not with `change`, which keeps it as it is.
-        Arc::make_mut(&mut lock(&self.shown)).update = kept.news(VERSION);
+        Arc::make_mut(&mut lock(&self.shown)).update = kept.news(VERSION).filter(|_| !packaged());
         self.system.changed();
     }
 

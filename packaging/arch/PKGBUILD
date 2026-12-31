@@ -1,0 +1,22 @@
+# Maintainer: BardiaT94 <BardiaT94@users.noreply.github.com>
+# Lyrivo as it is on its page, in a package. The checksums are filled in for each version.
+pkgname=lyrivo
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Music player with the lyrics at its center, for YouTube Music'
+arch=('x86_64')
+url='https://github.com/BardiaT94/Lyrivo'
+license=('GPL-3.0-or-later')
+depends=('alsa-lib' 'cairo' 'dbus' 'gcc-libs' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libglvnd' 'libsoup3' 'libxkbcommon' 'webkit2gtk-4.1')
+optdepends=('gnome-keyring: a keyring for the sign-in, where the desktop has none'
+            'libxcursor: on X11' 'libxi: on X11' 'libxkbcommon-x11: on X11'
+            'xdg-utils: opens links in the browser')
+options=('!strip' '!debug')
+source=("lyrivo-$pkgver.tar.gz::$url/releases/download/v$pkgver/lyrivo-linux-x86_64.tar.gz"
+        "lyrivo-packaging-$pkgver.tar.gz::$url/archive/PACKAGING.tar.gz")
+sha256sums=('SKIP'
+            'SKIP')
+
+package() {
+  DESTDIR="$pkgdir" sh "$srcdir"/Lyrivo-*/tools/linux-packages.sh "$srcdir/lyrivo-linux-x86_64"
+}

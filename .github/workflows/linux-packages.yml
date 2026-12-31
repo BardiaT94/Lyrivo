@@ -1,0 +1,43 @@
+name: Linux packages
+
+# From the program a release has: a .deb and an .rpm, tried on the systems they are for, and put
+# beside it. By itself for each new version, or by hand for one that is out.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release, as v0.5.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    # Android has releases of its own.
+    if: startsWith(inputs.tag || github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The newest way of packing, also for an older program.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Pack
+        run: |
+          command -v rpmbuild || { sudo apt-get update; sudo apt-get install -y --no-install-recommends rpm; }
+          gh release download "$TAG" -p lyrivo-linux-x86_64.tar.gz
+          tar xzf lyrivo-linux-x86_64.tar.gz
+          tools/linux-packages.sh lyrivo-linux-x86_64 "${TAG#v}" out
+      - name: Install them on Ubuntu, Debian and Fedora
+        run: |
+          try='lyrivo --version; if ldd /usr/bin/lyrivo /usr/bin/lyrivo-sign-in | grep "not found"; then exit 1; fi; test -f /usr/share/applications/io.github.bardiat94.Lyrivo.desktop'
+          for i in ubuntu:24.04 debian:13; do
+            docker run --rm -v "$PWD/out:/p:ro" "$i" sh -ec "apt-get update -qq; apt-get install -y -qq --no-install-recommends /p/*.deb > /dev/null; $try; apt-get remove -y -qq lyrivo > /dev/null; test ! -e /usr/bin/lyrivo"
+          done
+          docker run --rm -v "$PWD/out:/p:ro" fedora:latest sh -ec "dnf install -y -q --setopt=install_weak_deps=False /p/*.rpm; $try; dnf remove -y -q lyrivo; test ! -e /usr/bin/lyrivo"
+      - run: gh release upload "$TAG" --clobber out/*.deb out/*.rpm out/SHA256SUMS

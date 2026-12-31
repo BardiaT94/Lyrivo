@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs the newest Lyrivo for this user, or brings it up to date:
+# Installs the newest Lyrivo for this user alone, or brings it up to date, on any Linux. Where there
+# is apt, dnf or pacman, https://github.com/BardiaT94/lyrivo-packages is the better way.
 #
 #     curl -fsSL https://raw.githubusercontent.com/BardiaT94/Lyrivo/main/packaging/linux/get.sh | sh
 #
@@ -21,6 +22,7 @@ main() {
 
     [ "$(uname -s)" = Linux ] || stop "this is for Linux. For other systems see https://github.com/$repo#install"
     [ "$(uname -m)" = x86_64 ] || stop "there is a Lyrivo for x86_64 only, and this computer is $(uname -m)."
+    if [ "${1:-}" != --remove ] && [ -e /usr/bin/lyrivo ]; then stop "it is installed as a package here, and your package manager updates it."; fi
     for tool in curl tar; do command -v $tool >/dev/null || stop "$tool is needed. Install it, then start again."; done
 
     # Google's sign-in page is shown with this library.
