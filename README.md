@@ -179,7 +179,7 @@ word "Done". From then on:
 Do not delete the app from the iPhone when it has stopped opening, or you have to sign in again. After an update of iOS
 you may have to connect the cable once and tap **Trust**.
 
-For a newer Lyrivo, get the new source with `git pull`, run `tools/ios-engine.sh` and `tools/ios-screens.sh`, and then
+For a newer Lyrivo, get the new source with `git pull --autostash`, run `tools/ios-engine.sh` and `tools/ios-screens.sh`, and then
 `tools/iphone-renew.py setup` again.
 
 ## Your account and your data
