@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lyrivo_core::accounts::Accounts;
-use lyrivo_core::arrange::stays;
+use lyrivo_core::arrange::{first_names, stays, together};
 use lyrivo_core::backend::{Reading, Snapshot, Who};
 use lyrivo_core::concerts::{self, Concert, Concerts, Near, Part, Seller, Tour};
 use lyrivo_core::downloads::{Download, State};
@@ -64,6 +64,11 @@ struct Listed<'a> {
     list: &'a Playlist,
     pinned: bool,
     stays: bool,
+    /// Those who share it: "Robin Hale and Sam Rivers"; and their first names.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    people: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    first_names: String,
 }
 
 #[derive(Serialize)]
@@ -233,13 +238,15 @@ struct Stage<'a> {
     follows: Option<usize>,
     done: usize,
     of: usize,
+    /// What to say where nothing is near.
+    nothing: String,
     #[serde(flatten)]
     read: Read<'a>,
 }
 
-impl<'a> From<&'a Concerts> for Stage<'a> {
-    fn from(c: &'a Concerts) -> Self {
-        Stage { followed: (&c.followed).into(), heard: (&c.heard).into(), others: (&c.others).into(), follows: c.follows, done: c.done, of: c.of, read: (&c.reading).into() }
+impl<'a> Stage<'a> {
+    fn new(c: &'a Concerts, near: Option<&Near>) -> Self {
+        Stage { nothing: near.map(|n| concerts::nothing_near(c, n)).unwrap_or_default(), followed: (&c.followed).into(), heard: (&c.heard).into(), others: (&c.others).into(), follows: c.follows, done: c.done, of: c.of, read: (&c.reading).into() }
     }
 }
 
@@ -466,8 +473,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
         };
         n.who = Some(Person { state, account, accounts: &new.accounts, adding: new.adding });
     }
-    if first || !same(&old.lists, &new.lists) || !same(&old.pinned, &new.pinned) || (old.no_default, &old.reading) != (new.no_default, &new.reading) {
-        let lists = new.lists.iter().map(|l| Listed { list: l, pinned: new.pinned.contains(&l.id), stays: stays(&l.id) }).collect();
+    if first || !same(&old.lists, &new.lists) || !same(&old.pinned, &new.pinned) || !same(&old.people, &new.people) || (old.no_default, &old.reading) != (new.no_default, &new.reading) {
+        let people = |l: &Playlist| new.people.get(&l.id).map(Vec::as_slice).unwrap_or_default();
+        let lists = new.lists.iter().map(|l| Listed { list: l, pinned: new.pinned.contains(&l.id), stays: stays(&l.id), people: together(people(l)), first_names: first_names(people(l)) }).collect();
         n.library = Some(Library { lists, no_default: new.no_default, read: (&new.reading).into() });
     }
     if first || !same_deck(&old.deck, &new.deck) || told.is_some_and(|t| t.moved(new.deck.clock.ms())) {
@@ -514,8 +522,8 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if !same(&old.comments, &new.comments) {
         n.comments = Some((&*new.comments).into());
     }
-    if !same(&old.concerts, &new.concerts) {
-        n.concerts = Some((&*new.concerts).into());
+    if !same(&old.concerts, &new.concerts) || !same_maybe(&old.near, &new.near) {
+        n.concerts = Some(Stage::new(&new.concerts, new.near.as_deref()));
     }
     if !same_maybe(&old.near, &new.near) {
         n.near = new.near.as_deref().map(Place::from);

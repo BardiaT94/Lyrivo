@@ -27,6 +27,8 @@ use crate::system::System;
 const WHOLE_AGAIN: u64 = 24 * 3600;
 /// Looking at a list again within this time asks YouTube nothing.
 const FRESH: Duration = Duration::from_secs(60);
+/// Stands for the library among the lists that were read; no list has this id.
+const LIBRARY: &str = "";
 const ACCOUNT: &str = "account";
 /// Covers on disk, in bytes together.
 const COVERS: u64 = 200 << 20;
@@ -41,6 +43,8 @@ pub enum Command {
     Switch(String),
     /// The library again, and what is open.
     Refresh,
+    /// The app is seen again: the library may have changed somewhere else meanwhile.
+    Seen,
     Open(String),
     Play(Order),
     Edit(Edit),
@@ -138,6 +142,8 @@ pub struct Snapshot {
     pub lists: Arc<Vec<Playlist>>,
     /// The playlists that are kept at the top, by their ids.
     pub pinned: Arc<Vec<String>>,
+    /// The names of those who share a playlist, by its id; only where there are several.
+    pub people: Arc<HashMap<String, Vec<String>>>,
     pub reading: Reading,
     pub songs: HashMap<String, Songs>,
     pub deck: Deck,
@@ -328,6 +334,7 @@ impl Worker {
                     Command::SignOut(id) => me.sign_out(&id).await,
                     Command::Switch(id) => me.switch(&id).await,
                     Command::Refresh => me.refresh().await,
+                    Command::Seen => me.seen().await,
                     Command::Open(id) => me.open(&id).await,
                     Command::Play(_) => {}
                     Command::Edit(e) => me.edit(e).await,
@@ -539,6 +546,35 @@ impl Worker {
         self.pages_ready().await;
     }
 
+    /// Reads the library again without a word, where the last time is a while ago or did not work.
+    async fn seen(&self) {
+        let fresh = lock(&self.read).get(LIBRARY).is_some_and(|at| at.elapsed() < FRESH);
+        if fresh || lock(&self.shown).reading == Reading::Yes || self.yt.session().is_none() || !lock(&self.busy).insert(LIBRARY.into()) {
+            return;
+        }
+        let turn = self.turn();
+        let answer = self.yt.library_playlists().await;
+        lock(&self.busy).remove(LIBRARY);
+        match answer {
+            _ if turn != self.turn() => {}
+            Ok(lists) => {
+                lock(&self.read).insert(LIBRARY.into(), std::time::Instant::now());
+                if lock(&self.shown).reading != Reading::No {
+                    self.change(|s| s.reading = Reading::No);
+                }
+                if lists == self.theirs() {
+                    return;
+                }
+                if let Err(e) = lock(&self.store).set_playlists(&lists) {
+                    log::warn!("the playlists are not kept: {e:#}");
+                }
+                self.show_lists(&lists);
+            }
+            // What is shown stays; nobody asked for this.
+            Err(e) => log::warn!("the playlists were not read again: {e:#}"),
+        }
+    }
+
     async fn library(&self) {
         let turn = self.turn();
         self.change(|s| s.reading = Reading::Yes);
@@ -552,6 +588,7 @@ impl Worker {
                     log::warn!("the playlists are not kept: {e:#}");
                 }
                 self.show_lists(&lists);
+                lock(&self.read).insert(LIBRARY.into(), std::time::Instant::now());
                 self.change(|s| s.reading = Reading::No);
             }
             Err(e) => {
@@ -600,11 +637,23 @@ impl Worker {
                 lock(&self.read).insert(id.to_owned(), std::time::Instant::now());
                 self.change(|s| s.songs.entry(id.to_owned()).or_default().reading = Reading::No);
                 self.songs_changed(id);
+                self.show_people();
             }
             Err(e) => {
                 log::warn!("a playlist was not read: {e:#}");
                 self.change(|s| s.songs.entry(id.to_owned()).or_default().reading = Reading::Failed(words(&e)));
             }
+        }
+    }
+
+    /// Who shares which playlist.
+    pub fn show_people(&self) {
+        let people = lock(&self.store).people().unwrap_or_else(|e| {
+            log::warn!("who shares the playlists is not known: {e:#}");
+            HashMap::new()
+        });
+        if *lock(&self.shown).people != people {
+            self.change(|s| s.people = people.into());
         }
     }
 

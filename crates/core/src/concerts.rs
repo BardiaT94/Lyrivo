@@ -26,18 +26,18 @@ const FOLLOWED_FOR: u64 = 6 * 3600;
 const TOUR_FOR: u64 = DAY;
 const NONE_FOR: u64 = 2 * DAY;
 /// The same for artists who are only looked at for what is near.
-const OTHERS_FOR: u64 = 5 * DAY;
+const OTHERS_FOR: u64 = 14 * DAY;
 /// What nobody asked about for this long goes.
-const KEPT_FOR: u64 = 14 * DAY;
+const KEPT_FOR: u64 = 45 * DAY;
 /// From one question to the next: many in one moment look like a robot's.
 const PAUSE: Duration = Duration::from_millis(1200);
 /// Artists asked about at one look at the page; the others wait for the next one.
 const AT_ONCE: usize = 40;
-const OTHERS_AT_ONCE: usize = 12;
+const OTHERS_AT_ONCE: usize = 60;
 /// How many artists count as those somebody hears most.
 const MOST_HEARD: usize = 15;
-/// Artists of the library, and those like the ones on tour, who are looked at for what is near.
-const OTHERS: usize = 60;
+/// Artists like those on tour who are looked at for what is near, beside all of the library's.
+const ALIKE: usize = 60;
 /// What may be chosen for "near", in miles.
 pub const FAR: [(Option<u32>, &str); 4] = [(Some(50), "50 miles"), (Some(100), "100 miles"), (Some(250), "250 miles"), (None, "Any")];
 
@@ -144,6 +144,9 @@ pub struct Concerts {
     /// So many artists were asked about, of so many.
     pub done: usize,
     pub of: usize,
+    /// For what is near, so many artists of the library were looked at lately, of so many.
+    pub looked: usize,
+    pub artists: usize,
 }
 
 /// The day of a concert. YouTube leaves the year out, and the day of the week tells it.
@@ -367,9 +370,14 @@ impl Worker {
         // Whoever was asked about longest ago, or never, comes first.
         ask.sort_by_key(|a| tours.get(a.key()).map_or(0, |t| t.asked));
         ask.truncate(AT_ONCE);
+        // Those of the library that were never looked at.
+        let mut names: HashSet<String> = HashSet::new();
         if self.near().at.is_some() {
-            let own = acts(library.into_iter().map(|t| (t, 1)), OTHERS);
-            let like = first.iter().filter_map(|a| tours.get(a.key())).flat_map(|t| t.similar.clone()).take(OTHERS).collect();
+            let own = acts(library.into_iter().map(|t| (t, 1)), usize::MAX);
+            let known = own.iter().filter(|a| tours.contains_key(a.key())).count();
+            self.change_concerts(|c| (c.looked, c.artists) = (known, own.len()));
+            names.extend(own.iter().filter(|a| !tours.contains_key(a.key())).map(|a| a.key().to_owned()));
+            let like = first.iter().filter_map(|a| tours.get(a.key())).flat_map(|t| t.similar.clone()).take(ALIKE).collect();
             let more = in_turn(own, like, &first).into_iter().filter(|a| stale(tours.get(a.key()), true, now()));
             ask.extend(more.take(OTHERS_AT_ONCE));
         }
@@ -393,6 +401,9 @@ impl Worker {
                 Ok(tour) => {
                     wrong = 0;
                     self.keep_tour(&tour);
+                    if names.remove(tour.act.key()) {
+                        self.change_concerts(|c| c.looked += 1);
+                    }
                     self.show_concerts();
                 }
                 // One artist can fail for a reason of their own; three in a row do not.
@@ -530,6 +541,16 @@ pub fn names(all: &[String], most: usize) -> String {
         ([one], 0) => one.clone(),
         ([rest @ .., last], 0) => format!("{} and {last}", rest.join(", ")),
         _ => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// What to say where nothing is near.
+pub fn nothing_near(c: &Concerts, near: &Near) -> String {
+    let within = near.miles.map(|m| format!(" within {m} miles")).unwrap_or_default();
+    match (c.looked, c.artists) {
+        (_, 0) => format!("Nothing{within} so far. The artists of the playlists you open here are looked up."),
+        (a, b) if a >= b => format!("Nothing{within} now. All {b} artists of your playlists were looked up, and artists like yours."),
+        (a, b) => format!("Nothing{within} so far. {a} of the {b} artists of your playlists were looked up. Come back later: each time, about {OTHERS_AT_ONCE} more are."),
     }
 }
 

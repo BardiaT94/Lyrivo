@@ -191,7 +191,7 @@ private fun SongSheet(song: Track, list: String?) = Column(Modifier.verticalScro
     }
     if (!playing) Item(Icons.Queue, "Play after this song") { done { Ask.after(song) } }
     Item(Icons.Add, "Add to a playlist") { ui.pick(song) }
-    Now.library.lists.find { it.own && it.id == list }?.let { l -> Item(Icons.TakeOut, "Take out of ${l.title}") { done { Ask.takeOut(song.id, l.id) } } }
+    Now.library.lists.find { it.adds && it.id == list && song.canGo }?.let { l -> Item(Icons.TakeOut, "Take out of ${l.title}") { done { Ask.takeOut(song.id, l.id) } } }
     song.artists.take(2).forEach { a -> Item(Icons.Artist, a.name, "Artist") { ui.artist(a) } }
     song.album?.let { a -> Item(Icons.Album, a.name, "Album") { ui.album(a) } }
     if (playing) Item(Icons.Moon, stopsIn(Now.deck)?.let { "Sleep timer, stops $it" } ?: "Sleep timer") { ui.sheet = Sheet.Sleep }
@@ -202,7 +202,7 @@ private fun SongSheet(song: Track, list: String?) = Column(Modifier.verticalScro
 private fun PickSheet(song: Track) = Column {
     val ui = LocalUi.current
     val look = look
-    val lists = Now.library.lists.filter { it.own }
+    val lists = Now.library.lists.filter { it.adds }
     val holding = Now.holding?.takeIf { it.song == song.id }?.lists.orEmpty()
     val default = Now.addList?.id
     var new by remember { mutableStateOf(false) }
@@ -240,8 +240,8 @@ private fun NewList(song: Track?) {
 @Composable
 private fun AddListSheet() = Column {
     val ui = LocalUi.current
-    val lists = Now.library.lists.filter { it.own }
-    SheetTitle("Default playlist", if (lists.isEmpty()) "You have no playlist of your own yet." else "One tap on Add puts songs there.")
+    val lists = Now.library.lists.filter { it.adds }
+    SheetTitle("Default playlist", if (lists.isEmpty()) "You have no playlist to put songs into yet." else "One tap on Add puts songs there.")
     Item(Icons.Add, "Ask each time", on = Now.library.noDefault) { Ask.addNowhere(); ui.sheet = null }
     LazyColumn(Modifier.weight(1f, false)) { items(lists, key = { it.id }) { l -> Item(Icons.Star, l.title, on = l.id == Now.addList?.id) { Ask.addHere(l.id); ui.sheet = null } } }
 }
@@ -260,7 +260,7 @@ private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrol
     // The default one is at the top as it is.
     if (default) Item(Icons.Starred, "No longer the default") { Ask.addNowhere(); ui.sheet = null }
     else {
-        if (l.own) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
+        if (l.adds) Item(Icons.Star, "Make it the default") { Ask.addHere(id); ui.sheet = null }
         Item(Icons.Pin, if (l.pinned) "Unpin" else "Pin to the top") { Ask.pin(id, !l.pinned); ui.sheet = null }
     }
     if (Now.downloads[id]?.canStop == true) Item(Icons.Tick, "Stop the download here") { Ask.stopDownload(id); ui.sheet = null }
@@ -291,8 +291,9 @@ private fun ShareSheet(song: Track) = Column(Modifier.verticalScroll(rememberScr
 /** How many songs a playlist has, as far as that is known, and how many are here. */
 fun songsOf(l: Playlist): String {
     val count = about(l.subtitle, Now.songs[l.id]?.takeIf { !it.reading && it.trouble == null }?.tracks?.size)
-    val d = Now.downloads[l.id] ?: return count
-    return if (d.state == "here") "$count, downloaded" else if (d.state == "enough") "$count, ${thousands(d.here)} downloaded" else "${thousands(d.here)} of ${thousands(d.all)} downloaded"
+    val d = Now.downloads[l.id]
+    val songs = if (d == null) count else if (d.state == "here") "$count, downloaded" else if (d.state == "enough") "$count, ${thousands(d.here)} downloaded" else "${thousands(d.here)} of ${thousands(d.all)} downloaded"
+    return if (l.firstNames.isEmpty()) songs else "$songs, ${l.firstNames}"
 }
 
 /** YouTube lets those with Premium keep songs for later. */

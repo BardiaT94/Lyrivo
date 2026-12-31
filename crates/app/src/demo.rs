@@ -500,6 +500,7 @@ impl Demo {
             subtitle: "24 songs".into(),
             cover: Some(format!("made-up:{}", id.len() % SONGS.len())),
             own: true,
+            adds: true,
         };
         let tracks: Vec<Track> = (0..24).map(song).collect();
         let songs = Songs { title: "Ours".into(), cover: None, total: Some(24), tracks: Arc::new(tracks), reading: Reading::No };
@@ -516,6 +517,7 @@ impl Demo {
                     .into(),
             },
             lists: vec![list("ours", "Ours"), list("quiet", "Quiet"), list("road", "For the road"), list("favorites", "Favorites"), Playlist { own: false, ..list("rain", "Coffee and Rain") }].into(),
+            people: Arc::new([("ours".to_owned(), vec!["Robin Hale".to_owned(), "Sam Rivers".into()])].into()),
             pinned: vec!["quiet".to_owned(), "road".into()].into(),
             room: Some(crate::keeping::Room { most_mb: 1_000, saver: false, songs: 84, bytes: 512_000_000, loaded: 33, loaded_bytes: 290_000_000, warn: true }),
             songs: [("rain".to_owned(), Songs { title: "Coffee and Rain".into(), ..songs.clone() }), ("ours".to_owned(), songs)].into(),

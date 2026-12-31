@@ -307,7 +307,7 @@ mod tests {
                 }
             }
         });
-        let list = |id: &str| vec![Playlist { id: id.into(), title: id.into(), own: true, ..Default::default() }];
+        let list = |id: &str| vec![Playlist { id: id.into(), title: id.into(), own: true, adds: true, ..Default::default() }];
         let lists = |w: &Worker| lock(&w.shown).lists.iter().map(|l| l.id.clone()).collect::<String>();
 
         for (id, name) in [("", "Sam"), ("2", "Robin")] {

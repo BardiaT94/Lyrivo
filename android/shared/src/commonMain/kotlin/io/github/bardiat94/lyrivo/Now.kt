@@ -43,10 +43,13 @@ data class Track(
     val added: Added = Added(),
 ) {
     val by get() = artists.joinToString(", ") { it.name }
+
+    /** Somebody else's song in a shared playlist stays there (`Track::can_go` in the engine). */
+    val canGo get() = setId != null || added.by == null
 }
 
-/** `pinned`: kept at the top. `stays`: YouTube's own, which cannot leave the library. */
-@Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false, val pinned: Boolean = false, val stays: Boolean = false)
+/** `adds`: takes songs, one's own or shared by somebody. `pinned`: kept at the top. `stays`: YouTube's own, which cannot leave the library. `people`: those who share it. */
+@Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false, val adds: Boolean = false, val pinned: Boolean = false, val stays: Boolean = false, val people: String = "", val firstNames: String = "")
 @Serializable data class Card(val kind: String, val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val song: Track? = null)
 @Serializable data class Shelf(val title: String, val cards: List<Card>)
 @Serializable data class Mix(val song: Track, val songs: List<Track>)
@@ -148,6 +151,7 @@ data class Concerts(
     val follows: Int? = null,
     val done: Int = 0,
     val of: Int = 0,
+    val nothing: String = "",
     val reading: Boolean = false,
     val trouble: String? = null,
 )
@@ -328,6 +332,8 @@ object Ask {
     fun signOut(id: String) = send("sign_out") { put("id", id) }
     fun switch(id: String) = send("switch") { put("id", id) }
     fun refresh() = send("refresh")
+    /** The app is seen again: the playlists may have changed somewhere else. */
+    fun seen() = send("seen")
     fun open(id: String) = send("open") { put("id", id) }
     fun home() = send("home")
     fun charts(code: String) = send("charts") { put("code", code) }

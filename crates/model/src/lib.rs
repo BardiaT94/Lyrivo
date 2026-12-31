@@ -44,7 +44,8 @@ pub struct Track {
     pub album: Option<Link>,
     pub duration_s: Option<u32>,
     pub cover: Option<String>,
-    /// The entry's own id in a playlist, which removing it needs.
+    /// The entry's own id in a playlist, which removing it needs. Without it the account may
+    /// not remove the song: somebody else put it into a shared playlist.
     pub set_id: Option<String>,
     #[serde(default)]
     pub added: Added,
@@ -57,6 +58,12 @@ impl Track {
     pub fn artist_names(&self) -> String {
         self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
     }
+
+    /// Whether the account may take it out of the playlist it is in. A song added here a moment
+    /// ago has no id yet, but nobody's name either.
+    pub fn can_go(&self) -> bool {
+        self.set_id.is_some() || self.added.by.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,9 +72,12 @@ pub struct Playlist {
     pub title: String,
     pub subtitle: String,
     pub cover: Option<String>,
-    /// The account's own, which it can change.
+    /// The account's own, which it can change and delete.
     #[serde(default)]
     pub own: bool,
+    /// The account can put songs into it: its own, and those others share with it.
+    #[serde(default)]
+    pub adds: bool,
 }
 
 /// What a card stands for.

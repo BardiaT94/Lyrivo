@@ -31,6 +31,8 @@ const YOUTUBE: &str = "https://www.youtube.com";
 /// Answers the cookie question of European connections before it is asked.
 const CONSENT: &str = "SOCS=CAI";
 const PAGES_AT_MOST: usize = 100;
+/// YouTube says which playlists take songs only when asked for a song. Any does.
+const ANY_SONG: &str = "dQw4w9WgXcQ";
 /// Where YouTube cuts off a file it wants a token for.
 const CUT: u64 = 1024 * 1024;
 
@@ -421,6 +423,17 @@ impl YouTube {
             }
             all.extend(more);
             next = after;
+        }
+        // A list somebody shares with the account looks like any other list of theirs. Only the
+        // answer to "Save to playlist" tells them apart.
+        if all.iter().any(|l| !l.own && l.id.starts_with("PL")) {
+            match self.call("playlist/get_add_to_playlist", json!({"videoIds": [ANY_SONG], "excludeWatchLater": true}), true).await {
+                Ok(v) => {
+                    let open = parse::open_to_songs(&v);
+                    all.iter_mut().filter(|l| l.id.starts_with("PL")).for_each(|l| l.adds |= open.contains(&l.id.as_str()));
+                }
+                Err(e) => log::warn!("which playlists are shared is not known: {e:#}"),
+            }
         }
         Ok(all)
     }

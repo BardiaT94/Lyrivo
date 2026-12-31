@@ -8,7 +8,8 @@ use player::{Media, Player, Source, State};
 use ytm::YouTube;
 
 const HELP: &str = "\
-probe login | logout | account | playlists   (the first account of the app)
+probe login | logout | account | playlists   (the first account of the app;
+--account ID: another one, by its id in the app's accounts.json, for every command)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
 probe rating SONG | lyrics SONG... | comments SONG
 probe concerts SONG ARTIST | followed
@@ -49,20 +50,25 @@ async fn run(args: &[String], start: Instant) -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--segments") {
         yt.prefer_segments();
     }
-    let before = if anonymous { None } else { login::load("")? };
+    // One word with the id in it would be taken for no option at all, and the first account asked.
+    anyhow::ensure!(!args.iter().any(|a| a.starts_with("--account") && a != "--account"), "--account and the id are two words");
+    let account: String = option(args, "--account")?.unwrap_or_default();
+    let before = if anonymous { None } else { login::load(&account)? };
+    // Without this a mistyped id would look like an account without anything in it.
+    anyhow::ensure!(anonymous || account.is_empty() || before.is_some(), "no account with the id {account} is signed in");
     yt.set_session(before.clone()).await;
-    let result = command(&yt, &words, args, agreed, start, dirs.cache_dir()).await;
+    let result = command(&yt, &words, args, &account, agreed, start, dirs.cache_dir()).await;
     // Google may have replaced cookies meanwhile, and wants the new ones next time.
     let after = yt.session();
     if words.first() != Some(&"logout")
         && let Some(session) = after.filter(|a| Some(a) != before.as_ref())
     {
-        login::save("", &session)?;
+        login::save(&account, &session)?;
     }
     result
 }
 
-async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: bool, start: Instant, cache: &std::path::Path) -> anyhow::Result<()> {
+async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], account: &str, agreed: bool, start: Instant, cache: &std::path::Path) -> anyhow::Result<()> {
     let consent = || agreed.then_some(()).ok_or_else(|| anyhow::anyhow!("this changes your account; add --yes to do it"));
     match words {
         ["login"] => {
@@ -71,7 +77,7 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
             println!("signed in");
         }
         ["logout"] => {
-            login::delete("")?;
+            login::delete(account)?;
             println!("signed out");
         }
         ["account"] => {
@@ -81,19 +87,20 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], agreed: boo
         ["playlists"] => {
             let t = Instant::now();
             let all = yt.library_playlists().await?;
-            all.iter().for_each(|p| println!("{} | {} | {}", p.id, p.title, p.subtitle));
+            all.iter().for_each(|p| println!("{} | {} | {} | {}", p.id, p.title, p.subtitle, if p.own { "own" } else if p.adds { "shared" } else { "theirs" }));
             println!("{} playlists in {:?}", all.len(), t.elapsed());
         }
         ["raw", endpoint, body] => {
             // For reading only: the commands that change the account have their own names.
-            anyhow::ensure!(["browse", "next", "search", "music/get_search_suggestions"].contains(endpoint), "not an endpoint that only reads");
+            anyhow::ensure!(["browse", "next", "search", "music/get_search_suggestions", "playlist/get_add_to_playlist"].contains(endpoint), "not an endpoint that only reads");
             println!("{}", yt.raw(endpoint, serde_json::from_str(body)?).await?);
         }
         ["playlist", id] => {
             let t = Instant::now();
             let (title, tracks) = yt.playlist(id).await?;
             print(&tracks);
-            println!("{title}: {} songs in {:?}", tracks.len(), t.elapsed());
+            let ours = tracks.iter().filter(|t| t.can_go()).count();
+            println!("{title}: {} songs in {:?}, {ours} can be taken out", tracks.len(), t.elapsed());
         }
         ["search", rest @ ..] if !rest.is_empty() => print(&yt.search_songs(&rest.join(" ")).await?),
         ["videos", rest @ ..] if !rest.is_empty() => print(&yt.search_videos(&rest.join(" ")).await?),

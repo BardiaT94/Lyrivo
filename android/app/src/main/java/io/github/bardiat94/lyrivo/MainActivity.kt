@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     override fun onRestart() {
         super.onRestart()
         DownloadService.seen()
+        Ask.seen()
         ui.arrived()
     }
 }

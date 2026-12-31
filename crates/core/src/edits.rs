@@ -225,8 +225,15 @@ impl Worker {
     fn take_out(self: &Arc<Self>, list: &str, song: &str, offer: bool) {
         let tracks = lock(&self.shown).songs.get(list).map(|s| s.tracks.clone());
         let tracks = tracks.or_else(|| Some(Arc::new(lock(&self.store).playlist(list).ok()??.tracks)));
-        let found = tracks.and_then(|t| Some((t.iter().position(|t| t.id == song)?, t.iter().find(|t| t.id == song)?.clone())));
-        let Some((at, track)) = found else { return };
+        let Some(tracks) = tracks else { return };
+        // It can be in a shared list twice, once from somebody else.
+        let Some(at) = tracks.iter().position(|t| t.id == song && t.can_go()) else {
+            if tracks.iter().any(|t| t.id == song) {
+                self.say(format!("Only the person who added it can take it out of {}", self.title(list)), None);
+            }
+            return;
+        };
+        let track = tracks[at].clone();
         let number = self.number();
         lock(&self.going).push(Going { number, list: list.into(), song: track.clone(), at });
         self.change_list(list, -1, |t| {
@@ -301,7 +308,7 @@ impl Worker {
         }
         match self.yt.create_playlist(title).await {
             Ok(id) => {
-                let list = Playlist { id: id.clone(), title: title.into(), subtitle: "0 tracks".into(), cover: None, own: true };
+                let list = Playlist { id: id.clone(), title: title.into(), subtitle: "0 tracks".into(), cover: None, own: true, adds: true };
                 let songs = Songs { title: title.into(), total: Some(0), ..Default::default() };
                 // After Liked Music, where YouTube puts it too.
                 let mut lists = self.theirs();
@@ -419,7 +426,7 @@ mod tests {
         let folders = Folders { cache: dir.join("cache"), data: dir.join("data"), config: dir.join("config") };
         let w = Worker::new(&folders, Default::default(), crate::deck::line().0, Arc::new(Memory::default())).unwrap();
         let song = |id: &str| Track { id: id.into(), title: id.into(), set_id: Some(format!("s-{id}")), ..Default::default() };
-        let list = Playlist { id: "L".into(), title: "Ours".into(), own: true, ..Default::default() };
+        let list = Playlist { id: "L".into(), title: "Ours".into(), own: true, adds: true, ..Default::default() };
         let kept = Kept { title: "Ours".into(), tracks: ["a", "b", "c"].map(song).into(), read_at: 1, said: Some(4) };
         {
             let mut store = lock(&w.store);
@@ -479,6 +486,24 @@ mod tests {
         let song = Track { id: "a".into(), ..Default::default() };
         w.edit(Edit::Rate(song, Rating::Like)).await;
         assert_eq!(lock(&w.shown).ratings.get("a"), Some(&Rating::None));
+        // Windows keeps the folder while the library in it is still open.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_song_somebody_else_added_stays_in_a_shared_list() {
+        let (w, dir) = worker("shared");
+        let by = |id: &str| Added { at: None, by: Some(Arc::new(model::Person { id: id.into(), name: id.into(), picture: None })) };
+        let theirs = Track { id: "a".into(), title: "a".into(), added: by("Sam"), ..Default::default() };
+        let mine = Track { set_id: Some("s-a".into()), added: by("Robin"), ..theirs.clone() };
+        let keep = |tracks| lock(&w.store).set_playlist("L", &Kept { title: "Ours".into(), tracks, read_at: 1, said: None }).unwrap();
+        keep(vec![theirs.clone()]);
+        w.edit(Edit::TakeOut { list: "L".into(), song: "a".into() }).await;
+        assert_eq!((songs(&w).0.as_str(), news(&w).undo), ("a", None));
+        assert_eq!(news(&w).text, "Only the person who added it can take it out of Ours");
+        keep(vec![theirs.clone(), mine]);
+        w.edit(Edit::TakeOut { list: "L".into(), song: "a".into() }).await;
+        assert_eq!(lock(&w.store).playlist("L").unwrap().unwrap().tracks, [theirs]);
         // Windows keeps the folder while the library in it is still open.
         let _ = std::fs::remove_dir_all(dir);
     }

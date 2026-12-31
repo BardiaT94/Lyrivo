@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 pub use covers::Covers;
 
 /// One step for each version, in order. Never change one that was released: add another.
-const STEPS: [&str; 5] = ["
+const STEPS: [&str; 6] = ["
 CREATE TABLE song (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL, album TEXT, seconds INTEGER, cover TEXT
 ) WITHOUT ROWID;
@@ -57,6 +57,9 @@ UPDATE playlist SET read_at = 0 WHERE read_at IS NOT NULL;
 ", "
 -- `words` stands for the lyrics it was made from: with others it is of no use
 CREATE TABLE translation (song TEXT NOT NULL, lang TEXT NOT NULL, words INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (song, lang)) WITHOUT ROWID;
+", "
+ALTER TABLE playlist ADD COLUMN adds INTEGER NOT NULL DEFAULT 0;
+UPDATE playlist SET adds = own;
 "];
 
 pub struct Store {
@@ -118,8 +121,8 @@ impl Store {
 
     /// The library's playlists, in YouTube's order.
     pub fn playlists(&self) -> anyhow::Result<Vec<Playlist>> {
-        let mut q = self.db.prepare_cached("SELECT id, title, subtitle, cover, own FROM playlist WHERE place IS NOT NULL ORDER BY place")?;
-        let rows = q.query_map([], |r| Ok(Playlist { id: r.get(0)?, title: r.get(1)?, subtitle: r.get(2)?, cover: r.get(3)?, own: r.get(4)? }))?;
+        let mut q = self.db.prepare_cached("SELECT id, title, subtitle, cover, own, adds FROM playlist WHERE place IS NOT NULL ORDER BY place")?;
+        let rows = q.query_map([], |r| Ok(Playlist { id: r.get(0)?, title: r.get(1)?, subtitle: r.get(2)?, cover: r.get(3)?, own: r.get(4)?, adds: r.get(5)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -130,11 +133,11 @@ impl Store {
         t.execute("UPDATE playlist SET place = NULL", [])?;
         {
             let mut q = t.prepare_cached(
-                "INSERT INTO playlist (id, title, subtitle, cover, place, own) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET title = ?2, subtitle = ?3, cover = ?4, place = ?5, own = ?6",
+                "INSERT INTO playlist (id, title, subtitle, cover, place, own, adds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET title = ?2, subtitle = ?3, cover = ?4, place = ?5, own = ?6, adds = ?7",
             )?;
             for (k, p) in all.iter().enumerate() {
-                q.execute(params![p.id, p.title, p.subtitle, p.cover, k, p.own])?;
+                q.execute(params![p.id, p.title, p.subtitle, p.cover, k, p.own, p.adds])?;
             }
         }
         t.execute("DELETE FROM entry WHERE playlist IN (SELECT id FROM playlist WHERE place IS NULL)", [])?;
@@ -200,6 +203,18 @@ impl Store {
         t.execute("DELETE FROM song WHERE id NOT IN (SELECT song FROM entry) AND id NOT IN (SELECT song FROM play)", [])?;
         t.commit()?;
         Ok(())
+    }
+
+    /// Who put songs into each playlist that several people share, whoever added most first.
+    pub fn people(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        let mut q = self.db.prepare_cached("SELECT e.playlist, p.name FROM entry e JOIN person p ON p.id = e.added_by GROUP BY e.playlist, p.id ORDER BY count(*) DESC, p.name")?;
+        let mut all: HashMap<String, Vec<String>> = HashMap::new();
+        for row in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (list, name) = row?;
+            all.entry(list).or_default().push(name);
+        }
+        all.retain(|_, people| people.len() > 1);
+        Ok(all)
     }
 
     /// The kept playlists a song is in.
@@ -389,7 +404,7 @@ mod tests {
     }
 
     fn list(id: &str) -> Playlist {
-        Playlist { id: id.into(), title: format!("List {id}"), subtitle: "3 songs".into(), cover: None, own: id == "one" }
+        Playlist { id: id.into(), title: format!("List {id}"), subtitle: "3 songs".into(), cover: None, own: id == "one", adds: true }
     }
 
     #[test]
@@ -409,6 +424,16 @@ mod tests {
         assert_eq!(s.playlists().unwrap().len(), 1);
         s.set_playlists(&[]).unwrap();
         assert!(s.playlist("one").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shared_playlist_knows_its_people() {
+        let mut s = Store::in_memory().unwrap();
+        let by = |id: &str, who: &str| Track { added: Added { at: None, by: Some(Arc::new(Person { id: who.into(), name: format!("{who} Vale"), picture: None })) }, ..song(id) };
+        let keep = |s: &mut Store, id: &str, tracks| s.set_playlist(id, &Kept { title: id.into(), tracks, read_at: 1, said: None }).unwrap();
+        keep(&mut s, "ours", vec![by("a", "Sam"), by("b", "Robin"), by("c", "Robin"), Track { added: Added::default(), ..song("d") }]);
+        keep(&mut s, "mine", vec![by("a", "Robin")]);
+        assert_eq!(s.people().unwrap(), HashMap::from([("ours".to_owned(), vec!["Robin Vale".to_owned(), "Sam Vale".into()])]));
     }
 
     #[test]

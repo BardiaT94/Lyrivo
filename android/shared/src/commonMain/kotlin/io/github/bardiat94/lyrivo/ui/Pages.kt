@@ -183,7 +183,7 @@ private fun HomePage(room: PaddingValues) {
     val charts = Now.charts
     val who = Now.who
     val song = Now.deck.song
-    val own = Now.library.lists.filter { it.own }.take(10)
+    val own = Now.library.lists.filter { it.adds }.take(10)
     val pick = who.state == "someone" && Now.addList == null && !Now.library.noDefault && own.isNotEmpty()
     Scroll(room) { side ->
         part(side, "top") {
@@ -462,7 +462,10 @@ private fun ListPage(id: String, room: PaddingValues) {
     Scroll(room) { side ->
         part(side, "back") { Back { if (list != null) Round(Icons.More, "More") { ui.sheet = Sheet.List(id) } } }
         part(side, "head") {
-            Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, { Words(if (default && here > 0) "$count. Add puts songs here." else count, body(), look.sub) }) {
+            Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, {
+                list?.people?.takeIf { it.isNotEmpty() }?.let { Words(it, semi(), look.sub) }
+                Words(if (default && here > 0) "$count. Add puts songs here." else count, body(), look.sub)
+            }) {
                 if (here > 0) {
                     Pill(Icons.Play, "Play", filled = true) { Ask.play(From.list(id), 0) }
                     Pill(Icons.Shuffle, "Shuffle") { Ask.play(From.list(id), null) }

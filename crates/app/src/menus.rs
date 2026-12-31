@@ -152,8 +152,8 @@ impl App {
         }
     }
 
-    fn own_lists(&self) -> Vec<model::Playlist> {
-        self.now.lists.iter().filter(|l| l.own).cloned().collect()
+    fn open_lists(&self) -> Vec<model::Playlist> {
+        self.now.lists.iter().filter(|l| l.adds).cloned().collect()
     }
 
     fn menu_size(&self, what: &Menu, all: Rect) -> egui::Vec2 {
@@ -162,7 +162,7 @@ impl App {
             Menu::Details(song) => return vec2(320.0, 2.0 * PAD + 46.0 + self.details(song).len() as f32 * 24.0),
             Menu::Song { song, list, bar } => {
                 let playing = self.now.deck.song.as_ref().is_some_and(|s| s.id == song.id);
-                let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.own && p.id == *l));
+                let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.adds && p.id == *l) && song.can_go());
                 TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
             }
             Menu::List(id) => self.list_items(id).iter().map(|i| if i.2 == ListItem::Rule { RULE } else { ITEM }).sum(),
@@ -174,7 +174,7 @@ impl App {
             Menu::Keep => 40.0 + CHOICES.len() as f32 * ITEM,
             Menu::Tickets(all) => 40.0 + all.len() as f32 * ITEM,
             Menu::Forget => 56.0 + 2.0 * ITEM,
-            Menu::AddList => 56.0 + ITEM + (self.own_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
+            Menu::AddList => 56.0 + ITEM + (self.open_lists().len().max(1) as f32 * LIST).min(all.height() * 0.6),
             Menu::Language => {
                 let large = if self.now.deck.translation.is_some() { LARGE } else { 0.0 };
                 return vec2(318.0, ORIGINAL + large + TRANSLATE + (all.height() * 0.5).min(ITEM * 8.5) + 2.0 * PAD);
@@ -182,7 +182,7 @@ impl App {
             Menu::Countries => 48.0 + 8.0 + (all.height() * 0.6).min(420.0),
             Menu::Pick(_) => {
                 let most = all.height() * 0.72 - 130.0;
-                56.0 + (self.own_lists().len() as f32 * LIST).min(most) + RULE + LIST
+                56.0 + (self.open_lists().len() as f32 * LIST).min(most) + RULE + LIST
             }
         };
         vec2(290.0, height + 2.0 * PAD)
@@ -319,7 +319,7 @@ impl App {
             self.open_menu(Menu::Pick(song.clone()), anchor);
             return true;
         }
-        if let Some(l) = list.and_then(|l| self.now.lists.iter().find(|p| p.own && p.id == l)).cloned()
+        if let Some(l) = list.and_then(|l| self.now.lists.iter().find(|p| p.adds && p.id == l && song.can_go())).cloned()
             && self.item(ui, c.take(ITEM), icons::TAKE_OUT, &format!("Take out of {}", l.title))
         {
             self.edit(Edit::TakeOut { list: l.id, song: song.id.clone() });
@@ -394,7 +394,7 @@ impl App {
         let mut all = vec![(icons::PLAY, "Play", ListItem::Play)];
         // The default one is at the top as it is.
         if self.now.add_list.as_ref().is_none_or(|a| a.id != id) {
-            if l.own {
+            if l.adds {
                 all.push((icons::STAR, "Make it the default", ListItem::Default));
             }
             let pinned = self.now.pinned.contains(&l.id);
@@ -560,7 +560,7 @@ impl App {
         let note = "One click on Add goes to the star.";
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
         let mut keep = true;
-        let lists = self.own_lists();
+        let lists = self.open_lists();
         let rows = c.take(r.bottom() - PAD - LIST - RULE - c.at.y);
         let holding = self.now.holding.clone().filter(|h| h.0 == song.id).map(|h| h.1).unwrap_or_default();
         let add = self.now.add_list.as_ref().map(|a| a.id.clone());
@@ -720,8 +720,8 @@ impl App {
         let mut c = Column { at: r.min + vec2(PAD, PAD), width: r.width() - 2.0 * PAD };
         let head = c.take(56.0);
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 16.0), head.width() - 24.0, "Default playlist", fonts::semi(15.0), look.text);
-        let lists = self.own_lists();
-        let note = if lists.is_empty() { "You have no playlist of your own yet." } else { "One click on Add puts songs there." };
+        let lists = self.open_lists();
+        let note = if lists.is_empty() { "You have no playlist to put songs into yet." } else { "One click on Add puts songs there." };
         kit::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 37.0), head.width() - 24.0, note, fonts::body(13.0), look.sub);
         if self.one_of(ui, c.take(ITEM), "Ask each time", self.now.no_default) {
             self.edit(Edit::AddNowhere);

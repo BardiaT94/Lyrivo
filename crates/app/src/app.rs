@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Align2, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use lyrivo_core::arrange::{first_names, together};
 use lyrivo_core::concerts::FAR;
 use lyrivo_core::downloads::State;
 use lyrivo_core::light::{self, Light, toward};
@@ -457,6 +458,10 @@ impl App {
                     Some(d) => format!("{} of {} downloaded", kit::thousands(d.here), kit::thousands(d.all)),
                     None => count,
                 };
+                let count = match self.now.people.get(&l.id) {
+                    Some(people) => format!("{count}, {}", first_names(people)),
+                    None => count,
+                };
                 kit::line(ui.painter(), pos2(x, r.top() + 34.0), w, &count, fonts::body(12.5), look.sub);
                 kit::focus(ui, &look, &press, 14.0);
                 if press.clicked() {
@@ -678,6 +683,10 @@ impl App {
             }
             _ if here == 1 => "1 song".to_owned(),
             _ => format!("{} songs", kit::thousands(here)),
+        };
+        let count = match self.now.people.get(id) {
+            Some(people) => format!("{}  •  {count}", together(people)),
+            None => count,
         };
         kit::line(ui.painter(), pos2(x, under), room, &count, fonts::body(14.0), look.sub);
 

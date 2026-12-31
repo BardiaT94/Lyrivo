@@ -707,7 +707,7 @@ private fun TvSheet(sheet: Sheet) {
         delay(80)
         runCatching { first.requestFocus() }
     }
-    val lists = Now.library.lists.filter { it.own }
+    val lists = Now.library.lists.filter { it.adds }
     val (title, choices) = when (sheet) {
         is Sheet.Pick -> "Add to" to lists.map { l -> Pick(l.title, Now.holding?.takeIf { it.song == sheet.song.id }?.lists?.contains(l.id) == true) { if (Now.addList == null && !Now.library.noDefault) Ask.addHere(l.id); Ask.add(sheet.song, l.id) } }
         is Sheet.List -> {
@@ -716,7 +716,7 @@ private fun TvSheet(sheet: Sheet) {
                 add(Pick("Play", false) { Ask.play(Card("playlist", l.id, l.title)); ui.playerOpen = true })
                 if (l.id == Now.addList?.id) add(Pick("No longer the default", false) { Ask.addNowhere() })
                 else {
-                    if (l.own) add(Pick("Make it the default", false) { Ask.addHere(l.id) })
+                    if (l.adds) add(Pick("Make it the default", false) { Ask.addHere(l.id) })
                     add(Pick(if (l.pinned) "Unpin" else "Pin to the top", false) { Ask.pin(l.id, !l.pinned) })
                 }
                 Now.place(l)?.takeIf { it.second > 1 }?.let { (at, count) ->
@@ -749,7 +749,7 @@ private fun TvSheet(sheet: Sheet) {
         Column(fresh.width(400.dp).fillMaxHeight().background(look.base).padding(start = 26.dp, end = EDGE, top = TOP)) {
             Words(title, bold(28f), modifier = Modifier.padding(bottom = 12.dp))
             if (sheet is Sheet.DeleteList) Words("${sheet.list.title}, ${songsOf(sheet.list)}. ${deleting(sheet.list).second}", body(18f), look.sub, Modifier.padding(bottom = 10.dp))
-            if (choices.isEmpty()) Words("You have no playlist of your own yet.", body(18f), look.sub, Modifier.focusRequester(first).focusable())
+            if (choices.isEmpty()) Words("You have no playlist to put songs into yet.", body(18f), look.sub, Modifier.focusRequester(first).focusable())
             LazyColumn(Modifier.focusProperties { onExit = { cancelFocusChange() } }.focusGroup(), contentPadding = PaddingValues(vertical = 8.dp)) {
                 itemsIndexed(choices) { k, c ->
                     Row(

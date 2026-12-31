@@ -68,7 +68,7 @@ def demo(args):
     tracks = [track(k, True) for k in range(60)]
     return {
         "who": {"state": "someone", "account": account, "accounts": {"now": "", "all": [{"id": "", "account": account}, {"id": "2", "account": {"name": "Robin", "premium": False}}]}, "adding": False},
-        "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": k < 4, "pinned": k in (1, 2)} for k, (i, t, n) in enumerate(lists)], "reading": False},
+        "library": {"lists": [{"id": i, "title": t, "subtitle": f"Sam • {n:,} tracks", "cover": cover(k + 2), "own": k < 4, "adds": k < 4, "pinned": k in (1, 2), "people": "Sam Rivers and Robin Hale" if k == 0 else "", "first_names": "Sam and Robin" if k == 0 else ""} for k, (i, t, n) in enumerate(lists)], "reading": False},
         "deck": {"song": track(song), "list": "L0", "going": "yes" if "playing" in args else "not", "ms": ms, "length_ms": SONGS[song][3] * 1000, "shuffled": False, "repeat": "off", "volume": 1.0, "lyrics_read": True, "translating": "de" if "translating" in args else None, "untranslated": "de" if "untranslated" in args else None},
         "lyrics": None if "nolyrics" in args else {"timed": True, "from": "youtube", "lines": [{"start_ms": a * 1000, "end_ms": (a + d) * 1000, "text": t, "verse": k % 4 == 0} for k, (a, t, d) in enumerate(lines)]},
         "translation": {"lang": opts["translate"], "from": "en", "lines": TRANSLATED[opts["translate"]]} if opts.get("translate") in TRANSLATED else None,
@@ -84,7 +84,7 @@ def demo(args):
             {"id": "d", "by": "@longwayhome", "face": cover(6), "when": "1 year ago", "text": "I heard this for the first time on a night bus, somewhere between two towns I never learned the names of. The driver had the radio on low and nobody was talking.\n\n" * 3, "likes": "215"},
             {"id": "e", "by": "@kiko", "face": cover(4), "when": "5 days ago", "text": "🍒😍🍒"}],
             "answers": {"a": {"more": True, "reading": False, "all": [{"id": "f", "by": "@harbor", "face": cover(5), "when": "1 year ago", "text": "@tidewatcher and then the ink runs blue", "likes": "12"}, {"id": "g", "by": "@noravale", "face": cover(0), "artist": True, "when": "1 year ago", "text": "That one is true, by the way", "likes": "340"}]}}},
-        "concerts": {"followed": {"tours": [tour(0, 4), tour(2, 1)], "quiet": "Tall Pines"}, "heard": {"tours": [tour(3, 21)], "quiet": "Hana Reed, Mira Sol and 5 more"}, "others": {"tours": [tour(4, 1)], "quiet": ""}, "follows": 3, "done": 0, "of": 0, "reading": False},
+        "concerts": {"followed": {"tours": [tour(0, 4), tour(2, 1)], "quiet": "Tall Pines"}, "heard": {"tours": [tour(3, 21)], "quiet": "Hana Reed, Mira Sol and 5 more"}, "others": {"tours": [tour(4, 1)], "quiet": ""}, "follows": 3, "done": 0, "of": 0, "nothing": "", "reading": False},
         "near": {"place": "Tampa, FL", "miles": 100, "choices": [{"miles": 50, "name": "50 miles"}, {"miles": 100, "name": "100 miles"}, {"miles": 250, "name": "250 miles"}, {"miles": None, "name": "Any"}]},
         "tours": {"UCNora Vale": tour(0, 4)},
         "home": {"loved": [{"song": track(k), "songs": [track(k), track(k + 2), track(k + 5), track(k + 3)]} for k in (3, 2, 8)], "recent": [track(k) for k in (0, 9, 2, 1, 4, 5, 7)], "albums": [card("album", k) for k in range(6)], "shelves": [{"title": "Mixed for you", "cards": [card("playlist", k) for k in range(6)]}, {"title": "Artists like these", "cards": [card("artist", k) for k in range(6)]}], "reading": False},

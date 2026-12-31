@@ -125,7 +125,7 @@ impl App {
     /// Signed in, but Add does not know yet where to put songs.
     fn first_list(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
         const MOST: usize = 10;
-        let own: Vec<_> = self.now.lists.iter().filter(|l| l.own).take(MOST).cloned().collect();
+        let own: Vec<_> = self.now.lists.iter().filter(|l| l.adds).take(MOST).cloned().collect();
         if self.now.add_list.is_some() || self.now.no_default || own.is_empty() {
             return at.y;
         }

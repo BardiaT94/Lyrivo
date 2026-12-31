@@ -66,7 +66,7 @@ fun ConcertsPage(room: PaddingValues) {
         part(side, "head others") { Heading(if (near.place.isEmpty()) "More near you" else "More near ${near.place}", if (near.place.isEmpty()) "Choose" else "Change", Icons.Place) { ui.sheet = Sheet.Near } }
         when {
             near.place.isEmpty() -> part(side, "nowhere") { Note("Say where you are, and other artists who play near you come here. It stays on this phone.") }
-            all.others.tours.isEmpty() -> part(side, "nothing near") { Note("Nothing${near.miles?.let { " within $it miles" }.orEmpty()} so far. Each time you look here, a few more artists of your playlists and artists like yours are looked up.") }
+            all.others.tours.isEmpty() -> part(side, "nothing near") { Note(all.nothing) }
             else -> tours(side, "others", all.others, columns)
         }
     }

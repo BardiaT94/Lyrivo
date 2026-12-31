@@ -482,6 +482,11 @@ impl ApplicationHandler<Wake> for Runner {
                 self.covered = *covered;
                 self.redraw_soon();
             }
+            WindowEvent::Focused(true) => {
+                if let Some(a) = &self.app {
+                    a.ask(crate::backend::Command::Seen);
+                }
+            }
             _ => {}
         }
         let Some(p) = self.parts.as_mut() else { return };

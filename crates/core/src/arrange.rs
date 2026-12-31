@@ -98,6 +98,20 @@ pub fn stays(list: &str) -> bool {
     ["LM", "SE", "RDPN"].contains(&list)
 }
 
+/// Names as people say them: "Robin and Sam", "Robin, Sam and Kim".
+pub fn together(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The same with first names only, for a narrow place.
+pub fn first_names(names: &[String]) -> String {
+    together(&names.iter().map(|n| n.split_whitespace().next().unwrap_or(n).to_owned()).collect::<Vec<_>>())
+}
+
 impl Worker {
     fn arranged(&self) -> Arranged {
         lock(&self.store).note(ARRANGED).ok().flatten().unwrap_or_default()
@@ -111,6 +125,7 @@ impl Worker {
         let none = default.as_deref() == Some("");
         self.change(|s| (s.lists, s.pinned, s.no_default) = (lists.into(), arranged.pinned.into(), none));
         self.show_add_list();
+        self.show_people();
     }
 
     /// Changes the order here; nobody else hears of it.

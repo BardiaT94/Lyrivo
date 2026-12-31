@@ -81,7 +81,8 @@ pub(crate) fn row(r: &Value) -> Option<Track> {
         id: id.to_owned(),
         title: text(first)?,
         cover: cover(&r["thumbnail"]["musicThumbnailRenderer"]),
-        set_id: data["playlistSetVideoId"].as_str().map(str::to_owned),
+        // The id is there in any case; the menu offers to remove the song only where that is allowed.
+        set_id: data["playlistSetVideoId"].as_str().filter(|_| !find_all(&r["menu"], "playlistEditEndpoint").is_empty()).map(str::to_owned),
         added: added(r),
         rating: rating(&r["menu"], id),
         duration_s: text(&r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]).as_deref().and_then(duration),
@@ -267,12 +268,14 @@ fn cards(items: &[Value]) -> Vec<Playlist> {
         .filter_map(|r| {
             // "New playlist" is a card too, but opens nothing.
             let id = r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?;
+            let own = !find_all(&r["menu"], "playlistEditorEndpoint").is_empty();
             Some(Playlist {
                 id: id.strip_prefix("VL").unwrap_or(id).to_owned(),
                 title: text(&r["title"])?,
                 subtitle: text(&r["subtitle"]).unwrap_or_default(),
                 cover: cover(&r["thumbnailRenderer"]["musicThumbnailRenderer"]),
-                own: !find_all(&r["menu"], "playlistEditorEndpoint").is_empty(),
+                own,
+                adds: own,
             })
         })
         .collect()
@@ -286,6 +289,11 @@ pub(crate) fn library(v: &Value) -> (Vec<Playlist>, Option<String>) {
     let tab = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"];
     let grids: Vec<&Value> = arr(&tab["sectionListRenderer"]["contents"]).iter().flat_map(|s| find_all(s, "gridRenderer")).collect();
     (grids.iter().flat_map(|g| cards(arr(&g["items"]))).collect(), grids.iter().find_map(|g| next_of(g)))
+}
+
+/// The playlists YouTube offers under "Save to playlist", by id: the account can put songs into them.
+pub(crate) fn open_to_songs(v: &Value) -> Vec<&str> {
+    find_all(v, "playlistAddToOptionRenderer").iter().filter_map(|o| o["playlistId"].as_str()).map(|id| id.strip_prefix("VL").unwrap_or(id)).collect()
 }
 
 /// Whether YouTube took the request as signed out.
@@ -338,6 +346,7 @@ mod tests {
         let col = |runs: Value| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
         json!({"musicResponsiveListItemRenderer": {
             "playlistItemData": {"videoId": "vid1", "playlistSetVideoId": "SET1"},
+            "menu": {"menuRenderer": {"items": [{"menuServiceItemRenderer": {"serviceEndpoint": {"playlistEditEndpoint": {"actions": [{"action": "ACTION_REMOVE_VIDEO"}]}}}}]}},
             "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "small", "width": 60}, {"url": "big", "width": 120}]}}},
             "flexColumns": [
                 col(json!([{"text": "Song one"}])),
@@ -418,7 +427,19 @@ mod tests {
             {"gridRenderer": {"items": [new, card], "continuations": [{"nextContinuationData": {"continuation": "T"}}]}}]}}}}]}}});
         let (lists, token) = library(&v);
         assert_eq!((lists.len(), lists[0].id.as_str(), lists[0].title.as_str(), token.as_deref()), (1, "PL1", "Road", Some("T")));
-        assert!(lists[0].own);
+        assert!(lists[0].own && lists[0].adds);
+    }
+
+    #[test]
+    fn a_shared_playlist_takes_songs_and_gives_back_only_ones_own() {
+        let v = json!({"contents": [{"addToPlaylistRenderer": {"playlists": [{"playlistAddToOptionRenderer": {"playlistId": "LM"}}, {"playlistAddToOptionRenderer": {"playlistId": "PL1"}}]}}]});
+        assert_eq!(open_to_songs(&v), ["LM", "PL1"]);
+        let mut theirs = song_row();
+        let r = &mut theirs["musicResponsiveListItemRenderer"];
+        r["menu"] = json!({});
+        r["contributorsAvatars"] = json!({"avatarStackViewModel": {"avatars": [{"avatarViewModel": {"accessibilityText": "Sam"}}]}});
+        assert!(!row(r).unwrap().can_go());
+        assert!(row(&song_row()["musicResponsiveListItemRenderer"]).unwrap().can_go());
     }
 
     #[test]

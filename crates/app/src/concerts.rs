@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Ui, pos2, vec2};
-use lyrivo_core::concerts::{Concert, FAR, Near, Part, Tour, distance, names, summary};
+use lyrivo_core::concerts::{Concert, Near, Part, Tour, distance, names, nothing_near, summary};
 use model::Link;
 
 use crate::app::{App, Page, title};
@@ -72,9 +72,7 @@ impl App {
         if near.place.is_empty() {
             self.note(ui, pos2(at.x, y), width, "Say in Settings where you are, and other artists who play near you come here. It stays on this computer.")
         } else if all.others.tours.is_empty() {
-            let far = FAR.iter().find(|f| f.0 == near.miles).map_or("", |f| f.1);
-            let within = if near.miles.is_some() { format!(" within {far}") } else { String::new() };
-            self.note(ui, pos2(at.x, y), width, &format!("Nothing{within} so far. Each time you look here, a few more artists of your playlists and artists like yours are looked up."))
+            self.note(ui, pos2(at.x, y), width, &nothing_near(&all, &near))
         } else {
             self.part(ui, pos2(at.x, y), width, "others", &all.others)
         }
