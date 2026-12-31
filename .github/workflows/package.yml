@@ -29,7 +29,7 @@ jobs:
           d=lyrivo-linux-x86_64
           mkdir -p "$d/icons"
           cp target/release/lyrivo target/release/lyrivo-sign-in packaging/linux/* LICENSE THIRD-PARTY-NOTICES.md "$d/"
-          cp crates/app/assets/icon/*.png "$d/icons/"
+          cp crates/app/assets/icon/*.png crates/app/assets/icon/lyrivo-symbolic.svg "$d/icons/"
           tar czf "$d.tar.gz" "$d"
       - name: Install it and take it away
         run: |

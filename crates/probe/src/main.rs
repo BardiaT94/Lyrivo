@@ -11,8 +11,9 @@ const HELP: &str = "\
 probe login | logout | account | playlists   (the first account of the app;
 --account ID: another one, by its id in the app's accounts.json, for every command)
 probe playlist ID | search WORDS | videos WORDS | mix SONG
-probe rating SONG | lyrics SONG... | comments SONG
-probe concerts SONG ARTIST | followed
+probe rating SONG | lyrics SONG... | comments SONG | video SONG
+probe translate SONG LANGUAGE            its lyrics as the app translates them (fa, es ...)
+probe concerts SONG ARTIST | followed | releases | about WORDS
 probe stream SONG...                    the audio on offer, with times
 (--segments: as where YouTube cuts files off; --anonymous: without your account;
 --little: to save data)
@@ -21,7 +22,8 @@ probe file PATH...                       plays a .webm or .m4a, or .aac segments
 probe solver                            does the solver work on today's player script
 These change your account and need --yes:
 probe new-playlist NAME --yes | add PLAYLIST SONG --yes | remove PLAYLIST SONG --yes
-probe delete-playlist ID --yes          only an empty one";
+probe delete-playlist ID --yes          only an empty one
+probe follow CHANNEL --yes | unfollow CHANNEL --yes";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,6 +131,35 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], account: &s
             let all = yt.followed().await?;
             all.iter().for_each(|a| println!("{} | {} | {}", a.id, a.title, a.subtitle));
             println!("{} artists", all.len());
+        }
+        ["releases"] => {
+            let t = Instant::now();
+            let (all, mix) = yt.releases(true).await?;
+            all.iter().take(20).for_each(|r| println!("{} | {} | {}", r.card.id, r.card.title, r.card.subtitle));
+            println!("{} albums and singles, a mix of new songs: {}, in {:?}", all.len(), mix.is_some(), t.elapsed());
+        }
+        ["about", rest @ ..] if !rest.is_empty() => {
+            for s in yt.playlists_about(&rest.join(" ")).await? {
+                println!("## {}", s.title);
+                s.cards.iter().for_each(|c| println!("{} | {} | {}", c.id, c.title, c.subtitle));
+            }
+        }
+        ["follow", channel] => {
+            consent()?;
+            yt.follow(channel, true).await?;
+            println!("followed");
+        }
+        ["unfollow", channel] => {
+            consent()?;
+            yt.follow(channel, false).await?;
+            println!("no longer followed");
+        }
+        ["video", song] => println!("{}", yt.music_video(song).await?.map_or("no video".into(), |id| format!("https://www.youtube.com/watch?v={id}"))),
+        ["translate", song, to] => {
+            let Some(l) = yt.lyrics(song).await? else { anyhow::bail!("YouTube has no lyrics for it") };
+            let t = lyrics::translate::Google::new()?.translate(&l.lines, to).await?;
+            println!("from {}", t.from);
+            l.lines.iter().zip(&t.lines).for_each(|(a, b)| println!("{}{}\n    {b}", if a.verse { "\n" } else { "" }, a.text));
         }
         ["comments", song] => {
             let Some(first) = yt.comments(song).await? else { anyhow::bail!("nobody can write under this song") };

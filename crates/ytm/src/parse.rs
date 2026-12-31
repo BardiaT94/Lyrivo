@@ -186,6 +186,15 @@ pub(crate) fn mix(v: &Value) -> Vec<Track> {
     arr(&panel["contents"]).iter().filter_map(panel_row).collect()
 }
 
+/// The music video of a song, which a queue pairs with it. After Aeri's `paired_video`.
+pub(crate) fn music_video(v: &Value, song: &str) -> Option<String> {
+    let is_video = |r: &&Value| find_all(&r["navigationEndpoint"], "musicVideoType").first().is_some_and(|k| **k == "MUSIC_VIDEO_TYPE_OMV");
+    let pair = find_all(v, "playlistPanelVideoWrapperRenderer").into_iter().find(|w| w["primaryRenderer"]["playlistPanelVideoRenderer"]["videoId"] == song);
+    let others = pair.iter().flat_map(|w| arr(&w["counterpart"])).map(|c| &c["counterpartRenderer"]["playlistPanelVideoRenderer"]);
+    let own = find_all(v, "playlistPanelVideoRenderer").into_iter().filter(|r| r["videoId"] == song);
+    own.chain(others).find(is_video)?["videoId"].as_str().map(str::to_owned)
+}
+
 fn playlist_header(v: &Value) -> &Value {
     let top = &v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
     let own = &top["musicEditablePlaylistDetailHeaderRenderer"]["header"]["musicResponsiveHeaderRenderer"];
@@ -257,6 +266,10 @@ pub(crate) fn playlist_more(v: &Value) -> Option<Page> {
         return Some(rows(arr(appended)));
     }
     let more = &v["continuationContents"];
+    // After the last songs of a mix YouTube offers one more page, and then has nothing for it.
+    if v["onResponseReceivedActions"].is_null() && more.is_null() && v["contents"].is_null() && !v["trackingParams"].is_null() {
+        return Some((vec![], None));
+    }
     let more = if more["musicPlaylistShelfContinuation"].is_null() { &more["musicShelfContinuation"] } else { &more["musicPlaylistShelfContinuation"] };
     (!more.is_null()).then(|| shelf(more))
 }
@@ -401,6 +414,16 @@ mod tests {
     }
 
     #[test]
+    fn a_song_leads_to_its_music_video() {
+        let one = |id: &str, kind: &str| json!({"playlistPanelVideoRenderer": {"videoId": id, "navigationEndpoint": {"watchEndpoint": {"videoId": id,
+            "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": format!("MUSIC_VIDEO_TYPE_{kind}")}}}}}});
+        let pair = json!({"contents": [{"playlistPanelVideoWrapperRenderer": {"primaryRenderer": one("a", "ATV"), "counterpart": [{"counterpartRenderer": one("b", "OMV")}]}}, one("c", "OMV"), one("d", "ATV")]});
+        assert_eq!(music_video(&pair, "a").as_deref(), Some("b"));
+        assert_eq!(music_video(&pair, "c").as_deref(), Some("c"), "it is one itself");
+        assert_eq!(music_video(&pair, "d"), None);
+    }
+
+    #[test]
     fn reads_a_playlist_and_its_next_page() {
         let next = json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT"}}}});
         let v = json!({"contents": {"twoColumnBrowseResultsRenderer": {
@@ -415,6 +438,8 @@ mod tests {
         let (tracks, token) = playlist_more(&more).unwrap();
         assert_eq!((tracks.len(), token), (2, None));
         assert!(playlist(&json!({})).is_none() && playlist_more(&json!({})).is_none());
+        assert_eq!(playlist_more(&json!({"trackingParams": "x"})), Some((vec![], None)), "a mix ends with an empty answer");
+        assert!(playlist_more(&json!({"trackingParams": "x", "continuationContents": {"other": {}}})).is_none(), "a page of another shape is no end");
     }
 
     #[test]

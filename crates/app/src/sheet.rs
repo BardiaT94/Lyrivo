@@ -162,7 +162,7 @@ impl App {
         let open = self.sheet.open && song.is_some();
         let t = ui.ctx().animate_bool_with_time(ui.scope_id().with("sheet"), open, RISE);
         let Some(song) = song.filter(|_| t > 0.0) else { return page };
-        if open && self.menu.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if open && self.menu.is_none() && self.large.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.sheet.toggle();
         }
         let up = egui::emath::easing::cubic_out(t);
@@ -263,6 +263,7 @@ impl App {
             let shadow = egui::epaint::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(70) };
             ui.painter().add(shadow.as_shape(c, 22.0));
             self.cover(ui, c, 22.0, song.cover.as_deref());
+            self.enlarges(ui, c, 22.0, song.cover.as_deref(), &song.title, &song.artist_names());
         }
         let mut y = kit::lines(ui.painter(), pos2(r.left(), top + cover + 16.0), r.width(), 3, &song.title, &font, look.text) + 16.0;
         self.artists(ui, pos2(r.left(), y), r.width(), &song.artists, 17.0, "sheet's artist");

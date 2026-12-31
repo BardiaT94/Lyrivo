@@ -103,11 +103,41 @@ pub struct Card {
     pub song: Option<Box<Track>>,
 }
 
+/// An album or a single that came out lately, and whose it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub card: Card,
+    pub artists: Vec<Link>,
+}
+
 /// Cards under one heading.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
     pub title: String,
     pub cards: Vec<Card>,
+}
+
+/// A mood or a kind of music YouTube has playlists for. `id` is what it is asked for with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mood {
+    pub id: String,
+    pub name: String,
+    /// YouTube's color for it, red, green and blue: gray for Sad, orange for Workout.
+    pub color: [u8; 3],
+}
+
+/// "For you", "Genres".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MoodGroup {
+    pub title: String,
+    pub all: Vec<Mood>,
+}
+
+/// What somebody did for a song: "Produced by", and the names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Credit {
+    pub what: String,
+    pub names: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -7,32 +7,42 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use model::{Album, Card, Charts, Found, Kind, Shelf, Track};
+use model::{Album, Card, Charts, Found, Kind, Mood, MoodGroup, Shelf, Track};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{Command, Reading, Snapshot, Worker, lock, now, words};
-use crate::deck::{Event, Order};
+use crate::deck::{Event, Going, Order};
 
 /// How long each part is good for, in seconds.
 const HOME_FOR: u64 = 3 * 3600;
 const HISTORY_FOR: u64 = 10 * 60;
 const CHARTS_FOR: u64 = 12 * 3600;
 const MIXES_FOR: u64 = 24 * 3600;
+const MOODS_FOR: u64 = 7 * 24 * 3600;
 /// An artist, an album or a search is asked for again after this.
 const SHEET_FOR: Duration = Duration::from_secs(3600);
 /// Answers for Home that YouTube gives in parts: so many of them are read.
 const PARTS: usize = 3;
 const MIXES: usize = 3;
+/// Shelves of YouTube's that Home offers to look around in. More would be a crowd again.
+const AROUND: usize = 4;
 /// Songs under "Played recently", on their own page.
 const RECENT: usize = 200;
 /// Artists and albums in memory; the ones looked at first go first.
 const SHEETS: usize = 30;
 
+/// The shelf with YouTube's own mixes for the account.
+const MADE: &str = "Made for you";
+/// Not on Home: what came out lately has a page of its own, and playlists of strangers are
+/// the noise that hides everything else.
+const ELSEWHERE: [&str; 2] = ["New releases", "From the community"];
+
 const HOME: &str = "home";
 const CHARTS: &str = "charts";
 const HISTORY: &str = "history";
 const LOVED: &str = "mixes";
+const MOODS: &str = "moods in color";
 
 /// Something that comes from YouTube when somebody looks at it.
 #[derive(Clone)]
@@ -58,11 +68,52 @@ pub struct Mix {
 pub struct Home {
     /// Mixes from songs the user likes.
     pub loved: Vec<Mix>,
+    /// Those and YouTube's own for this account, in one row. A card of a loved song's mix has
+    /// an id as [`starts_mix`] knows it.
+    pub mixes: Vec<Card>,
     /// Heard here or anywhere else with this account, the last one first.
     pub recent: Arc<Vec<Track>>,
     pub albums: Vec<Card>,
     pub shelves: Vec<Shelf>,
+    /// The few of the shelves that are shown, one at a time.
+    pub around: Vec<Shelf>,
     pub reading: Reading,
+}
+
+impl Home {
+    /// Works out what is shown from what was read.
+    pub fn arranged(mut self) -> Home {
+        self.arrange();
+        self
+    }
+
+    fn arrange(&mut self) {
+        let theirs = self.shelves.iter().filter(|s| s.title == MADE).flat_map(|s| &s.cards).cloned();
+        self.mixes = self.loved.iter().map(Mix::card).chain(theirs).collect();
+        let shown = |s: &&Shelf| s.title != MADE && !ELSEWHERE.contains(&s.title.as_str());
+        self.around = self.shelves.iter().filter(shown).take(AROUND).cloned().collect();
+    }
+}
+
+impl Mix {
+    fn card(&self) -> Card {
+        let own = &self.song.artists;
+        let mut names: Vec<&str> = vec![];
+        for a in self.songs.iter().filter_map(|t| t.artists.first()) {
+            if names.len() < 2 && !names.contains(&a.name.as_str()) && own.iter().all(|o| o.name != a.name) {
+                names.push(&a.name);
+            }
+        }
+        let subtitle = if names.is_empty() { self.song.artist_names() } else { format!("Leads to {}", names.join(", ")) };
+        Card { kind: Kind::Song, id: format!("{STARTS}{}", self.song.id), title: self.song.title.clone(), subtitle, cover: self.song.cover.clone(), song: None }
+    }
+}
+
+const STARTS: &str = "mix ";
+
+/// Whether this card starts the mix of a loved song.
+pub fn starts_mix(c: &Card) -> bool {
+    c.kind == Kind::Song && c.id.starts_with(STARTS)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,15 +137,18 @@ pub struct Look {
 
 /// A part of a page on disk, and when it was read.
 #[derive(Serialize, Deserialize)]
-struct Noted<T> {
-    at: u64,
-    it: T,
+pub(crate) struct Noted<T> {
+    pub at: u64,
+    pub it: T,
 }
 
 impl Worker {
     pub async fn page(self: &Arc<Self>, c: Command) {
         match c {
-            Command::Home => self.home().await,
+            Command::Home => {
+                self.home().await;
+                self.concerts_by_the_way().await;
+            }
             Command::Charts(code) => self.charts(Some(code)).await,
             Command::Artist(id) => {
                 let get = self.yt.artist(&id);
@@ -120,6 +174,23 @@ impl Worker {
                 }
             },
             Command::Follow(id, on) => self.follow(&id, on).await,
+            Command::Moods => self.moods().await,
+            Command::Mood(id) => {
+                let get = async {
+                    match id.strip_prefix(ABOUT) {
+                        Some(words) => self.yt.playlists_about(words).await,
+                        None => self.yt.mood(&id).await,
+                    }
+                };
+                self.sheet(format!("mood {id}"), get, |s, x| drop(s.mood.insert(id.clone(), x)), |s| s.mood.get(&id).cloned()).await;
+                self.change(|s| trim(&mut s.mood, &id));
+            }
+            Command::Video(song) => self.video(&song).await,
+            Command::Credits(id) => {
+                let get = self.yt.credits(&id);
+                self.sheet(format!("credits {id}"), get, |s, x| drop(s.credits.insert(id.clone(), x)), |s| s.credits.get(&id).cloned()).await;
+                self.change(|s| trim(&mut s.credits, &id));
+            }
             _ => {}
         }
     }
@@ -128,18 +199,22 @@ impl Worker {
         let _ = self.deck.send(Event::Order(o));
     }
 
-    fn noted<T: DeserializeOwned>(&self, name: &str) -> Option<Noted<T>> {
+    pub(crate) fn noted<T: DeserializeOwned>(&self, name: &str) -> Option<Noted<T>> {
         lock(&self.store).note(name).ok().flatten()
     }
 
-    fn note<T: Serialize>(&self, name: &str, it: &T) {
+    pub(crate) fn note<T: Serialize>(&self, name: &str, it: &T) {
         if let Err(e) = lock(&self.store).set_note(name, &Noted { at: now(), it }) {
             log::warn!("{name} is not kept: {e:#}");
         }
     }
 
     fn change_home(&self, f: impl FnOnce(&mut Home)) {
-        self.change(|s| f(Arc::make_mut(&mut s.home)));
+        self.change(|s| {
+            let home = Arc::make_mut(&mut s.home);
+            f(home);
+            home.arrange();
+        });
     }
 
     // ---- Home
@@ -153,12 +228,21 @@ impl Worker {
             self.change(|s| s.charts.it = Some(n.it.into()));
         }
         self.show_recent();
+        // Home has a line about them.
+        self.show_concerts();
     }
 
     /// Once it is known who is there. Before that, Home would be somebody else's.
     pub async fn pages_ready(&self) {
         self.ready.store(true, Relaxed);
         self.home().await;
+    }
+
+    /// Whose pages these are is known a moment after the start. Nothing else has to be waited for.
+    pub(crate) async fn somebody(&self) {
+        while !self.settled.load(Relaxed) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn home(&self) {
@@ -298,6 +382,37 @@ impl Worker {
         }
     }
 
+    /// The moods to choose from. Without them the search has a few of its own.
+    async fn moods(&self) {
+        // Else the first group would not be this account's.
+        self.somebody().await;
+        let kept = self.noted::<Vec<MoodGroup>>(MOODS);
+        let shown = lock(&self.shown).moods.it.is_some();
+        let good = kept.as_ref().is_some_and(|n| fresh(n.at, MOODS_FOR));
+        if let Some(n) = kept
+            && !shown
+        {
+            self.change(|s| s.moods.it = Some(with_ours(n.it).into()));
+        }
+        if good || !lock(&self.busy).insert(MOODS.into()) {
+            return;
+        }
+        let turn = self.turn();
+        let answer = self.yt.moods().await;
+        if turn != self.turn() {
+            return;
+        }
+        lock(&self.busy).remove(MOODS);
+        match answer {
+            Ok(all) if !all.is_empty() => {
+                self.note(MOODS, &all);
+                self.change(|s| s.moods.it = Some(with_ours(all).into()));
+            }
+            Ok(_) => log::warn!("YouTube has no moods to choose from"),
+            Err(e) => log::warn!("the moods were not read: {e:#}"),
+        }
+    }
+
     // ---- pages that are asked for when somebody opens them
 
     /// Reads one, unless it was read a while ago. What is there stays while it is read again.
@@ -343,6 +458,13 @@ impl Worker {
     async fn play_card(self: &Arc<Self>, card: Card, shuffled: bool) {
         let at = if shuffled { None } else { Some(0) };
         match card.kind {
+            Kind::Song if starts_mix(&card) => {
+                let home = lock(&self.shown).home.clone();
+                if let Some(m) = home.loved.iter().find(|m| card.id.strip_prefix(STARTS) == Some(&m.song.id)) {
+                    self.order(Order::Mix(m.songs.clone()));
+                    self.say(format!("Mix from {}. {} songs are waiting", m.song.title, m.songs.len()), None);
+                }
+            }
             Kind::Song => {
                 if let Some(song) = card.song {
                     self.order(Order::Play { songs: Arc::new(vec![*song]), at: Some(0), list: None });
@@ -410,6 +532,26 @@ impl Worker {
                 self.say(format!("YouTube did not take it. {}", words(&e)), None);
             }
         }
+    }
+
+    /// Opens a song's music video on YouTube, and stops the music for it.
+    async fn video(&self, song: &Track) {
+        let url = match self.yt.music_video(&song.id).await {
+            Ok(Some(id)) => format!("https://www.youtube.com/watch?v={id}"),
+            Ok(None) => {
+                self.say(format!("YouTube names no video for {}. Here is a search for it", song.title), None);
+                format!("https://www.youtube.com/results?search_query={}", in_address(&format!("{} {} official video", song.artist_names(), lyrics::bare_title(&song.title))))
+            }
+            Err(e) => {
+                log::warn!("no video: {e:#}");
+                return self.say(words(&e), None);
+            }
+        };
+        if lock(&self.shown).deck.going != Going::Not {
+            self.order(Order::Toggle);
+        }
+        let number = self.number();
+        self.change(|s| s.opens = Some((number, url)));
     }
 
     // ---- search
@@ -489,8 +631,78 @@ fn lengthened(shown: &[Track], mut new: Vec<Track>) -> Vec<Track> {
     all
 }
 
-fn fresh(at: u64, for_s: u64) -> bool {
+pub(crate) fn fresh(at: u64, for_s: u64) -> bool {
     now().saturating_sub(at) < for_s
+}
+
+/// Before the words of a mood that is ours: its playlists are looked for.
+const ABOUT: &str = "about:";
+
+/// What YouTube has no page for: the name, what is searched for, and a color.
+const PERSIAN: [(&str, &str, [u8; 3]); 10] = [
+    ("Persian pop", "Persian pop", [0xff, 0x78, 0xff]),
+    ("Old Persian songs", "old Persian songs", [0xff, 0xc2, 0x00]),
+    ("Persian traditional", "موسیقی سنتی ایرانی", [0x00, 0xa5, 0x13]),
+    ("Persian rap", "Persian rap", [0xe2, 0x4b, 0x00]),
+    ("Persian rock", "Persian rock", [0xcc, 0x00, 0x00]),
+    ("Persian instrumental", "موسیقی بی کلام ایرانی", [0x4d, 0xee, 0xff]),
+    ("Sad Persian songs", "آهنگ غمگین ایرانی", [0x8c, 0x8c, 0x8c]),
+    ("Persian party", "آهنگ شاد ایرانی", [0xb4, 0x7b, 0xff]),
+    ("Bandari", "آهنگ بندری", [0xff, 0x8d, 0x40]),
+    ("Persian love songs", "آهنگ عاشقانه ایرانی", [0xff, 0x89, 0x83]),
+];
+const FINER: [(&str, &str, [u8; 3]); 24] = [
+    ("Ambient", "ambient music", [0xa4, 0xc5, 0xff]),
+    ("Dark ambient", "dark ambient", [0x60, 0x60, 0x60]),
+    ("Lo-fi", "lofi beats", [0xb4, 0x7b, 0xff]),
+    ("Piano", "calm piano", [0xcc, 0xcc, 0xcc]),
+    ("Neoclassical", "modern neoclassical", [0xff, 0xe7, 0x80]),
+    ("Celtic", "Celtic music", [0x00, 0xa5, 0x13]),
+    ("Nordic folk", "Nordic folk Viking music", [0x33, 0x7d, 0xff]),
+    ("Flamenco", "flamenco", [0xcc, 0x00, 0x00]),
+    ("Turkish pop", "Turkish pop", [0xff, 0x8d, 0x40]),
+    ("Dream pop", "dream pop shoegaze", [0xff, 0x78, 0xff]),
+    ("Post-rock", "post-rock", [0x00, 0x92, 0xbf]),
+    ("Progressive rock", "progressive rock", [0x7b, 0x3e, 0xdb]),
+    ("Grunge", "grunge", [0x8c, 0x8c, 0x8c]),
+    ("Punk", "punk rock", [0xa4, 0xff, 0xa4]),
+    ("Gothic", "gothic rock", [0x7b, 0x3e, 0xdb]),
+    ("Symphonic metal", "symphonic metal", [0xff, 0x89, 0x83]),
+    ("Nu metal", "nu metal", [0xe2, 0x4b, 0x00]),
+    ("Black metal", "black metal", [0x60, 0x60, 0x60]),
+    ("Synthwave", "synthwave", [0xff, 0x78, 0xff]),
+    ("Techno", "techno", [0x4d, 0xee, 0xff]),
+    ("House", "house music", [0xff, 0xc2, 0x00]),
+    ("Trance", "trance", [0x33, 0x7d, 0xff]),
+    ("Drum & bass", "drum and bass", [0xff, 0x8d, 0x40]),
+    ("Trap", "trap music", [0xcc, 0x00, 0x00]),
+];
+
+/// YouTube's moods and kinds of music, and ours behind them.
+fn with_ours(mut all: Vec<MoodGroup>) -> Vec<MoodGroup> {
+    let group = |title: &str, of: &[(&str, &str, [u8; 3])]| MoodGroup {
+        title: title.into(),
+        all: of.iter().map(|&(name, words, color)| Mood { id: format!("{ABOUT}{words}"), name: name.into(), color }).collect(),
+    };
+    all.push(group("Persian playlists", &PERSIAN));
+    all.push(group("Finer genres", &FINER));
+    all
+}
+
+/// The search of Musixmatch for a song, for a browser. Finding a song there by hand takes long.
+pub fn musixmatch(song: &Track) -> String {
+    let words = format!("{} {}", lyrics::bare_title(&song.title), song.artists.first().map_or("", |a| a.name.as_str()));
+    format!("https://www.musixmatch.com/search?query={}", in_address(words.trim()))
+}
+
+/// Words as they stand behind the question mark of an address.
+fn in_address(words: &str) -> String {
+    let safe = |b: u8| match b {
+        b' ' => "+".to_owned(),
+        _ if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    };
+    words.bytes().map(safe).collect()
 }
 
 /// Leaves only so many, and always the one that is open.
@@ -508,7 +720,7 @@ fn arrange(all: Vec<Shelf>) -> Vec<Shelf> {
     // "Discover Mix", "Replay Mix" and their like have ids of this kind.
     let ours = |c: &Card| c.kind == Kind::Playlist && c.id.starts_with("RDTMAK");
     let mut seen = HashSet::new();
-    let mut mixes = Shelf { title: "Made for you".into(), cards: vec![] };
+    let mut mixes = Shelf { title: MADE.into(), cards: vec![] };
     let mut rest = vec![];
     for mut s in all {
         s.cards.retain(|c| c.kind != Kind::Song && seen.insert(c.id.clone()));
@@ -688,6 +900,33 @@ mod tests {
         ];
         let got = arrange(all);
         assert_eq!(got.iter().map(|s| (s.title.as_str(), s.cards.len())).collect::<Vec<_>>(), [("Made for you", 1), ("Hits", 3)]);
+    }
+
+    #[test]
+    fn home_shows_one_row_of_mixes_and_a_few_shelves() {
+        let list = |id: &str| Card { kind: Kind::Playlist, id: id.into(), title: id.into(), subtitle: String::new(), cover: None, song: None };
+        let shelf = |title: &str| Shelf { title: title.into(), cards: vec![list(title)] };
+        let loved = Mix { song: song("a", "Yellow", "X"), songs: vec![song("a", "Yellow", "X"), song("b", "B", "Y"), song("c", "C", "Y"), song("d", "D", "Z"), song("e", "E", "W")] };
+        let shelves = ["Made for you", "From the community", "One", "New releases", "Two", "Three", "Four", "Five"].map(shelf).to_vec();
+        let h = Home { loved: vec![loved], shelves, ..Default::default() }.arranged();
+        assert_eq!(h.mixes.iter().map(|c| (c.title.as_str(), c.subtitle.as_str(), starts_mix(c))).collect::<Vec<_>>(), [("Yellow", "Leads to Y, Z", true), ("Made for you", "", false)]);
+        assert_eq!(h.around.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["One", "Two", "Three", "Four"]);
+    }
+
+    #[test]
+    fn our_own_genres_come_after_youtubes() {
+        let theirs = MoodGroup { title: "Playlists by genre".into(), all: vec![Mood { id: "p".into(), name: "Jazz".into(), color: [0; 3] }] };
+        let all = with_ours(vec![theirs]);
+        assert_eq!(all.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Playlists by genre", "Persian playlists", "Finer genres"]);
+        let ids: HashSet<&str> = all.iter().flat_map(|g| &g.all).map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), 1 + PERSIAN.len() + FINER.len(), "nothing twice");
+        assert_eq!(all[1].all[3].id.strip_prefix(ABOUT), Some("Persian rap"));
+    }
+
+    #[test]
+    fn musixmatch_is_asked_with_a_bare_title() {
+        assert_eq!(musixmatch(&song("a", "Low Tide (Official Video)", "Nora & Sam")), "https://www.musixmatch.com/search?query=Low+Tide+Nora+%26+Sam");
+        assert_eq!(musixmatch(&Track { title: "نور".into(), ..Default::default() }), "https://www.musixmatch.com/search?query=%D9%86%D9%88%D8%B1");
     }
 
     #[test]

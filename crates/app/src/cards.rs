@@ -2,6 +2,7 @@
 //! strip that moves sideways.
 
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2, vec2};
+use lyrivo_core::pages::starts_mix;
 use model::{Card, Kind, Link};
 
 use crate::app::{App, Page};
@@ -21,7 +22,9 @@ impl App {
     /// the middle of the line under the name.
     pub fn head(&mut self, ui: &Ui, at: Pos2, width: f32, cover: Option<&str>, round: bool, name: &str) -> (f32, f32) {
         let look = self.look;
-        self.cover(ui, Rect::from_min_size(at, vec2(HEAD, HEAD)), if round { HEAD / 2.0 } else { 16.0 }, cover);
+        let (place, radius) = (Rect::from_min_size(at, vec2(HEAD, HEAD)), if round { HEAD / 2.0 } else { 16.0 });
+        self.cover(ui, place, radius, cover);
+        self.enlarges(ui, place, radius, cover, name, "");
         let x = at.x + HEAD + 22.0;
         let room = width - HEAD - 22.0;
         let size = match name.chars().count() {
@@ -112,10 +115,15 @@ impl App {
 
     /// The same under a heading that is there already, with the arrows on its line.
     pub fn strip_below(&mut self, ui: &mut Ui, at: Pos2, width: f32, name: &str, cards: &[Card]) -> f32 {
+        self.strip_with(ui, at, width, name, cards, at.y - 24.0)
+    }
+
+    /// The same with the arrows at this height.
+    pub fn strip_with(&mut self, ui: &mut Ui, at: Pos2, width: f32, name: &str, cards: &[Card], arrows: f32) -> f32 {
         let look = self.look;
         let r = Rect::from_min_size(at, vec2(width, TALL));
         let all = cards.len() as f32 * (CARD + GAP) - GAP;
-        if !ui.is_rect_visible(r.with_min_y(at.y - 50.0)) {
+        if !ui.is_rect_visible(r.with_min_y(arrows - 26.0)) {
             return r.bottom();
         }
         let mut part = kit::part(ui, r, ("strip", name));
@@ -139,7 +147,7 @@ impl App {
         });
         let (from, most) = (out.state.clamped_offset().x, all - width);
         if most > 1.0 {
-            let y = at.y - 24.0;
+            let y = arrows;
             // As many cards on as fit, but the one that is cut comes again.
             let step = ((width / (CARD + GAP)).floor().max(1.0)) * (CARD + GAP);
             for (icon, words, x, by, able) in [
@@ -164,6 +172,7 @@ impl App {
         let warm = ui.ctx().animate_bool_with_time(press.id.with("lit"), inside, 0.15);
         let cover = Rect::from_min_size(r.min, vec2(CARD, CARD));
         let round = c.kind == Kind::Artist;
+        let mixes = starts_mix(c);
         let radius = if round { CARD / 2.0 } else { 14.0 };
         self.cover(ui, cover, radius, c.cover.as_deref());
         kit::fill(ui.painter(), cover, radius, Color32::from_white_alpha((14.0 * warm) as u8));
@@ -172,12 +181,14 @@ impl App {
         if !round {
             // Its own button, so that one click plays it without opening it.
             let c = cover.right_bottom() - vec2(28.0, 28.0);
-            let play = kit::press(ui, Rect::from_center_size(c, vec2(40.0, 40.0)), ("play", k), "Play");
-            let shown = warm.max(play.has_focus() as u8 as f32);
+            let (icon, name) = if mixes { (icons::MIX, "Start mix") } else { (icons::PLAY, "Play") };
+            let play = kit::press(ui, Rect::from_center_size(c, vec2(40.0, 40.0)), ("play", k), name);
+            // A mix always shows that it is one: its cover is that of the song it begins with.
+            let shown = if mixes { 1.0 } else { warm.max(play.has_focus() as u8 as f32) };
             if shown > 0.0 {
                 let side = if play.is_pointer_button_down_on() { 19.0 } else { 20.0 };
                 ui.painter().circle_filled(c, side, look.fill.gamma_multiply(shown));
-                kit::icon(ui.painter(), icons::PLAY, c, 20.0, look.ink.gamma_multiply(shown));
+                kit::icon(ui.painter(), icon, c, 20.0, look.ink.gamma_multiply(shown));
                 kit::focus(ui, &look, &play, 20.0);
             }
             played = play.clicked();

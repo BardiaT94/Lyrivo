@@ -20,7 +20,7 @@ own account, its engine is written in Rust, and it is no web page in a window.
   link to the tickets. Your city stays on the device.
 - **Home, search, artists and albums**, with the charts of 70 countries. A search takes a mood as well as a name.
 - **Light on the computer.** It is built and measured on a small laptop, and does nothing while nothing moves.
-- **Your colors.** 122 themes, light and dark, with glass if you like it and without if you don't.
+- **Your colors.** 15 themes that each look different, dark and light, and 14 colors for any of them, with glass if you like it and without if you don't.
 - **There when you need it.** Media keys, an icon in the tray, a sleep timer, and several accounts.
 
 ![The lyrics page: the line that is sung is lit up to the word the singer is at](assets/lyrics.png)

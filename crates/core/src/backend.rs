@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use model::{Account, Album, Artist, Card, Charts, Lyrics, Playlist, Rating, Track};
+use model::{Account, Album, Artist, Card, Charts, Credit, Lyrics, MoodGroup, Playlist, Rating, Shelf, Track};
 use store::sounds::Sounds;
 use store::{Covers, Kept, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -92,6 +92,15 @@ pub enum Command {
     Answers(String),
     /// The page with the concerts: what has grown old is asked for again.
     Concerts,
+    /// What came out lately.
+    Releases,
+    /// The moods and kinds of music to choose from, and the playlists of one.
+    Moods,
+    Mood(String),
+    /// Who made a song, by its id.
+    Credits(String),
+    /// Opens the music video of a song on YouTube.
+    Video(Track),
     /// Where somebody is, as they typed it: a city or a ZIP code. Empty: it is not said.
     Near(String),
     /// How many miles are near; `None` is any distance.
@@ -161,6 +170,12 @@ pub struct Snapshot {
     pub look: Look,
     pub comments: Arc<crate::talk::Comments>,
     pub concerts: Arc<crate::concerts::Concerts>,
+    pub releases: Arc<crate::releases::Releases>,
+    pub moods: Sheet<Vec<MoodGroup>>,
+    /// The ones that were opened, by their ids.
+    pub mood: HashMap<String, Sheet<Vec<Shelf>>>,
+    /// By the songs they are of.
+    pub credits: HashMap<String, Sheet<Vec<Credit>>>,
     /// The concerts of the artists whose pages were opened, by their ids.
     pub tours: HashMap<String, Arc<crate::concerts::Tour>>,
     pub near: Option<Arc<crate::concerts::Near>>,
@@ -168,6 +183,9 @@ pub struct Snapshot {
     pub room: Option<Room>,
     /// The playlists that are to be here whole.
     pub downloads: Arc<HashMap<String, crate::downloads::Download>>,
+    /// A page of the internet that was asked for and is known now, for the app to open: a
+    /// number, new each time, and the address.
+    pub opens: Option<(u64, String)>,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -283,6 +301,8 @@ pub(crate) struct Worker {
     pub read: Mutex<HashMap<String, std::time::Instant>>,
     /// The account is known, or that there is none: the pages can be asked for.
     pub ready: std::sync::atomic::AtomicBool,
+    /// It is known who is signed in, if anybody: pages that need no more than that can be read.
+    pub settled: std::sync::atomic::AtomicBool,
     /// The folder of the libraries.
     pub data: PathBuf,
     /// While one account takes another's place, no session is written down.
@@ -311,7 +331,7 @@ impl Worker {
         let sounds = Arc::new(Sounds::new(&songs, keeping.bytes()));
         let (rules, elsewhere) = (folders.rules(), system.clone());
         yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), settled: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -353,6 +373,7 @@ impl Worker {
                     Command::Comments(song) => me.comments(&song).await,
                     Command::MoreComments => me.more_comments().await,
                     Command::Concerts => me.concerts().await,
+                    Command::Releases => me.releases().await,
                     Command::Near(typed) => me.be_near(typed).await,
                     Command::Within(miles) => me.within(miles),
                     Command::Answers(id) => me.answers(&id).await,
@@ -409,11 +430,13 @@ impl Worker {
                 s.who = Who::Nobody;
                 s.reading = trouble.map_or(Reading::No, |t| Reading::Failed(format!("Your sign-in could not be read: {t}.")));
             });
+            self.settled.store(true, Relaxed);
             self.pages_ready().await;
             return;
         }
         *lock(&self.saved) = session.clone();
         self.yt.set_session(session).await;
+        self.settled.store(true, Relaxed);
         self.arrive().await;
         self.keep_session().await;
     }

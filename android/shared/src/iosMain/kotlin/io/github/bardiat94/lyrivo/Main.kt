@@ -30,7 +30,9 @@ fun demo(json: NSData?, page: String) {
     val (what, more) = page.substringBefore(':') to page.substringAfter(':', "")
     when (what) {
         "search" -> ui.search(more)
-        "concerts" -> ui.root(Page.Concerts)
+        "new" -> ui.root(Page.New)
+        "mood" -> ui.go(Page.Mood(more, more))
+        "concerts" -> ui.go(Page.Concerts)
         "lists" -> ui.root(Page.Lists)
         "list" -> ui.go(Page.List(more))
         "artist" -> ui.go(Page.Artist(more))

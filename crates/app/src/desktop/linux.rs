@@ -1,6 +1,7 @@
 //! Linux: a StatusNotifierItem for the tray, and MPRIS for media keys and players' widgets,
 //! both over D-Bus and on the backend's threads.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -160,6 +161,20 @@ impl Tray {
     }
 }
 
+const SIGN: &str = "io.github.bardiat94.Lyrivo-symbolic";
+
+/// Where programs put their icons on this system.
+fn share_folders() -> Vec<PathBuf> {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let own = set("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(set("HOME")?).join(".local/share")));
+    let all = set("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    own.into_iter().chain(std::env::split_paths(&all)).collect()
+}
+
+fn installed(share: &[PathBuf]) -> bool {
+    share.iter().any(|d| d.join(format!("icons/hicolor/symbolic/apps/{SIGN}.svg")).exists())
+}
+
 /// The icon as the tray wants it: four bytes for each pixel, the strength first.
 fn pixels(png: &[u8]) -> Option<ksni::Icon> {
     let mut img = image::load_from_memory(png).ok()?.into_rgba8();
@@ -174,6 +189,13 @@ impl ksni::Tray for Tray {
 
     fn title(&self) -> String {
         "Lyrivo".into()
+    }
+
+    /// A sign of one color where it is installed, as bars show the others: the picture itself is
+    /// only a blur there. Without it the name would lead nowhere, and the picture stands in.
+    fn icon_name(&self) -> String {
+        static NAMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| installed(&share_folders()));
+        if *NAMED { SIGN.into() } else { String::new() }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -442,6 +464,18 @@ mod tests {
         assert_eq!(path("a-B_9").to_string(), "/io/github/bardiat94/Lyrivo/song/a_2dB_5f9");
         assert_ne!(path("a-b"), path("a_b"));
         assert_ne!(path("-"), TrackId::NO_TRACK);
+    }
+
+    #[test]
+    fn the_sign_is_named_only_where_it_is_installed() {
+        let dir = std::env::temp_dir().join(format!("sign-test-{}", std::process::id()));
+        let share = [dir.join("one"), dir.join("two")];
+        assert!(!installed(&share));
+        let apps = share[1].join("icons/hicolor/symbolic/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join(format!("{SIGN}.svg")), "").unwrap();
+        assert!(installed(&share));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

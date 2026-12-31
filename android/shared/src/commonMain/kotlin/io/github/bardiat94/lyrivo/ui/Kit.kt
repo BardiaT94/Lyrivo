@@ -168,6 +168,15 @@ fun Chip(words: String, icon: Icon? = null, click: () -> Unit) {
     }
 }
 
+/** One of a few names, of which one is `on`. */
+@Composable
+fun OneOf(words: String, on: Boolean, click: () -> Unit) {
+    val look = look
+    Box(Modifier.heightIn(min = 48.dp).press(CircleShape, role = Role.Tab, click = click).semantics { stateDescriptionOf(on) }.background(if (on) look.accent.copy(alpha = 0.32f) else look.veil(0.07f)).padding(horizontal = 18.dp), Alignment.Center) {
+        Words(words, body(15f), if (on) look.text else look.sub, lines = 1)
+    }
+}
+
 /** One of a few, side by side. Those in `icons` are drawn, where the words would be too many. */
 @Composable
 fun Choice(names: List<String>, now: Int, modifier: Modifier = Modifier, icons: Map<Int, Icon> = mapOf(), pick: (Int) -> Unit) {

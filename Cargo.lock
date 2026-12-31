@@ -4119,6 +4119,7 @@ dependencies = [
  "env_logger",
  "log",
  "login",
+ "lyrics",
  "model",
  "player",
  "serde_json",

@@ -79,7 +79,7 @@ fun Player(deck: Deck, height: Int) {
                         Spacer(Modifier.weight(1f))
                         // A phone on its side has room for the buttons or for a large cover.
                         val large = high > 470.dp
-                        if (large) Cover(song.cover, cover, 26.dp)
+                        if (large) Cover(song.cover, cover, 26.dp, Modifier.enlarges(song.cover, 26.dp, song.title, song.by))
                         Named(song, if (large) 0.dp else 48.dp)
                         Spacer(Modifier.weight(1f))
                         Controls(deck, song)
@@ -123,7 +123,7 @@ private fun Tabs(modifier: Modifier) {
 private fun Named(song: Track, cover: Dp) = Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
     val ui = LocalUi.current
     val look = look
-    if (cover > 0.dp) Cover(song.cover, cover, 15.dp)
+    if (cover > 0.dp) Cover(song.cover, cover, 15.dp, Modifier.enlarges(song.cover, 15.dp, song.title, song.by))
     Column(Modifier.weight(1f)) {
         BasicText(song.title, Modifier.basicMarquee(iterations = 2, initialDelayMillis = 2500), semi(20f).of(song.title).copy(color = look.text), maxLines = 1)
         // Each name leads to its page.
@@ -155,7 +155,7 @@ private fun Middle(deck: Deck, song: Track, modifier: Modifier, cover: Dp) {
     Column(modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterHorizontally) {
         if (deck.lyricsRead) {
             // The cover takes their place.
-            if (cover > 90.dp) Cover(song.cover, minOf(cover, 420.dp), 30.dp, Modifier.padding(top = 10.dp))
+            if (cover > 90.dp) Cover(song.cover, minOf(cover, 420.dp), 30.dp, Modifier.padding(top = 10.dp).enlarges(song.cover, 30.dp, song.title, song.by))
             Words(NO_LYRICS, semi(18f), modifier = Modifier.padding(top = 20.dp, bottom = 14.dp))
             Spacer(Modifier.weight(1f))
             if (cover > 0.dp) Named(song, 0.dp)

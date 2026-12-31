@@ -17,6 +17,12 @@ pub const CONCERTS: Icon = Icon(
     "M6.5 5.5h11a2.5 2.5 0 0 1 2.5 2.5v9.5a2.5 2.5 0 0 1 -2.5 2.5h-11a2.5 2.5 0 0 1 -2.5 -2.5v-9.5a2.5 2.5 0 0 1 2.5 -2.5z M4 10h16M8.5 3.5v4M15.5 3.5v4",
     "",
 );
+/// The first, the second and the third.
+pub const CHARTS: Icon = Icon("M6 19.500v-7M12 19.500v-15M18 19.500v-10", "");
+/// A film, on YouTube.
+pub const VIDEO: Icon = Icon("M6 5.500h12a2.500 2.500 0 0 1 2.500 2.500v8a2.500 2.500 0 0 1-2.500 2.500h-12a2.500 2.500 0 0 1-2.500-2.500v-8a2.500 2.500 0 0 1 2.500-2.500z", "M10.200 9.200v5.600a.5.5 0 0 0 .8.4l4.300-2.800a.5.5 0 0 0 0-.8l-4.300-2.800a.5.5 0 0 0-.8.4z");
+/// The sun as it comes up: what is new.
+pub const NEW: Icon = Icon("M3.5 18.500h17M7 18.500a5 5 0 0 1 10 0M12 5.500v3.500M5 9l2.200 2.200M19 9l-2.200 2.200", "");
 pub const SETTINGS: Icon = Icon(
     "M4 7h9M17 7h3M4 17h3M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z M7 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z",
     "",
@@ -151,7 +157,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, STAR, STARRED, UP, COPY, TALK, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, NEW, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, STAR, STARRED, UP, COPY, TALK, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

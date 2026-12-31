@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use lyrivo_core::about;
 use lyrivo_core::accounts::Accounts;
 use lyrivo_core::arrange::{first_names, stays, together};
 use lyrivo_core::backend::{Reading, Snapshot, Who};
@@ -12,9 +13,10 @@ use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::deck::{Deck, Going, Stops};
 use lyrivo_core::keeping::{self, Room};
 use lyrivo_core::pages::{Home, Mix, Sheet};
+use lyrivo_core::releases::Releases;
 use lyrivo_core::talk::Comments;
 use lyrivo_core::translation::Translating;
-use model::{Account, Album, Artist, Card, Charts, Comment, Found, Lyrics, Playlist, Rating, Shelf, Track, Translation};
+use model::{Account, Album, Artist, Card, Charts, Comment, Credit, Found, Lyrics, MoodGroup, Playlist, Rating, Shelf, Track, Translation};
 use player::queue::Repeat;
 use serde::Serialize;
 
@@ -135,6 +137,8 @@ struct Said<'a> {
 #[derive(Serialize)]
 struct FirstPage<'a> {
     loved: &'a [Mix],
+    mixes: &'a [Card],
+    around: &'a [Shelf],
     recent: &'a [Track],
     albums: &'a [Card],
     shelves: &'a [Shelf],
@@ -240,14 +244,46 @@ struct Stage<'a> {
     of: usize,
     /// What to say where nothing is near.
     nothing: String,
+    /// The line on Home; not there without a concert.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<OnHome>,
     #[serde(flatten)]
     read: Read<'a>,
 }
 
+#[derive(Serialize)]
+struct OnHome {
+    title: String,
+    next: String,
+}
+
+/// What came out lately.
+#[derive(Serialize)]
+struct New<'a> {
+    yours: &'a [Card],
+    others: &'a [Card],
+    songs: &'a [Track],
+    #[serde(flatten)]
+    read: Read<'a>,
+}
+
+impl<'a> From<&'a Releases> for New<'a> {
+    fn from(r: &'a Releases) -> Self {
+        New { yours: &r.yours, others: &r.others, songs: &r.songs, read: (&r.reading).into() }
+    }
+}
+
 impl<'a> Stage<'a> {
     fn new(c: &'a Concerts, near: Option<&Near>) -> Self {
-        Stage { nothing: near.map(|n| concerts::nothing_near(c, n)).unwrap_or_default(), followed: (&c.followed).into(), heard: (&c.heard).into(), others: (&c.others).into(), follows: c.follows, done: c.done, of: c.of, read: (&c.reading).into() }
+        Stage { home: concerts::on_home(c).map(|(title, next)| OnHome { title, next }), nothing: near.map(|n| concerts::nothing_near(c, n)).unwrap_or_default(), followed: (&c.followed).into(), heard: (&c.heard).into(), others: (&c.others).into(), follows: c.follows, done: c.done, of: c.of, read: (&c.reading).into() }
     }
+}
+
+/// A page of the internet that is to be opened.
+#[derive(Serialize)]
+struct Opens<'a> {
+    number: u64,
+    url: &'a str,
 }
 
 /// Where somebody is, and what is near for them.
@@ -325,9 +361,19 @@ impl From<Room> for Stays {
 /// A part that may be there and empty: `Some(None)` says that it is gone.
 type Maybe<T> = Option<Option<T>>;
 
+/// Lyrivo itself, for Settings.
+#[derive(Serialize)]
+struct Itself {
+    version: &'static str,
+    words: [&'static str; 3],
+    links: [(&'static str, &'static str); 3],
+}
+
 #[derive(Default, Serialize)]
 #[serde(default)]
 struct News<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<Itself>,
     #[serde(skip_serializing_if = "Option::is_none")]
     who: Option<Person<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,8 +412,14 @@ struct News<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     concerts: Option<Stage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<New<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moods: Option<Paper<'a, Vec<MoodGroup>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     near: Option<Place<'a>>,
-    /// These four by id; `null` for one that is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opens: Option<Opens<'a>>,
+    /// These by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -376,6 +428,10 @@ struct News<'a> {
     albums: HashMap<&'a str, Option<Paper<'a, Album>>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     tours: HashMap<&'a str, Option<Touring<'a>>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    mood: HashMap<&'a str, Option<Paper<'a, Vec<Shelf>>>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    credits: HashMap<&'a str, Option<Paper<'a, Vec<Credit>>>>,
 }
 
 fn same<T: ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
@@ -434,7 +490,7 @@ fn known(old: Option<&Vec<Track>>, new: &[Track]) -> usize {
 }
 
 fn first_page(h: &Home) -> FirstPage<'_> {
-    FirstPage { loved: &h.loved, recent: &h.recent, albums: &h.albums, shelves: &h.shelves, read: (&h.reading).into() }
+    FirstPage { loved: &h.loved, mixes: &h.mixes, around: &h.around, recent: &h.recent, albums: &h.albums, shelves: &h.shelves, read: (&h.reading).into() }
 }
 
 /// What the app was told last. A snapshot's clock goes on, so where the song was is noted.
@@ -464,6 +520,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     let first = told.is_none();
     let old = told.map_or(&empty, |t| &*t.all);
     let mut n = News::default();
+    if first {
+        n.about = Some(Itself { version: about::VERSION, words: about::WORDS, links: about::LINKS });
+    }
     if first || (&old.who, &old.accounts, old.adding) != (&new.who, &new.accounts, new.adding) {
         let (state, account) = match &new.who {
             Who::Unknown => ("unknown", None),
@@ -525,8 +584,17 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if !same(&old.concerts, &new.concerts) || !same_maybe(&old.near, &new.near) {
         n.concerts = Some(Stage::new(&new.concerts, new.near.as_deref()));
     }
+    if !same_sheet(&old.moods, &new.moods) {
+        n.moods = Some((&new.moods).into());
+    }
+    if !same(&old.releases, &new.releases) {
+        n.releases = Some((&*new.releases).into());
+    }
     if !same_maybe(&old.near, &new.near) {
         n.near = new.near.as_deref().map(Place::from);
+    }
+    if old.opens != new.opens {
+        n.opens = new.opens.as_ref().map(|(number, url)| Opens { number: *number, url });
     }
     n.songs = entries(
         &old.songs,
@@ -539,6 +607,8 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     );
     n.artists = entries(&old.artists, &new.artists, same_sheet, |_, s| s.into());
     n.albums = entries(&old.albums, &new.albums, same_sheet, |_, s| s.into());
+    n.mood = entries(&old.mood, &new.mood, same_sheet, |_, s| s.into());
+    n.credits = entries(&old.credits, &new.credits, same_sheet, |_, s| s.into());
     n.tours = entries(&old.tours, &new.tours, same, |_, t| (&**t).into());
     let json = serde_json::to_vec(&n)?;
     Ok((json != b"{}").then_some(json))

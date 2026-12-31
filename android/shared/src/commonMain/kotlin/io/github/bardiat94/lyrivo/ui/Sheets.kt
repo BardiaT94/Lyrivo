@@ -195,7 +195,9 @@ private fun SongSheet(song: Track, list: String?) = Column(Modifier.verticalScro
     song.artists.take(2).forEach { a -> Item(Icons.Artist, a.name, "Artist") { ui.artist(a) } }
     song.album?.let { a -> Item(Icons.Album, a.name, "Album") { ui.album(a) } }
     if (playing) Item(Icons.Moon, stopsIn(Now.deck)?.let { "Sleep timer, stops $it" } ?: "Sleep timer") { ui.sheet = Sheet.Sleep }
+    Item(Icons.Video, "Watch the video on YouTube") { done { Ask.video(song) } }
     Item(Icons.Info, "Song details") { ui.sheet = Sheet.Details(song) }
+    Item(Icons.Words, "Find on Musixmatch") { done { if (!browse(musixmatch(song))) ui.said = "No browser could be opened" } }
 }
 
 @Composable
@@ -267,6 +269,18 @@ private fun ListSheet(id: String) = Column(Modifier.verticalScroll(rememberScrol
     if (id in Now.downloads) Item(Icons.Keep, "Remove the download") { Ask.undownload(id); ui.sheet = null }
     else if (canDownload) Item(Icons.Keep, "Download") { ui.sheet = null; ui.download(id) }
     if (!l.stays) Item(Icons.Delete, if (l.own) "Delete" else "Remove from library") { ui.sheet = Sheet.DeleteList(l) }
+}
+
+private val NOISE = Regex("""\s*[(\[][^()\[\]]*(official|video|audio|lyric|visualizer|feat|ft\.|with |prod)[^()\[\]]*[)\]]\s*$""", RegexOption.IGNORE_CASE)
+
+/** The search of Musixmatch for a song, as `musixmatch` in the engine makes it for the desktop. */
+fun musixmatch(song: Track): String {
+    val title = generateSequence(song.title.trim()) { it.replace(NOISE, "").takeIf { t -> t != it && t.isNotEmpty() } }.last()
+    val words = "$title ${song.artists.firstOrNull()?.name.orEmpty()}".trim()
+    return "https://www.musixmatch.com/search?query=" + words.encodeToByteArray().joinToString("") { b ->
+        val c = b.toInt().toChar()
+        if (c == ' ') "+" else if (b > 0 && (c.isLetterOrDigit() || c in "-_.~")) "$c" else "%" + (b.toInt() and 0xff).toString(16).uppercase().padStart(2, '0')
+    }
 }
 
 /** A link to a song, or to a moment of it. */
@@ -429,7 +443,10 @@ private fun CountriesSheet() = Column(Modifier.fillMaxHeight(0.8f)) {
 private fun DetailsSheet(song: Track) = Column(Modifier.padding(horizontal = 12.dp).verticalScroll(rememberScrollState())) {
     Words(song.title, bold(20f), modifier = Modifier.padding(bottom = 10.dp))
     val added = song.added.at?.let { moment(it) }
-    val all = listOf("Artist" to song.by, "Album" to song.album?.name, "Length" to song.durationS?.let { clock(it.toLong()) }, "Added by" to song.added.by?.name, "Added" to added)
+    LaunchedEffect(song.id) { Ask.credits(song.id) }
+    val known = listOf("Artist" to song.by, "Album" to song.album?.name, "Length" to song.durationS?.let { clock(it.toLong()) }, "Added by" to song.added.by?.name, "Added" to added)
+    // Who sings is said above already.
+    val all = known + Now.credits[song.id]?.it.orEmpty().filter { it.names != song.by }.map { it.what to it.names }
     for ((what, value) in all) {
         if (value.isNullOrEmpty()) continue
         Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), Arrangement.spacedBy(12.dp)) {

@@ -265,9 +265,9 @@ fn play(source: Source, from_ms: u64, shared: &Arc<Shared>, commands: &Receiver<
         }
     };
     let explain = |e: anyhow::Error| failure().map_or(e, |why| anyhow::anyhow!("the download stopped: {why}"));
-    let mut decoder = opened.map_err(&explain)?;
+    let mut decoder = opened.map_err(explain)?;
     if from_ms > 0 {
-        decoder.seek(from_ms).map_err(&explain)?;
+        decoder.seek(from_ms).map_err(explain)?;
     }
     let channels = decoder.channels();
 
@@ -285,7 +285,7 @@ fn play(source: Source, from_ms: u64, shared: &Arc<Shared>, commands: &Receiver<
             Ok(Command::Seek(ms)) => {
                 from_ms = ms;
                 shared.position.store(ms, Relaxed);
-                decoder.seek(ms).map_err(&explain)?;
+                decoder.seek(ms).map_err(explain)?;
                 chunk.clear();
             }
             Err(_) => return Ok(()),
@@ -410,7 +410,7 @@ fn play(source: Source, from_ms: u64, shared: &Arc<Shared>, commands: &Receiver<
                 shared.decoded_all.store(false, Relaxed);
                 shared.position.store(ms, Relaxed);
                 *replace.lock().unwrap() = Some(Queue { samples, from_ms: ms, taken: 0 });
-                decoder.seek(ms).map_err(&explain)?;
+                decoder.seek(ms).map_err(explain)?;
                 if let Some(r) = &mut resampler {
                     r.clear();
                 }

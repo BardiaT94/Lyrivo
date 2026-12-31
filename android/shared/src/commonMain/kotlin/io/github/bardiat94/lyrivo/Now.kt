@@ -50,7 +50,10 @@ data class Track(
 
 /** `adds`: takes songs, one's own or shared by somebody. `pinned`: kept at the top. `stays`: YouTube's own, which cannot leave the library. `people`: those who share it. */
 @Serializable data class Playlist(val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val own: Boolean = false, val adds: Boolean = false, val pinned: Boolean = false, val stays: Boolean = false, val people: String = "", val firstNames: String = "")
-@Serializable data class Card(val kind: String, val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val song: Track? = null)
+@Serializable data class Card(val kind: String, val id: String, val title: String, val subtitle: String = "", val cover: String? = null, val song: Track? = null) {
+    /** It starts the mix of a loved song, as `starts_mix` in the engine knows it. */
+    val startsMix get() = kind == "song" && id.startsWith("mix ")
+}
 @Serializable data class Shelf(val title: String, val cards: List<Card>)
 @Serializable data class Mix(val song: Track, val songs: List<Track>)
 @Serializable data class Account(val name: String, val premium: Boolean = false, val handle: String = "", val picture: String? = null) {
@@ -91,7 +94,8 @@ data class Deck(
 @Serializable data class AddList(val id: String, val title: String, val songs: Set<String>)
 @Serializable data class Holding(val song: String, val lists: Set<String>)
 @Serializable data class Said(val number: Long, val text: String, val undo: Boolean)
-@Serializable data class Home(val loved: List<Mix> = listOf(), val recent: List<Track> = listOf(), val albums: List<Card> = listOf(), val shelves: List<Shelf> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+/** `mixes`: from loved songs and YouTube's own; `around`: the few of the shelves that are shown, one at a time. */
+@Serializable data class Home(val loved: List<Mix> = listOf(), val mixes: List<Card> = listOf(), val around: List<Shelf> = listOf(), val recent: List<Track> = listOf(), val albums: List<Card> = listOf(), val shelves: List<Shelf> = listOf(), val reading: Boolean = false, val trouble: String? = null)
 
 /** The songs that stay on the device, how many there may be, and what may be chosen: MB and its name. */
 @Serializable
@@ -152,9 +156,29 @@ data class Concerts(
     val done: Int = 0,
     val of: Int = 0,
     val nothing: String = "",
+    val home: OnHome? = null,
     val reading: Boolean = false,
     val trouble: String? = null,
 )
+
+/** Lyrivo itself: `links` are what stands on a button, and its page. */
+@Serializable data class About(val version: String = "", val words: List<String> = listOf(), val links: List<List<String>> = listOf())
+
+/** A mood or a kind of music; `id` is what the engine is asked with, `color` YouTube's own for it. */
+@Serializable data class Mood(val name: String, val id: String, val color: List<Int> = listOf(128, 128, 128))
+@Serializable data class MoodGroup(val title: String, val all: List<Mood>)
+
+/** What somebody did for a song, and the names. */
+@Serializable data class Credit(val what: String, val names: String)
+
+/** The line on Home about concerts: how many, and the next one. */
+@Serializable data class OnHome(val title: String, val next: String)
+
+/** What came out lately: albums and singles of artists they know, of others, and new songs YouTube chose. */
+@Serializable data class Releases(val yours: List<Card> = listOf(), val others: List<Card> = listOf(), val songs: List<Track> = listOf(), val reading: Boolean = false, val trouble: String? = null)
+
+/** A page of the internet the engine found for somebody; `number` is new each time. */
+@Serializable data class Opens(val number: Long, val url: String)
 
 /** Where somebody is, and how many miles are near; without `miles`, any distance. `wrong`: what was typed and is no place. */
 @Serializable
@@ -201,6 +225,7 @@ private val OLD_SAID = Said(0, "", false)
 
 @Serializable
 private data class News(
+    val about: About? = null,
     val who: Who? = null,
     val library: Library? = null,
     val deck: Deck? = null,
@@ -219,7 +244,12 @@ private data class News(
     val look: Look? = null,
     val comments: Talk? = null,
     val concerts: Concerts? = null,
+    val releases: Releases? = null,
+    val moods: Paper<List<MoodGroup>>? = null,
+    val mood: Map<String, Paper<List<Shelf>>?> = mapOf(),
+    val credits: Map<String, Paper<List<Credit>>?> = mapOf(),
     val near: Near? = null,
+    val opens: Opens? = null,
     val songs: Map<String, Songs?> = mapOf(),
     val artists: Map<String, Paper<Artist>?> = mapOf(),
     val albums: Map<String, Paper<Album>?> = mapOf(),
@@ -228,6 +258,8 @@ private data class News(
 
 /** What there is to show, as the engine said last. */
 object Now {
+    var about by mutableStateOf(About())
+        private set
     var who by mutableStateOf(Who())
         private set
     var library by mutableStateOf(Library())
@@ -266,12 +298,20 @@ object Now {
         private set
     var concerts by mutableStateOf(Concerts())
         private set
+    var releases by mutableStateOf(Releases())
+        private set
+    var moods by mutableStateOf(Paper<List<MoodGroup>>())
+        private set
     var near by mutableStateOf(Near())
+        private set
+    var opens by mutableStateOf<Opens?>(null)
         private set
     val songs = mutableStateMapOf<String, Songs>()
     val artists = mutableStateMapOf<String, Paper<Artist>>()
     val albums = mutableStateMapOf<String, Paper<Album>>()
     val tours = mutableStateMapOf<String, Tour>()
+    val mood = mutableStateMapOf<String, Paper<List<Shelf>>>()
+    val credits = mutableStateMapOf<String, Paper<List<Credit>>>()
 
     /** Where the song is, in ms. The debug build's made-up songs have a clock of their own. */
     var clock: () -> Long = Engine::position
@@ -291,6 +331,7 @@ object Now {
     }
 
     private fun take(n: News) {
+        n.about?.let { about = it }
         n.who?.let { who = it }
         n.library?.let { library = it }
         n.deck?.let { deck = it }
@@ -309,7 +350,10 @@ object Now {
         n.look?.let { look = it }
         n.comments?.let { comments = it }
         n.concerts?.let { concerts = it }
+        n.releases?.let { releases = it }
+        n.moods?.let { moods = it }
         n.near?.let { near = it }
+        n.opens?.let { opens = it }
         for ((id, new) in n.songs) {
             // Only its end comes when a list grew.
             if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
@@ -317,6 +361,8 @@ object Now {
         for ((id, new) in n.artists) if (new == null) artists.remove(id) else artists[id] = new
         for ((id, new) in n.albums) if (new == null) albums.remove(id) else albums[id] = new
         for ((id, new) in n.tours) if (new == null) tours.remove(id) else tours[id] = new
+        for ((id, new) in n.mood) if (new == null) mood.remove(id) else mood[id] = new
+        for ((id, new) in n.credits) if (new == null) credits.remove(id) else credits[id] = new
     }
 }
 
@@ -347,6 +393,12 @@ object Ask {
     fun moreComments() = send("more_comments")
     fun answers(id: String) = send("answers") { put("id", id) }
     fun concerts() = send("concerts")
+    fun releases() = send("releases")
+    fun moods() = send("moods")
+    fun mood(id: String) = send("mood") { put("id", id) }
+    /** Opens the music video of a song on YouTube. */
+    fun video(t: Track) = send("video") { song(t) }
+    fun credits(song: String) = send("credits") { put("song", song) }
 
     /** The city or ZIP code somebody is at; empty: it is not said. */
     fun near(words: String) = send("near") { put("words", words) }
@@ -417,6 +469,7 @@ data class From(val kind: String, val id: String? = null) {
         val Own = From("own")
         val Found = From("found")
         val Videos = From("videos")
+        val Releases = From("releases")
         fun list(id: String) = From("list", id)
         fun artist(id: String) = From("artist", id)
         fun album(id: String) = From("album", id)

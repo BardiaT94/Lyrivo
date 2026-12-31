@@ -1,5 +1,6 @@
 package io.github.bardiat94.lyrivo.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +45,8 @@ import io.github.bardiat94.lyrivo.Known
 import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Settings
 import io.github.bardiat94.lyrivo.blurs
+import io.github.bardiat94.lyrivo.browse
+import io.github.bardiat94.lyrivo.drawing
 
 /** A remote has a Back button of its own. */
 @Composable
@@ -128,10 +132,22 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
     }
 
     if (!tv) {
-        Heading("Concerts")
+        Heading("Concerts", "All") { ui.go(Page.Concerts) }
         val near = Now.near
         val far = near.choices.find { it.miles == near.miles }?.let { if (it.miles == null) ", any distance" else ", ${it.name}" }.orEmpty()
         Option("Where you are", "For concerts near you. It stays on this phone") { Pill(Icons.Place, if (near.place.isEmpty()) "Choose" else near.place + far) { ui.sheet = Sheet.Near } }
+    }
+
+    Heading("About")
+    val about = Now.about
+    Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Image(remember { drawing("icon/256.png") }, null, Modifier.size(64.dp))
+        Words("Lyrivo ${about.version}", bold(20f))
+    }
+    about.words.forEach { Words(it, body(14.5f), look.sub, Modifier.padding(top = 8.dp)) }
+    // A television has no browser.
+    if (!tv) FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+        about.links.zip(listOf(Icons.Share, Icons.Talk, Icons.Info)).forEach { (link, icon) -> Chip(link[0], icon) { if (!browse(link[1])) ui.said = "No browser could be opened" } }
     }
 }
 
@@ -152,44 +168,40 @@ private fun AccountRow(k: Known, on: Boolean, several: Boolean) = FlowRow(Modifi
     }
 }
 
-/** All themes, each as a small window of its colors. */
+/** The themes, dark ones and light ones, each as a small window of its colors. */
 @Composable
 fun ThemesPage(room: PaddingValues) {
-    val ui = LocalUi.current
     val look = look
-    var dark by remember { mutableStateOf(look.dark) }
-    var wanted by remember { mutableStateOf("") }
-    val list = allThemes.themes.filter { if (wanted.isBlank()) it.dark == dark else it.name.contains(wanted.trim(), true) }
+    val follows = Settings.mode == "system"
     LazyVerticalGrid(GridCells.Adaptive(158.dp), Modifier.fillMaxSize(), contentPadding = room, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                BackTitle("Theme")
-                Field("Find a theme", wanted, Icons.Search) { wanted = it }
-                Choice(listOf("Dark", "Light"), if (dark) 0 else 1) { dark = it == 0; wanted = "" }
-                val when_ = if (Settings.mode == "system") if (dark) "For when the system is dark." else "For when the system is light." else null
-                when_?.let { Words(it, body(14f), look.sub) }
-                if (list.isEmpty()) Note("No theme has “${wanted.trim()}” in its name.")
-            }
-        }
-        items(list, key = { it.name }) { t ->
-            val on = t.name == if (t.dark) Settings.dark else Settings.light
-            Column(
-                Modifier.press(RoundedCornerShape(18.dp), role = Role.RadioButton) {
-                    Settings.theme(t.name, t.dark)
-                    // Somebody who picks a light theme in a dark app wants to see it.
-                    if (t.dark != look.dark) Settings.mode(if (t.dark) "dark" else "light")
-                }.semantics { selected = on }.background(look.veil(0.10f)).then(if (on) Modifier.border(2.dp, look.accentText, RoundedCornerShape(18.dp)) else Modifier).padding(10.dp),
-                Arrangement.spacedBy(9.dp),
-            ) {
-                Row(Modifier.fillMaxWidth().height(64.dp).background(t.bg.color(), RoundedCornerShape(10.dp)).padding(6.dp), Arrangement.spacedBy(5.dp)) {
-                    Box(Modifier.fillMaxHeight().weight(0.3f).padding(top = 7.dp, start = 5.dp)) { Spacer(Modifier.size(18.dp, 5.dp).background(t.accent.color(), CircleShape)) }
-                    Column(Modifier.fillMaxHeight().weight(0.7f).background(t.panel.color(), RoundedCornerShape(6.dp)).padding(7.dp), Arrangement.SpaceBetween) {
-                        Spacer(Modifier.size(48.dp, 5.dp).background(t.text.color(), CircleShape))
-                        Spacer(Modifier.fillMaxWidth().height(9.dp).background(t.raised.color(), CircleShape))
-                    }
-                }
-                Name(t.name, semi(14f))
-            }
+        item(span = { GridItemSpan(maxLineSpan) }) { BackTitle("Theme") }
+        for (dark in listOf(look.dark, !look.dark)) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Heading(if (dark) "Dark" else "Light") }
+            if (follows) item(span = { GridItemSpan(maxLineSpan) }) { Words(if (dark) "For when the system is dark." else "For when the system is light.", body(14f), look.sub) }
+            themeCards(allThemes.themes.filter { it.dark == dark })
         }
     }
 }
+
+private fun LazyGridScope.themeCards(list: List<ThemeCard>) =
+    items(list, key = { it.name }) { t ->
+        val look = look
+        val on = t.name == allThemes.known(if (t.dark) Settings.dark else Settings.light)
+        Column(
+            Modifier.press(RoundedCornerShape(18.dp), role = Role.RadioButton) {
+                Settings.theme(t.name, t.dark)
+                // Somebody who picks a light theme in a dark app wants to see it.
+                if (Settings.mode != "system" && t.dark != look.dark) Settings.mode(if (t.dark) "dark" else "light")
+            }.semantics { selected = on }.background(look.veil(0.10f)).then(if (on) Modifier.border(2.dp, look.accentText, RoundedCornerShape(18.dp)) else Modifier).padding(10.dp),
+            Arrangement.spacedBy(9.dp),
+        ) {
+            Row(Modifier.fillMaxWidth().height(64.dp).background(t.bg.color(), RoundedCornerShape(10.dp)).padding(6.dp), Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.fillMaxHeight().weight(0.3f).padding(top = 7.dp, start = 5.dp)) { Spacer(Modifier.size(18.dp, 5.dp).background(t.accent.color(), CircleShape)) }
+                Column(Modifier.fillMaxHeight().weight(0.7f).background(t.panel.color(), RoundedCornerShape(6.dp)).padding(7.dp), Arrangement.SpaceBetween) {
+                    Spacer(Modifier.size(48.dp, 5.dp).background(t.text.color(), CircleShape))
+                    Spacer(Modifier.fillMaxWidth().height(9.dp).background(t.raised.color(), CircleShape))
+                }
+            }
+            Name(t.name, semi(14f))
+        }
+    }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The icon as a sign of one color, for bars that color it themselves. Its edges lie on whole pixels at 16. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #2e3436; }</style>
+  <g class="ColorScheme-Text" fill="currentColor">
+    <path d="M3.330 7a5 5 0 1 1 9.340 0z"/>
+    <rect x="1" y="8" width="14" height="2" rx="1"/>
+    <rect x="3" y="11" width="10" height="2" rx="1"/>
+    <rect x="5.500" y="14" width="5" height="2" rx="1"/>
+  </g>
+</svg>

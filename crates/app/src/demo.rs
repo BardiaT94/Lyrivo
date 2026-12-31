@@ -2,7 +2,7 @@
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
-//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large]
 //!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]]
@@ -138,6 +138,7 @@ pub struct Demo {
     buttons: bool,
     /// As at the first start.
     welcome: bool,
+    large: bool,
     /// See `flat_out`.
     flat: bool,
     /// Draw every picture twice, in part and whole, and compare them.
@@ -221,7 +222,10 @@ impl Demo {
                         "settings" => Some(Page::Settings),
                         "search" => Some(Page::Search),
                         "concerts" => Some(Page::Concerts),
+                        "new" => Some(Page::New),
+                        "mood" => Some(Page::Mood("Focus".into(), "Focus".into())),
                         "recent" => Some(Page::Recent),
+                        "charts" => Some(Page::Charts),
                         "artist" => Some(Page::Artist("UC-Nora Vale".into())),
                         "album" => Some(Page::Album("MPRE-Low Tide".into())),
                         _ => None,
@@ -297,6 +301,7 @@ impl Demo {
                 "--flat-out" => d.flat = true,
                 "--outside" => d.outside = true,
                 "--buttons" => d.buttons = true,
+                "--large" => d.large = true,
                 "--welcome" => d.welcome = true,
                 "--full" => d.full = true,
                 "--play" => d.playing = true,
@@ -530,6 +535,16 @@ impl Demo {
             artists: [("UC-Nora Vale".to_owned(), Sheet { it: Some(Self::artist(&song).into()), reading: Reading::No })].into(),
             albums: [("MPRE-Low Tide".to_owned(), Sheet { it: Some(Self::album(&song).into()), reading: Reading::No })].into(),
             concerts: Self::concerts().into(),
+            releases: lyrivo_core::releases::Releases {
+                yours: SONGS.iter().enumerate().map(|(k, s)| card(Kind::Album, s.2, &format!("Single • {}", s.1), k)).collect(),
+                others: SONGS.iter().enumerate().rev().map(|(k, s)| card(Kind::Album, s.2, &format!("Album • {}", s.1), k)).collect(),
+                songs: Arc::new((0..SONGS.len()).map(song).collect()),
+                reading: Reading::No,
+            }
+            .into(),
+            moods: Sheet { it: Some(Self::moods().into()), reading: Reading::No },
+            mood: [("Focus".to_owned(), Sheet { it: Some(Self::home(&song).shelves.into()), reading: Reading::No })].into(),
+            credits: [("0".to_owned(), Sheet { it: Some(Self::credits().into()), reading: Reading::No })].into(),
             tours: [("UC-Nora Vale".to_owned(), Self::tour(0, 7))].into(),
             near: Some(lyrivo_core::concerts::Near { place: "Tampa, FL".into(), at: Some((27.95, -82.46)), ..Default::default() }.into()),
             look: Look {
@@ -550,6 +565,19 @@ impl Demo {
             },
             ..Default::default()
         }
+    }
+
+    fn moods() -> Vec<model::MoodGroup> {
+        const MOOD: [[u8; 3]; 7] = [[0xff, 0x8d, 0x40], [0x33, 0x7d, 0xff], [0xcc, 0, 0], [0x7b, 0x3e, 0xdb], [0xa4, 0xc5, 0xff], [0xff, 0xc2, 0], [0, 0xa5, 0x13]];
+        [("Playlists for you", "Focus, Chill, Commute, Sleep"), ("Playlists for a mood", "Energize, Feel good, Focus, Party, Romance, Sad, Workout"), ("Playlists by genre", "Classical, Folk & acoustic, Jazz, Metal, Pop, Rock")]
+            .map(|(title, names)| model::MoodGroup { title: title.into(), all: names.split(", ").map(|n| model::Mood { id: n.into(), name: n.into(), color: MOOD[n.len() % MOOD.len()] }).collect() })
+            .into()
+    }
+
+    fn credits() -> Vec<model::Credit> {
+        [("Performed by", "Nora Vale"), ("Written by", "Nora Vale, Sam Rivers, Mira Sol, Robin Hale, Hana Reed"), ("Produced by", "Hana Reed"), ("Source", "Tall Pines Records")]
+            .map(|(what, names)| model::Credit { what: what.into(), names: names.into() })
+            .into()
     }
 
     /// Under the first song: short and long, from the right, with pictures, one with answers.
@@ -630,10 +658,13 @@ impl Demo {
             albums: SONGS.iter().enumerate().map(|(k, s)| card(Kind::Album, s.2, s.1, k)).collect(),
             shelves: vec![
                 shelf("Made for you", &["Discover Mix", "Replay Mix", "New Release Mix"]),
+                shelf("From the community", &["뉴사피", "broken heart", "background"]),
+                shelf("Mindful instrumentals", &["Deep Chill", "Ambient Focus", "Epic Film Scores"]),
                 shelf("Slow mornings", &["Mellow Indie", "Quiet Strings", "Coffee and Rain", "Sunday Folk", "Late Breakfast", "Soft Focus", "Windows Open"]),
             ],
-            reading: Reading::No,
+            ..Default::default()
         }
+        .arranged()
     }
 
     fn charts() -> Charts {
@@ -729,6 +760,9 @@ impl Demo {
             && let Some(to) = app.demo.free.take()
         {
             app.sheet.scrolled(to);
+        }
+        if app.demo.drawn == 8 && std::mem::take(&mut app.demo.large) {
+            app.enlarge(Rect::from_min_size(egui::pos2(300.0, 200.0), vec2(300.0, 300.0)), 22.0, "made-up:0", SONGS[0].0, SONGS[0].1);
         }
         Self::turn(app);
         if !app.demo.menu.is_empty()

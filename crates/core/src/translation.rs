@@ -2,11 +2,15 @@
 //! Google before somebody asks for it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use model::Translation;
 
 use crate::backend::{Worker, lock};
 use crate::deck::Deck;
+
+/// How long to wait before Google is asked again, each time it did not answer.
+const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
 /// Whether a translation is on its way, with its language.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,8 +44,19 @@ impl Worker {
         let found = match kept {
             Some(t) => Ok(t),
             None => {
-                let lines: Vec<&str> = words.lines.iter().map(|l| l.text.as_str()).collect();
-                let new = self.google.translate(&lines, &to).await;
+                let mut new = self.google.translate(&words.lines, &to).await;
+                // On a slow line one request in a few is lost, and the next one arrives.
+                for wait in AGAIN {
+                    let Err(e) = &new else { break };
+                    log::info!("no translation yet: {e:#}");
+                    tokio::time::sleep(wait).await;
+                    // Somebody went on to another song, or to another language.
+                    let now = lock(&self.shown).deck.clone();
+                    if now.song.is_none_or(|s| s.id != song.id) || now.translating != Translating::Yes(to.clone()) {
+                        return;
+                    }
+                    new = self.google.translate(&words.lines, &to).await;
+                }
                 if let Ok(t) = &new
                     && let Err(e) = lock(&self.store).set_translation(&song.id, &words, t)
                 {

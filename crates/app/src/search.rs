@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::{Id, Key, Pos2, Rect, Ui, pos2, vec2};
 use model::{Card, Kind};
 
-use crate::app::{App, Page};
+use crate::app::{App, Page, title};
 use crate::backend::{Command, Reading};
 use crate::icons;
 use crate::pages::{More, by_name};
@@ -20,6 +20,7 @@ const PAUSE: f64 = 0.7;
 const FEW: usize = 5;
 
 const FEELINGS: [&str; 6] = ["Calm, no words, for studying", "80s pop", "Metal", "ویگن و آهنگ‌های قدیمی", "For a night drive", "Something to sleep to"];
+/// Until YouTube's own are here.
 const MOODS: [&str; 12] = ["Focus", "Chill", "Commute", "Party", "Romance", "Sad", "Workout", "Jazz", "Classical", "Decades", "Hip-hop", "Folk"];
 
 /// What stands in the field.
@@ -84,26 +85,74 @@ impl App {
     fn suggestions(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
         let mut y = at.y;
         let mut picked = None;
-        for (name, all) in [("Say what you feel like", &FEELINGS[..]), ("Or pick one", &MOODS[..])] {
-            let mut spot = pos2(at.x, self.heading(ui, pos2(at.x, y), width, name));
-            for words in all {
-                let wide = kit::chip_size(ui, words).x;
-                if spot.x > at.x && spot.x + wide > at.x + width {
-                    spot = pos2(at.x, spot.y + 46.0);
-                }
-                let (_, clicked) = kit::chip(ui, &self.look, spot, None, words);
-                spot.x += wide + 8.0;
-                if clicked {
-                    picked = Some(if all.len() == MOODS.len() { format!("{words} music") } else { (*words).to_owned() });
+        let feeling;
+        (y, feeling) = self.chips(ui, pos2(at.x, y), width, "Say what you feel like", &FEELINGS);
+        if let Some(k) = feeling {
+            picked = Some(FEELINGS[k].to_owned());
+        }
+        let moods = self.now.moods.it.clone();
+        if moods.is_none() {
+            let mood;
+            (y, mood) = self.chips(ui, pos2(at.x, y), width, "Or pick one", &MOODS);
+            if let Some(k) = mood {
+                picked = Some(format!("{} music", MOODS[k]));
+            }
+        }
+        for g in moods.iter().flat_map(|m| m.iter()) {
+            const WIDE: f32 = 190.0;
+            const GAP: f32 = 10.0;
+            let top = self.heading(ui, pos2(at.x, y), width, &g.title);
+            let across = (((width + GAP) / (WIDE + GAP)) as usize).max(1);
+            let wide = (width - (across - 1) as f32 * GAP) / across as f32;
+            let rows = g.all.len().div_ceil(across) as f32;
+            let part = kit::part(ui, Rect::from_min_size(pos2(at.x, top), vec2(width, rows * (kit::TILE + GAP))), &g.title);
+            for (k, m) in g.all.iter().enumerate() {
+                let spot = vec2((k % across) as f32 * (wide + GAP), (k / across) as f32 * (kit::TILE + GAP));
+                if kit::tile(&part, &self.look, Rect::from_min_size(pos2(at.x, top) + spot, vec2(wide, kit::TILE)), &m.name, m.color) {
+                    self.go(Page::Mood(m.id.clone(), m.name.clone()));
                 }
             }
-            y = spot.y + 38.0;
+            y = top + rows * (kit::TILE + GAP) - GAP;
         }
         if let Some(words) = picked {
             self.search_for(&words);
             self.search.mood = true;
         }
         y
+    }
+
+    /// Words that are searched for, side by side under a heading. It says where they end, and which one was pressed.
+    fn chips(&self, ui: &mut Ui, at: Pos2, width: f32, name: &str, all: &[&str]) -> (f32, Option<usize>) {
+        let mut spot = pos2(at.x, self.heading(ui, at, width, name));
+        let mut picked = None;
+        let ui = kit::part(ui, Rect::from_min_size(spot, vec2(width, 38.0)), name);
+        for (k, words) in all.iter().enumerate() {
+            let wide = kit::chip_size(&ui, words).x + kit::CHIP_ICON;
+            if spot.x > at.x && spot.x + wide > at.x + width {
+                spot = pos2(at.x, spot.y + 46.0);
+            }
+            if kit::chip(&ui, &self.look, spot, Some(icons::SEARCH), words).1 {
+                picked = Some(k);
+            }
+            spot.x += wide + 8.0;
+        }
+        (spot.y + 38.0, picked)
+    }
+
+    /// The playlists YouTube has for a mood.
+    pub fn mood_page(&mut self, ui: &mut Ui, at: Pos2, width: f32, id: &str, name: &str) -> f32 {
+        let mut y = title(ui, &self.look, at, name);
+        let sheet = self.now.mood.get(id).cloned().unwrap_or_default();
+        match (&sheet.it, &sheet.reading) {
+            (Some(shelves), _) => {
+                for s in shelves.iter() {
+                    y = self.strip(ui, pos2(at.x, y), width, &s.title, &s.cards);
+                }
+                y
+            }
+            (None, Reading::Failed(why)) => self.trouble(ui, pos2(at.x, y + 24.0), width, why, Command::Mood(id.to_owned())),
+            (None, _) => self.note(ui, pos2(at.x, y + 24.0), width, "Looking for playlists"),
+        }
     }
 
     fn results(&mut self, ui: &mut Ui, at: Pos2, width: f32, words: &str) -> f32 {

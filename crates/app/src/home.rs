@@ -1,17 +1,16 @@
-//! Home: where the music stopped, mixes from loved songs, what was heard lately, what
-//! YouTube suggests, and the charts.
+//! Home: where the music stopped, mixes, what was heard lately, and one shelf at a time to look
+//! around in. Nothing else: what is not needed every day has a page of its own.
 
 use std::sync::Arc;
 
 use chrono::Timelike;
-use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Ui, pos2, vec2};
 
 use crate::app::{App, Page, title};
 use crate::backend::{Command, Reading, Who};
 use crate::deck::{Going, Order};
 use crate::icons;
 use crate::menus::Menu;
-use crate::pages::Mix;
 use crate::rows::Rows;
 use crate::{fonts, kit};
 
@@ -36,12 +35,8 @@ impl App {
         y = self.go_on(ui, pos2(at.x, y), width);
 
         let home = self.now.home.clone();
-        if !home.loved.is_empty() {
-            y = self.heading(ui, pos2(at.x, y), width, "Mixes from songs you love");
-            for m in &home.loved {
-                self.thread(ui, Rect::from_min_size(pos2(at.x, y), vec2(width, 78.0)), m);
-                y += 78.0;
-            }
+        if !home.mixes.is_empty() {
+            y = self.strip(ui, pos2(at.x, y), width, "Mixes for you", &home.mixes);
         }
         if !home.recent.is_empty() {
             let (top, all) = self.heading_with(ui, pos2(at.x, y), width, "Played recently", "All");
@@ -50,18 +45,55 @@ impl App {
                 self.go(Page::Recent);
             }
         }
-        if !home.albums.is_empty() {
-            y = self.strip(ui, pos2(at.x, y), width, "Albums you heard", &home.albums);
-        }
-        for s in &home.shelves {
-            y = self.strip(ui, pos2(at.x, y), width, &s.title, &s.cards);
-        }
+        y = self.look_around(ui, pos2(at.x, y), width);
         match &home.reading {
             Reading::Yes if home.shelves.is_empty() => y = self.note(ui, pos2(at.x, y + 24.0), width, "Reading what YouTube Music suggests"),
             Reading::Failed(why) if home.shelves.is_empty() => y = self.trouble(ui, pos2(at.x, y + 24.0), width, why, Command::Home),
             _ => {}
         }
-        self.charts(ui, pos2(at.x, y), width)
+        if let Some(c) = self.now.charts.it.clone() {
+            let r = Rect::from_min_size(pos2(at.x, y + 28.0), vec2(width, 62.0));
+            if self.leads_to(ui, r, icons::CHARTS, "Charts", &format!("Top songs, albums and artists. Now: {}", c.country)) {
+                self.go(Page::Charts);
+            }
+            y = r.bottom();
+        }
+        y
+    }
+
+    /// A few of YouTube's shelves, of which one is shown.
+    fn look_around(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
+        let home = self.now.home.clone();
+        let Some(shelf) = home.around.iter().find(|s| s.title == self.around).or(home.around.first()) else { return at.y };
+        if home.around.len() == 1 {
+            return self.strip(ui, at, width, &shelf.title, &shelf.cards);
+        }
+        let mut spot = pos2(at.x, self.heading(ui, at, width - 90.0, "Look around") - 4.0);
+        for s in &home.around {
+            let wide = kit::chip_size(ui, &s.title).x;
+            if spot.x > at.x && spot.x + wide > at.x + width {
+                spot = pos2(at.x, spot.y + 46.0);
+            }
+            if kit::pick(ui, &self.look, spot, &s.title, s.title == shelf.title).1 {
+                self.around.clone_from(&s.title);
+            }
+            spot.x += wide + 8.0;
+        }
+        self.strip_with(ui, pos2(at.x, spot.y + 54.0), width, &shelf.title, &shelf.cards, at.y + 42.0)
+    }
+
+    /// A line that leads to a page.
+    fn leads_to(&self, ui: &Ui, r: Rect, icon: icons::Icon, name: &str, under: &str) -> bool {
+        let look = self.look;
+        let press = kit::press(ui, r, ("leads to", name), name);
+        kit::fill(ui.painter(), r, 18.0, look.veil(0.05 + 0.05 * kit::warmth(ui, &press)));
+        kit::icon(ui.painter(), icon, pos2(r.left() + 30.0, r.center().y), 22.0, look.accent_text);
+        let (x, room) = (r.left() + 58.0, r.width() - 58.0 - 46.0);
+        kit::line(ui.painter(), pos2(x, r.center().y - 10.0), room, name, fonts::semi(14.0), look.text);
+        kit::line(ui.painter(), pos2(x, r.center().y + 10.0), room, under, fonts::body(12.5), look.sub);
+        kit::icon(ui.painter(), icons::FORWARD, pos2(r.right() - 24.0, r.center().y), 20.0, look.sub);
+        kit::focus(ui, &look, &press, 18.0);
+        press.clicked()
     }
 
     /// Nothing for somebody who is signed in and whose library came.
@@ -110,7 +142,7 @@ impl App {
     }
 
     /// Lyrivo's icon, put on the card the first time it is drawn.
-    fn own_icon(&self, ctx: &egui::Context) -> egui::TextureHandle {
+    pub fn own_icon(&self, ctx: &egui::Context) -> egui::TextureHandle {
         let id = egui::Id::unique("Lyrivo's icon");
         if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
             return t;
@@ -192,94 +224,70 @@ impl App {
         r.bottom()
     }
 
-    /// A song and where its mix leads.
-    fn thread(&mut self, ui: &mut Ui, r: Rect, m: &Mix) {
-        let look = self.look;
-        if !ui.is_rect_visible(r) {
-            return;
-        }
-        let ui = kit::part(ui, r, ("mix", &m.song.id));
-        let over = ui.interact(r, ui.scope_id().with("row"), Sense::hover());
-        let warm = ui.ctx().animate_bool_with_time(over.id.with("warm"), over.contains_pointer(), 0.15);
-        let p = ui.painter();
-        kit::fill(p, r, 18.0, look.veil(0.06 * warm));
-        let mid = r.center().y;
-        let place = |x: f32, side: f32| Rect::from_min_size(pos2(x, mid - side / 2.0), vec2(side, side));
-        self.cover(&ui, place(r.left() + 8.0, 60.0), 12.0, m.song.cover.as_deref());
-        let mut x = r.left() + 68.0;
-        let next: Vec<&model::Track> = m.songs.iter().filter(|t| t.id != m.song.id).collect();
-        // The rope takes the accent under the mouse: it is what the button follows.
-        let color = crate::theme::mix(crate::theme::mix(look.base, look.text, 0.45), look.mark, warm);
-        if r.width() > 620.0 {
-            p.line_segment([pos2(x, mid), pos2(x + 42.0, mid)], egui::Stroke::new(2.0, color));
-            p.circle_filled(pos2(x + 42.0, mid), 4.0, color);
-            x += 46.0;
-            // Three of one album would look like a mistake.
-            let mut covers: Vec<&str> = vec![];
-            for c in next.iter().filter_map(|t| t.cover.as_deref()) {
-                if covers.len() < 3 && !covers.contains(&c) {
-                    covers.push(c);
-                }
-            }
-            for c in covers {
-                self.cover(&ui, place(x + 8.0, 40.0), 9.0, Some(c));
-                x += 48.0;
-            }
-        }
-        x += 18.0;
-        let button = pos2(r.right() - 12.0 - kit::icon_button_width(&ui, "Start mix"), mid - 22.0);
-        let room = button.x - 14.0 - x;
-        kit::name(&ui, &over, pos2(x, mid - 10.0), room, &m.song.title, fonts::semi(14.0), look.text);
-        let mut names: Vec<&str> = vec![];
-        for n in next.iter().filter_map(|t| t.artists.first()).map(|a| a.name.as_str()) {
-            if !names.contains(&n) && m.song.artists.iter().all(|a| a.name != n) {
-                names.push(n);
-            }
-        }
-        let leads = match names[..] {
-            [] => m.song.artist_names(),
-            [a] => format!("Leads to {a} and more"),
-            [a, b, ..] => format!("Leads to {a}, {b} and more"),
-        };
-        kit::line(ui.painter(), pos2(x, mid + 10.0), room, &leads, fonts::body(12.5), look.sub);
-        if kit::icon_button(&ui, &look, button, icons::MIX, "Start mix", false).1 {
-            self.ask(Command::Play(Order::Mix(m.songs.clone())));
-            self.say(&format!("Mix from {}. {} songs are waiting", m.song.title, m.songs.len()));
-        }
-    }
-
-    fn charts(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
+    pub fn charts_page(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
         let look = self.look;
         let sheet = self.now.charts.clone();
-        let Some(c) = sheet.it else {
-            return match sheet.reading {
-                Reading::Failed(why) if !matches!(self.now.home.reading, Reading::Failed(_)) => self.trouble(ui, pos2(at.x, at.y + 24.0), width, &why, Command::Home),
-                _ => at.y,
-            };
-        };
-        let y = self.heading(ui, at, width, "Charts");
+        let mut y = title(ui, &look, at, "Charts");
+        if let Reading::Failed(why) = &sheet.reading {
+            y = self.trouble(ui, pos2(at.x, y + 14.0), width, why, Command::Home);
+        }
+        let Some(c) = sheet.it else { return y };
         // The country stands beside the word it belongs to.
-        let words = ui.painter().layout_no_wrap("Charts".into(), fonts::semi(19.0), look.text).size().x;
-        let (pill, clicked) = kit::chip(ui, &look, pos2(at.x + words + 14.0, at.y + 23.0), Some(icons::PLACE), &c.country);
+        let words = ui.painter().layout_no_wrap("Charts".into(), fonts::bold(30.0), look.text).size();
+        let (pill, clicked) = kit::chip(ui, &look, pos2(at.x + words.x + 18.0, at.y + words.y / 2.0 - 19.0), Some(icons::PLACE), &c.country);
         if clicked {
             self.open_menu(Menu::Countries, pill);
         }
         if sheet.reading == Reading::Yes {
             kit::line(ui.painter(), pos2(pill.right() + 14.0, pill.center().y), 160.0, "Reading", fonts::body(14.0), look.sub);
         }
-        let mut y = self.strip_below(ui, pos2(at.x, y + 4.0), width, "charts", &c.lists);
-        if !c.albums.is_empty() {
-            y = self.strip(ui, pos2(at.x, y), width, "Top albums", &c.albums);
-        }
-        if !c.artists.is_empty() {
-            y = self.strip(ui, pos2(at.x, y), width, "Top artists", &c.artists);
+        for (name, cards) in [("Top lists", &c.lists), ("Top albums", &c.albums), ("Top artists", &c.artists)] {
+            if !cards.is_empty() {
+                y = self.strip(ui, pos2(at.x, y), width, name, cards);
+            }
         }
         y
     }
 
+    /// What came out lately: of artists they know, of others, and new songs YouTube chose.
+    pub fn new_page(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
+        let new = self.now.releases.clone();
+        let mut y = title(ui, &self.look, at, "New");
+        let nothing = new.yours.is_empty() && new.others.is_empty() && new.songs.is_empty();
+        if let Reading::Failed(why) = &new.reading {
+            let why = if nothing { why.clone() } else { format!("{why} This is from last time.") };
+            y = self.trouble(ui, pos2(at.x, y + 14.0), width, &why, Command::Releases);
+        }
+        if nothing {
+            return if matches!(new.reading, Reading::Failed(_)) { y } else { self.note(ui, pos2(at.x, y + 24.0), width, "Looking for what came out lately") };
+        }
+        if new.yours.is_empty() {
+            y = self.heading(ui, pos2(at.x, y), width, "From artists you know");
+            y = self.note(ui, pos2(at.x, y), width, "Nothing now. Lyrivo knows them from the artists you follow, and from the playlists you open here.");
+        }
+        for (name, cards) in [("From artists you know", &new.yours), ("From others", &new.others)] {
+            if !cards.is_empty() {
+                y = self.strip(ui, pos2(at.x, y), width, name, cards);
+            }
+        }
+        if new.songs.is_empty() {
+            return y;
+        }
+        let (top, play) = self.heading_with(ui, pos2(at.x, y), width, "New songs for you", "Play all");
+        if play {
+            self.ask(Command::Play(Order::Play { songs: new.songs.clone(), at: Some(0), list: None }));
+        }
+        self.rows(ui, pos2(at.x, top), width, "new", &new.songs, Rows::default())
+    }
+
     pub fn recent_page(&mut self, ui: &mut Ui, at: Pos2, width: f32) -> f32 {
-        let y = title(ui, &self.look, at, "Played recently");
-        let songs: Arc<Vec<model::Track>> = self.now.home.recent.clone();
-        self.rows(ui, pos2(at.x, y + 18.0), width, "recent", &songs, Rows::default())
+        let mut y = title(ui, &self.look, at, "Played recently") + 18.0;
+        let home = self.now.home.clone();
+        let songs: Arc<Vec<model::Track>> = home.recent.clone();
+        if !home.albums.is_empty() {
+            y = self.strip(ui, pos2(at.x, y - 18.0), width, "Albums", &home.albums);
+            y = self.heading(ui, pos2(at.x, y), width, "Songs");
+        }
+        self.rows(ui, pos2(at.x, y), width, "recent", &songs, Rows::default())
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Align2, Context, CursorIcon, Rect, Sense, Ui, ViewportCommand, pos2, vec2};
+use lyrivo_core::about::{LINKS, VERSION, WORDS};
 use lyrivo_core::arrange::{first_names, together};
 use lyrivo_core::concerts::FAR;
 use lyrivo_core::downloads::State;
@@ -38,6 +39,8 @@ const FADE: f64 = 0.5;
 pub enum Page {
     Home,
     Search,
+    /// What came out lately.
+    New,
     Concerts,
     Settings,
     /// A playlist, by its id.
@@ -46,13 +49,16 @@ pub enum Page {
     Album(String),
     /// Everything heard lately.
     Recent,
+    Charts,
+    /// The playlists for a mood, by its id, and its name.
+    Mood(String, String),
 }
 
 impl Page {
     /// The ones in the side, which are always one click away: no way back is offered there.
     /// Settings have one, as somebody only looks in and goes on where they were.
     fn main(&self) -> bool {
-        matches!(self, Page::Home | Page::Search | Page::Concerts)
+        matches!(self, Page::Home | Page::Search | Page::New | Page::Concerts)
     }
 }
 
@@ -106,9 +112,12 @@ pub struct App {
     pub asked_large: Option<(String, egui::Pos2)>,
     /// The number of the last news that was shown.
     pub heard: u64,
-    /// Settings: which themes are listed, and the name being looked for.
-    dark: bool,
-    wanted: String,
+    /// The number of the last page of the internet that was opened.
+    opened: u64,
+    /// A cover that is looked at.
+    pub large: Option<crate::large::Large>,
+    /// The shelf that Home shows, by its title.
+    pub around: String,
     #[cfg(feature = "demo")]
     pub demo: crate::demo::Demo,
 }
@@ -121,6 +130,8 @@ impl App {
         let mut settings = crate::settings::load();
         #[cfg(feature = "demo")]
         demo.change(&mut settings);
+        // The one that was chosen may be gone.
+        settings.theme = theme::find(&settings.theme).name.into();
         let look = look(&settings);
         dress(ctx, &look);
         let pictures = Pictures::new();
@@ -160,8 +171,9 @@ impl App {
             style: Default::default(),
             asked_large: None,
             heard: 0,
-            dark: look.dark(),
-            wanted: String::new(),
+            opened: 0,
+            large: None,
+            around: String::new(),
             #[cfg(feature = "demo")]
             demo,
         }
@@ -186,7 +198,7 @@ impl App {
     pub fn no_window(&mut self) {
         self.ctx = Context::default();
         self.pictures.forget();
-        (self.lit, self.menu, self.said) = (None, None, None);
+        (self.lit, self.menu, self.said, self.large) = (None, None, None, None);
         (self.room, self.panes) = Default::default();
         self.sheet.no_window();
         self.search.no_window();
@@ -200,6 +212,14 @@ impl App {
     #[cfg(any(target_os = "macos", windows))]
     pub fn backend(&self) -> Option<&Backend> {
         self.backend.as_ref()
+    }
+
+    /// A page of the internet the backend found for somebody.
+    fn take_link(&mut self) {
+        if let Some((number, url)) = self.now.opens.clone().filter(|o| o.0 > self.opened) {
+            self.opened = number;
+            self.open_link(&url);
+        }
     }
 
     fn take_light(&mut self) {
@@ -232,6 +252,7 @@ impl App {
         if let Some(b) = &self.backend {
             self.now = b.now();
         }
+        self.take_link();
         self.take_light();
         self.keys(&ctx);
         self.pictures.arrive(&ctx);
@@ -266,6 +287,7 @@ impl App {
         self.toast(all, page);
         self.large_question();
         self.menu(all);
+        self.large_cover(all);
     }
 
     /// Called with the finished picture, before it is shown.
@@ -360,10 +382,11 @@ impl App {
         icons::logo(p, Rect::from_min_size(pos2(side.left() + 18.0, top), vec2(26.0, 26.0)), look.accent);
         p.text(pos2(side.left() + 54.0, top + 13.0), Align2::LEFT_CENTER, "Lyrivo", fonts::bold(19.0), look.text);
         let row = |y: f32| Rect::from_min_size(pos2(side.left() + 8.0, y), vec2(SIDE - 16.0, 40.0));
-        let places: [(Page, Icon, &str, f32); 4] = [
+        let places: [(Page, Icon, &str, f32); 5] = [
             (Page::Home, icons::HOME, "Home", top + 40.0),
             (Page::Search, icons::SEARCH, "Search", top + 80.0),
-            (Page::Concerts, icons::CONCERTS, "Concerts", top + 120.0),
+            (Page::New, icons::NEW, "New", top + 120.0),
+            (Page::Concerts, icons::CONCERTS, "Concerts", top + 160.0),
             (Page::Settings, icons::SETTINGS, "Settings", side.bottom() - 48.0),
         ];
         for (page, icon, name, y) in places {
@@ -371,7 +394,7 @@ impl App {
                 self.go(page);
             }
         }
-        self.lists(ui, Rect::from_min_max(pos2(side.left() + 8.0, top + 160.0), pos2(side.right() - 8.0, side.bottom() - 54.0)));
+        self.lists(ui, Rect::from_min_max(pos2(side.left() + 8.0, top + 200.0), pos2(side.right() - 8.0, side.bottom() - 54.0)));
     }
 
     /// The playlists, in the side.
@@ -536,11 +559,16 @@ impl App {
     /// Asks for what the page shows, where it is not there or old.
     pub fn arrived(&mut self) {
         match &self.page {
-            Page::Home | Page::Recent => self.ask(Command::Home),
+            Page::Home | Page::Recent | Page::Charts => self.ask(Command::Home),
             Page::List(id) => self.ask(Command::Open(id.clone())),
             Page::Artist(id) => self.ask(Command::Artist(id.clone())),
             Page::Album(id) => self.ask(Command::Album(id.clone())),
-            Page::Search => self.search.focus = true,
+            Page::Search => {
+                self.search.focus = true;
+                self.ask(Command::Moods);
+            }
+            Page::New => self.ask(Command::Releases),
+            Page::Mood(id, _) => self.ask(Command::Mood(id.clone())),
             Page::Concerts => self.ask(Command::Concerts),
             Page::Settings => {}
         }
@@ -631,6 +659,9 @@ impl App {
                 Page::Artist(id) => self.artist_page(ui, at, width, &id),
                 Page::Album(id) => self.album_page(ui, at, width, &id),
                 Page::Recent => self.recent_page(ui, at, width),
+                Page::Charts => self.charts_page(ui, at, width),
+                Page::New => self.new_page(ui, at, width),
+                Page::Mood(id, name) => self.mood_page(ui, at, width, &id, &name),
                 Page::Concerts => self.concerts_page(ui, at, width),
                 Page::Settings => self.settings_page(ui, at, width),
             };
@@ -842,6 +873,9 @@ impl App {
         }
         y += high;
 
+        kit::line(ui.painter(), pos2(at.x, y + 19.0), width, "Theme", fonts::semi(14.0), look.text);
+        y = self.themes(ui, pos2(at.x, y + 30.0), width);
+
         let own = color(theme::find(&self.settings.theme).accent);
         let names = std::iter::once(("", own)).chain(ACCENTS.map(|(name, c)| (name, color(c))));
         option(ui, y, "Color", if self.settings.accent.is_empty() { "The theme's own" } else { &self.settings.accent }, 0.0);
@@ -934,36 +968,65 @@ impl App {
         y = heading(ui, y, "Account");
         y = self.accounts(ui, pos2(at.x, y), width);
 
-        y = heading(ui, y, "Theme");
-        let (r, picked) = kit::segments(ui, &look, "dark", (Align2::LEFT_TOP, pos2(at.x, y)), &["Dark", "Light"], !self.dark as usize);
-        if let Some(k) = picked {
-            self.dark = k == 0;
-        }
-        let find = Rect::from_min_size(pos2(r.right() + 10.0, y), vec2((width - r.width() - 10.0).min(320.0), 40.0));
-        kit::field(ui, &look, find, icons::SEARCH, "Find a theme", &mut self.wanted);
-        y += 52.0;
+        y = heading(ui, y, "About");
+        y = self.about_lyrivo(ui, pos2(at.x, y), width);
+        y
+    }
 
-        let wanted = self.wanted.trim().to_lowercase();
-        let list: Vec<_> =
-            ALL.iter().filter(|t| if wanted.is_empty() { t.dark == self.dark } else { t.name.to_lowercase().contains(&wanted) }).collect();
-        if list.is_empty() {
-            let text = format!("No theme has “{}” in its name.", self.wanted.trim());
-            return kit::line(ui.painter(), pos2(at.x, y + 14.0), width, &text, fonts::body(14.0), look.sub).bottom();
-        }
-        let columns = ((width + 10.0) / 178.0).floor().max(1.0);
-        let size = vec2((width - 10.0 * (columns - 1.0)) / columns, 112.0);
+    /// The themes, dark ones and light ones. It says where they end.
+    fn themes(&mut self, ui: &Ui, at: egui::Pos2, width: f32) -> f32 {
+        const HIGH: f32 = 100.0;
+        let look = self.look;
+        let columns = ((width + 10.0) / 160.0).floor().max(1.0);
+        let size = vec2((width - 10.0 * (columns - 1.0)) / columns, HIGH);
+        let mut y = at.y;
         let mut picked = None;
-        for (k, t) in list.iter().enumerate() {
-            let (col, row) = (k % columns as usize, k / columns as usize);
-            let card = Rect::from_min_size(pos2(at.x + col as f32 * (size.x + 10.0), y + row as f32 * (size.y + 10.0)), size);
-            if ui.is_rect_visible(card) && theme_card(ui, &look, card, t, t.name == self.settings.theme) {
-                picked = Some(t.name);
+        for (name, dark) in [("Dark", true), ("Light", false)] {
+            kit::line(ui.painter(), pos2(at.x, y + 12.0), width, name, fonts::body(12.5), look.sub);
+            y += 28.0;
+            let list: Vec<_> = ALL.iter().filter(|t| t.dark == dark).collect();
+            for (k, t) in list.iter().enumerate() {
+                let (col, row) = (k % columns as usize, k / columns as usize);
+                let card = Rect::from_min_size(pos2(at.x + col as f32 * (size.x + 10.0), y + row as f32 * (size.y + 10.0)), size);
+                if ui.is_rect_visible(card) && theme_card(ui, &look, card, t, t.name == self.settings.theme) {
+                    picked = Some(t.name);
+                }
             }
+            y += (list.len() as f32 / columns).ceil() * (size.y + 10.0) + 6.0;
         }
         if let Some(name) = picked {
-            self.change(&ctx, |s| s.theme = name.into());
+            self.change(&self.ctx.clone(), |s| s.theme = name.into());
         }
-        y + (list.len() as f32 / columns).ceil() * (size.y + 10.0)
+        y
+    }
+}
+
+impl App {
+    /// What Lyrivo is, and where to find out more.
+    fn about_lyrivo(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
+        const ICON: f32 = 76.0;
+        let look = self.look;
+        let icon = self.own_icon(ui.ctx());
+        egui::Image::new(&icon).paint_at(ui, Rect::from_min_size(at, vec2(ICON, ICON)));
+        let x = at.x + ICON + 20.0;
+        let room = (at.x + width - x).min(640.0);
+        kit::line(ui.painter(), pos2(x, at.y + 12.0), room, &format!("Lyrivo {VERSION}"), fonts::bold(18.0), look.text);
+        let mut y = at.y + 28.0;
+        for words in WORDS {
+            y = kit::lines(ui.painter(), pos2(x, y), room, 5, words, &fonts::body(13.5), look.sub) + 7.0;
+        }
+        let mut spot = pos2(x, y + 5.0);
+        for ((name, url), icon) in LINKS.into_iter().zip([icons::SHARE, icons::TALK, icons::INFO]) {
+            let wide = kit::chip_size(ui, name).x + kit::CHIP_ICON;
+            if spot.x > x && spot.x + wide > at.x + width {
+                spot = pos2(x, spot.y + 46.0);
+            }
+            if kit::chip(ui, &look, spot, Some(icon), name).1 {
+                self.open_link(url);
+            }
+            spot.x += wide + 8.0;
+        }
+        spot.y + 38.0
     }
 }
 
@@ -1000,6 +1063,8 @@ fn dress(ctx: &Context, look: &Look) {
     v.window_corner_radius = 12.0.into();
     v.menu_corner_radius = 12.0.into();
     v.override_text_color = Some(look.text);
+    // Of the words in an empty field, whatever color they are given.
+    v.weak_text_color = Some(look.sub);
     v.text_cursor.stroke.color = look.accent;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
@@ -1037,7 +1102,7 @@ fn theme_card(ui: &Ui, look: &Look, card: Rect, t: &Palette, on: bool) -> bool {
     let r = kit::choose(ui, card, ("theme", t.name), t.name, on);
     let p = ui.painter();
     kit::fill(p, card, 16.0, look.veil(0.12 + 0.08 * kit::warmth(ui, &r)));
-    let mini = Rect::from_min_size(card.min + vec2(10.0, 10.0), vec2(card.width() - 20.0, 62.0));
+    let mini = Rect::from_min_size(card.min + vec2(10.0, 10.0), vec2(card.width() - 20.0, card.height() - 50.0));
     kit::fill(p, mini, 10.0, color(t.bg));
     let split = mini.left() + 5.0 + (mini.width() - 14.0) * 0.3;
     kit::fill(p, Rect::from_min_size(mini.min + vec2(11.0, 12.0), vec2((split - mini.left() - 5.0) * 0.6, 5.0)), 2.5, color(t.accent));

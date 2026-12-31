@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import io.github.bardiat94.lyrivo.Engine
@@ -78,11 +79,24 @@ class Look private constructor(val name: String, c: Colors) {
     /** Text at part strength, for fills that work on any panel. */
     fun veil(a: Float) = text.copy(alpha = a)
     val chosen = accent.copy(alpha = 0.26f)
+
+    /** The page in the color of something, as strong as the words on it allow. The same as `tinted` in the engine. */
+    fun tinted(hue: Color): Color {
+        val word = text.luminance() + 0.05f
+        fun clear(c: Color) = (c.luminance() + 0.05f).let { maxOf(it, word) / minOf(it, word) } >= 4.5f
+        return listOf(0.26f, 0.20f, 0.15f, 0.10f, 0.05f).map { blend(hue, it) }.firstOrNull(::clear) ?: base
+    }
+
+    /** `t` of a color in the page's own, as the engine mixes them. */
+    fun blend(hue: Color, t: Float) = Color(base.red + (hue.red - base.red) * t, base.green + (hue.green - base.green) * t, base.blue + (hue.blue - base.blue) * t)
 }
 
 @Serializable data class ThemeCard(val name: String, val dark: Boolean, val bg: Rgb, val panel: Rgb, val raised: Rgb, val accent: Rgb, val text: Rgb)
 @Serializable data class AccentDot(val name: String, val color: Rgb)
-@Serializable data class AllThemes(val themes: List<ThemeCard>, val accents: List<AccentDot>)
+@Serializable data class AllThemes(val themes: List<ThemeCard>, val accents: List<AccentDot>, val gone: Map<String, String> = mapOf()) {
+    /** The theme of this name; for one that is gone, the one that looks most like it. */
+    fun known(name: String) = gone[name] ?: name
+}
 
 val allThemes by lazy { json.decodeFromString<AllThemes>(Engine.themes()) }
 
@@ -119,7 +133,7 @@ fun Themed(content: @Composable () -> Unit) {
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val theme = if (dark) Settings.dark else Settings.light
+    val theme = allThemes.known(if (dark) Settings.dark else Settings.light)
     val accent = Settings.accent
     val look = remember(theme, accent) { Look(theme, accent) }
     val fonts = remember { fonts() }

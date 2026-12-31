@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
@@ -29,6 +28,9 @@ const NONE_FOR: u64 = 2 * DAY;
 const OTHERS_FOR: u64 = 14 * DAY;
 /// What nobody asked about for this long goes.
 const KEPT_FOR: u64 = 45 * DAY;
+/// When all of them were looked at last, and how often that happens without anybody at the page.
+const LOOKED: &str = "concerts looked at";
+const BY_THE_WAY: u64 = 7 * DAY;
 /// From one question to the next: many in one moment look like a robot's.
 const PAUSE: Duration = Duration::from_millis(1200);
 /// Artists asked about at one look at the page; the others wait for the next one.
@@ -264,7 +266,7 @@ impl Worker {
     }
 
     /// The artists the account follows, and when that was asked.
-    fn followed(&self) -> Option<(u64, Vec<Act>)> {
+    pub(crate) fn followed(&self) -> Option<(u64, Vec<Act>)> {
         lock(&self.store).note(FOLLOWED).ok().flatten()
     }
 
@@ -293,7 +295,7 @@ impl Worker {
     }
 
     /// Everything on the page, from what is kept.
-    fn show_concerts(&self) {
+    pub(crate) fn show_concerts(&self) {
         let (tours, near, today) = (self.tours(), self.near(), today());
         let followed = self.followed().map(|f| f.1);
         let first = followed.as_deref().unwrap_or_default();
@@ -319,17 +321,35 @@ impl Worker {
 
     /// Somebody looks at the page: what is kept at once, then what has grown old.
     pub async fn concerts(&self) {
+        self.look_at_concerts(true).await;
+    }
+
+    /// For the line on Home: once a week, and only the artists somebody follows or hears most.
+    pub(crate) async fn concerts_by_the_way(&self) {
+        let last: u64 = lock(&self.store).note(LOOKED).ok().flatten().unwrap_or(0);
+        if !self.saver() && now().saturating_sub(last) >= BY_THE_WAY {
+            self.look_at_concerts(false).await;
+        }
+    }
+
+    /// `others`: those near somebody, too.
+    async fn look_at_concerts(&self, others: bool) {
         self.show_concerts();
         if !lock(&self.busy).insert(TOURS.into()) {
             return;
         }
         let turn = self.turn();
         self.change_concerts(|c| (c.reading, c.done, c.of) = (Reading::Yes, 0, 0));
-        let result = self.ask_concerts(turn).await;
+        let result = self.ask_concerts(turn, others).await;
         if turn != self.turn() {
             return;
         }
         lock(&self.busy).remove(TOURS);
+        if result.is_ok()
+            && let Err(e) = lock(&self.store).set_note(LOOKED, &now())
+        {
+            log::warn!("when the concerts were read is not kept: {e:#}");
+        }
         self.change_concerts(|c| c.reading = match result {
             Ok(()) => Reading::No,
             Err(e) => {
@@ -339,11 +359,8 @@ impl Worker {
         });
     }
 
-    async fn ask_concerts(&self, turn: u64) -> anyhow::Result<()> {
-        // Whose artists these are is known a moment after the start.
-        while !self.ready.load(Relaxed) {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+    /// Asks whom the account follows, where that is old. `false`: somebody else is on by now.
+    pub(crate) async fn read_followed(&self, turn: u64) -> anyhow::Result<bool> {
         let kept = self.followed();
         if turn == self.turn() && self.yt.session().is_some() && kept.as_ref().is_none_or(|(at, _)| now().saturating_sub(*at) >= FOLLOWED_FOR) {
             match self.yt.followed().await {
@@ -351,10 +368,18 @@ impl Worker {
                     let act = |c: Card| Act { id: Some(c.id), name: c.title, picture: c.cover, song: None };
                     self.set_followed(now(), &all.into_iter().map(act).collect::<Vec<_>>());
                 }
-                Ok(_) => return Ok(()),
+                Ok(_) => return Ok(false),
                 Err(e) if kept.is_none() => return Err(e),
                 Err(e) => log::warn!("the followed artists were not read: {e:#}"),
             }
+        }
+        Ok(turn == self.turn())
+    }
+
+    async fn ask_concerts(&self, turn: u64, others: bool) -> anyhow::Result<()> {
+        self.somebody().await;
+        if !self.read_followed(turn).await? {
+            return Ok(());
         }
         self.show_concerts();
 
@@ -372,7 +397,7 @@ impl Worker {
         ask.truncate(AT_ONCE);
         // Those of the library that were never looked at.
         let mut names: HashSet<String> = HashSet::new();
-        if self.near().at.is_some() {
+        if others && self.near().at.is_some() {
             let own = acts(library.into_iter().map(|t| (t, 1)), usize::MAX);
             let known = own.iter().filter(|a| tours.contains_key(a.key())).count();
             self.change_concerts(|c| (c.looked, c.artists) = (known, own.len()));
@@ -565,6 +590,18 @@ pub fn summary(t: &Tour) -> String {
     }
 }
 
+/// The line on Home, of artists somebody follows or hears most: "2 concerts near you", and "Low on
+/// May 6 in Miami Beach, FL". `None` without a concert.
+pub fn on_home(c: &Concerts) -> Option<(String, String)> {
+    let all: Vec<(&Tour, &Concert)> = c.followed.tours.iter().chain(&c.heard.tours).flat_map(|t| t.all.iter().map(|x| (&**t, x))).collect();
+    let near: Vec<_> = all.iter().copied().filter(|(_, x)| x.near).collect();
+    let (of, whose) = if near.is_empty() { (all, "of artists you hear") } else { (near, "near you") };
+    let (t, x) = of.iter().min_by_key(|(_, x)| x.date)?;
+    let place = if x.city.is_empty() { String::new() } else { format!(" in {}", x.city) };
+    let count = if of.len() == 1 { "A concert".into() } else { format!("{} concerts", of.len()) };
+    Some((format!("{count} {whose}"), format!("{} on {}{place}", t.act.name, x.date.format("%b %-d"))))
+}
+
 /// "80 miles".
 pub fn distance(miles: u32) -> String {
     match miles {
@@ -605,6 +642,19 @@ mod tests {
 
     fn act(name: &str) -> Act {
         Act { id: Some(format!("UC{name}")), name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn home_names_the_next_concert_and_a_near_one_before_it() {
+        let tour = |name: &str, all: Vec<Concert>| Arc::new(Tour { act: act(name), all, ..Default::default() });
+        let mut c = Concerts::default();
+        assert_eq!(on_home(&c), None);
+        c.heard.tours = vec![tour("Low", vec![concert("2027-05-06", None)])];
+        assert_eq!(on_home(&c), Some(("A concert of artists you hear".into(), "Low on May 6".into())));
+        c.followed.tours = vec![tour("Enya", vec![concert("2027-04-01", None), Concert { city: "Tampa, FL".into(), near: true, ..concert("2027-07-09", None) }])];
+        assert_eq!(on_home(&c), Some(("A concert near you".into(), "Enya on Jul 9 in Tampa, FL".into())));
+        c.followed.tours = vec![tour("Enya", vec![concert("2027-04-01", None)])];
+        assert_eq!(on_home(&c), Some(("2 concerts of artists you hear".into(), "Enya on Apr 1".into())));
     }
 
     fn concert(date: &str, at: Option<Spot>) -> Concert {

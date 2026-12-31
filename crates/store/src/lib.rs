@@ -351,6 +351,8 @@ impl Store {
 fn stands_for(l: &Lyrics) -> i64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
+    // Goes up when lyrics are translated in a better way: those from before are made again.
+    2u8.hash(&mut h);
     l.lines.iter().for_each(|l| l.text.hash(&mut h));
     h.finish() as i64
 }

@@ -18,6 +18,7 @@ mod glass;
 mod home;
 mod icons;
 mod kit;
+mod large;
 mod memory;
 mod menus;
 mod picture;

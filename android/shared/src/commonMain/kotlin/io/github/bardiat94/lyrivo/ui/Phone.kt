@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import io.github.bardiat94.lyrivo.Ask
 import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Track
+import io.github.bardiat94.lyrivo.browse
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -91,6 +92,14 @@ fun Phone(ui: Ui) = CompositionLocalProvider(LocalUi provides ui) {
     LaunchedEffect(deck.on) { if (deck.on) ui.sounded = true }
     LaunchedEffect(Unit) { ui.arrived() }
     LaunchedEffect(Now.downloads) { ui.answered() }
+    // What was opened before the window was there is not opened again.
+    val opened = remember { mutableLongStateOf(Now.opens?.number ?: 0) }
+    LaunchedEffect(Now.opens?.number) {
+        val o = Now.opens ?: return@LaunchedEffect
+        if (o.number <= opened.longValue) return@LaunchedEffect
+        opened.longValue = o.number
+        if (!browse(o.url)) ui.said = "No browser could be opened"
+    }
     LaunchedEffect(ui.playerOpen, deck.song == null) { ui.movePlayer(ui.playerOpen && deck.song != null) }
 
     val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -137,6 +146,7 @@ fun Phone(ui: Ui) = CompositionLocalProvider(LocalUi provides ui) {
             Box(Modifier.fillMaxSize().offset { IntOffset(0, ((1f - ui.player.value) * height).roundToInt()) }) { Player(deck, height) }
         }
         Sheets(under)
+        LargeCover()
         News(Modifier.align(Alignment.BottomCenter).padding(bottom = bars.calculateBottomPadding() + with(LocalDensity.current) { dock.toDp() } + 22.dp))
     }
 }
@@ -187,12 +197,12 @@ private fun Dock(under: GraphicsLayer, modifier: Modifier, height: Int) {
     }
 }
 
-/** Home, Search, Concerts and Playlists. */
+/** Home, Search, New and Playlists. */
 @Composable
 private fun Parts(modifier: Modifier) = Row(modifier.padding(vertical = 6.dp), Arrangement.SpaceEvenly) {
     val ui = LocalUi.current
     val look = look
-    for ((page, icon, name) in listOf(Triple(Page.Home, Icons.Home, "Home"), Triple(Page.Search, Icons.Search, "Search"), Triple(Page.Concerts, Icons.Concerts, "Concerts"), Triple(Page.Lists, Icons.Lists, "Playlists"))) {
+    for ((page, icon, name) in listOf(Triple(Page.Home, Icons.Home, "Home"), Triple(Page.Search, Icons.Search, "Search"), Triple(Page.New, Icons.New, "New"), Triple(Page.Lists, Icons.Lists, "Playlists"))) {
         val on = ui.root == page
         Column(
             Modifier.weight(1f).heightIn(min = 52.dp).press(RoundedCornerShape(20.dp), role = Role.Tab) { ui.root(page) }.semantics { selected = on },

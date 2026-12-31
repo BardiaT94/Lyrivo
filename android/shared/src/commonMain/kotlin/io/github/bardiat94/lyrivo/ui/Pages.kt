@@ -8,13 +8,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -24,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,8 +41,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -52,7 +61,7 @@ import io.github.bardiat94.lyrivo.Artist
 import io.github.bardiat94.lyrivo.Ask
 import io.github.bardiat94.lyrivo.Card
 import io.github.bardiat94.lyrivo.From
-import io.github.bardiat94.lyrivo.Mix
+import io.github.bardiat94.lyrivo.Mood
 import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.Paper
 import io.github.bardiat94.lyrivo.Playlist
@@ -67,14 +76,17 @@ fun PageOf(page: Page, room: PaddingValues) = when (page) {
     Page.Home -> HomePage(room)
     Page.Search -> SearchPage(room)
     Page.Lists -> ListsPage(room)
+    Page.New -> NewPage(room)
     Page.Concerts -> ConcertsPage(room)
     Page.Settings -> SettingsPage(room)
     Page.Themes -> ThemesPage(room)
     Page.Television -> televisionPage?.invoke(room) ?: Unit
     Page.Recent -> RecentPage(room)
+    Page.Charts -> ChartsPage(room)
     is Page.List -> ListPage(page.id, room)
     is Page.Artist -> ArtistPage(page.id, room)
     is Page.Album -> AlbumPage(page.id, room)
+    is Page.Mood -> MoodPage(page.id, page.name, room)
 }
 
 /** Signs in on a television from here, where that can be done. */
@@ -129,7 +141,11 @@ private fun Strip(cards: List<Card>, room: PaddingValues) {
         itemsIndexed(cards, key = { k, c -> "$k ${c.id}" }) { _, c ->
             val round = c.kind == "artist"
             Column(Modifier.width(132.dp).press(RoundedCornerShape(20.dp), c.title) { ui.open(c) }.padding(bottom = 8.dp)) {
-                Cover(c.cover, 132.dp, if (round) 66.dp else 18.dp)
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    Cover(c.cover, 132.dp, if (round) 66.dp else 18.dp)
+                    // Its cover is that of the song the mix begins with.
+                    if (c.startsMix) Box(Modifier.padding(8.dp).size(34.dp).background(look.fill, CircleShape), Alignment.Center) { Drawn(Icons.Mix, look.ink, 18.dp) }
+                }
                 Spacer(Modifier.size(7.dp))
                 // Clear of the round corners, which would cut the first letter.
                 Column(Modifier.padding(horizontal = 4.dp)) {
@@ -165,7 +181,7 @@ private fun LazyListScope.songs(side: PaddingValues, name: String, songs: List<T
     }
 
 @Composable
-private fun Back(title: String? = null, end: (@Composable () -> Unit)? = null) {
+fun Back(title: String? = null, end: (@Composable () -> Unit)? = null) {
     val ui = LocalUi.current
     Row(Modifier.offset(x = (-12).dp).padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Round(Icons.Back, "Back") { ui.back() }
@@ -180,10 +196,10 @@ private fun Back(title: String? = null, end: (@Composable () -> Unit)? = null) {
 private fun HomePage(room: PaddingValues) {
     val ui = LocalUi.current
     val home = Now.home
-    val charts = Now.charts
     val who = Now.who
     val song = Now.deck.song
     val own = Now.library.lists.filter { it.adds }.take(10)
+    var around by rememberSaveable { mutableStateOf("") }
     val pick = who.state == "someone" && Now.addList == null && !Now.library.noDefault && own.isNotEmpty()
     Scroll(room) { side ->
         part(side, "top") {
@@ -201,30 +217,37 @@ private fun HomePage(room: PaddingValues) {
         else Now.library.trouble?.let { why -> part(side, "trouble") { Trouble(why) { Ask.refresh() } } }
         if (pick) part(side, "pick") { FirstList(own.map { it.id to it.title }) }
         if (song != null && !ui.sounded) part(side, "go on") { GoOn(song) }
-        if (home.loved.isNotEmpty()) {
-            part(side, "head loved") { Heading("Mixes from songs you love") }
-            item("loved") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = sides(room)) { itemsIndexed(home.loved) { k, m -> Thread(m) { Ask.mixLoved(k) } } }
-            }
-        }
+        strip(side, "Mixes for you", home.mixes, room)
         if (home.recent.isNotEmpty()) {
             part(side, "head recent") { Heading("Played recently", "All") { ui.go(Page.Recent) } }
             songs(side, "recent", home.recent, From.Recent, 5)
         }
-        strip(side, "Albums you heard", home.albums, room)
-        home.shelves.forEach { strip(side, it.title, it.cards, room) }
+        // One shelf at a time: all of them would hide what somebody came for.
+        val shelf = home.around.find { it.title == around } ?: home.around.firstOrNull()
+        if (shelf != null) {
+            part(side, "head around") { Heading(if (home.around.size > 1) "Look around" else shelf.title) }
+            if (home.around.size > 1) item("names around") {
+                LazyRow(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = sides(room)) { items(home.around, key = { it.title }) { OneOf(it.title, it.title == shelf.title) { around = it.title } } }
+            }
+            item("around") { androidx.compose.runtime.key(shelf.title) { Strip(shelf.cards, room) } }
+        }
         if (home.shelves.isEmpty()) {
             home.trouble?.let { why -> part(side, "no home") { Trouble(why) { Ask.home() } } }
             if (home.reading) part(side, "reading") { Note("Reading what YouTube Music suggests") }
         }
-        charts.it?.let { c ->
-            part(side, "head charts") { Heading("Charts", c.country, Icons.Place) { ui.sheet = Sheet.Countries } }
-            item("strip charts") { Strip(c.lists, room) }
-            strip(side, "Top albums", c.albums, room)
-            strip(side, "Top artists", c.artists, room)
-        }
+        Now.concerts.home?.let { c -> part(side, "concerts") { Way(Icons.Concerts, c.title, c.next) { ui.go(Page.Concerts) } } }
+        Now.charts.it?.let { c -> part(side, "charts") { Way(Icons.Charts, "Charts", "Now: ${c.country}") { ui.go(Page.Charts) } } }
     }
 }
+
+/** A line that leads to a page. */
+@Composable
+private fun Way(icon: Icon, title: String, under: String, click: () -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(top = 18.dp).heightIn(min = 64.dp).press(RoundedCornerShape(24.dp), click = click).background(look.veil(0.08f)).padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Drawn(icon, look.accentText)
+        Two(title, under)
+        Drawn(Icons.Forward, look.sub, 22.dp)
+    }
 
 /** The song from last time. */
 @Composable
@@ -243,36 +266,6 @@ private fun GoOn(song: Track) {
         Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp)) {
             Pill(Icons.Play, if (at >= 3000) "Go on" else "Play", Modifier.weight(1f), filled = true) { Ask.toggle() }
             Pill(Icons.Mix, "Start mix", Modifier.weight(1f)) { Ask.mix(song) }
-        }
-    }
-}
-
-/** A song, and where its mix leads. */
-@Composable
-private fun Thread(m: Mix, start: () -> Unit) {
-    val look = look
-    val next = m.songs.filter { it.id != m.song.id }
-    // Three of one album would look like a mistake.
-    val covers = next.mapNotNull { it.cover }.distinct().take(3)
-    val names = next.mapNotNull { it.artists.firstOrNull()?.name }.distinct().filter { n -> m.song.artists.none { it.name == n } }
-    val leads = when (names.size) {
-        0 -> m.song.by
-        1 -> "Leads to ${names[0]}"
-        else -> "Leads to ${names[0]}, ${names[1]}"
-    }
-    Column(Modifier.width(288.dp).press(RoundedCornerShape(24.dp), "Start mix from ${m.song.title}", click = start).background(look.veil(0.07f)).padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Cover(m.song.cover, 76.dp, 16.dp)
-            Box(contentAlignment = Alignment.CenterEnd) {
-                Spacer(Modifier.size(22.dp, 2.dp).background(look.veil(0.4f)))
-                Spacer(Modifier.offset(x = 4.dp).size(8.dp).background(mix(look.base, look.text, 0.6f), CircleShape))
-            }
-            Spacer(Modifier.width(6.dp))
-            covers.forEach { Cover(it, 46.dp, 12.dp, Modifier.padding(start = 6.dp)) }
-        }
-        Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Two(m.song.title, leads)
-            Box(Modifier.size(44.dp).background(look.veil(0.13f), CircleShape), Alignment.Center) { Drawn(Icons.Mix, size = 22.dp) }
         }
     }
 }
@@ -303,9 +296,55 @@ private fun FirstList(lists: List<Pair<String, String>>) = Column {
 @Composable
 private fun RecentPage(room: PaddingValues) {
     val songs = Now.home.recent
+    val albums = Now.home.albums
     Scroll(room) { side ->
         part(side) { Back("Played recently") }
+        if (albums.isNotEmpty()) {
+            strip(side, "Albums", albums, room)
+            part(side, "head recent") { Heading("Songs") }
+        }
         songs(side, "recent", songs, From.Recent)
+    }
+}
+
+@Composable
+private fun ChartsPage(room: PaddingValues) {
+    val ui = LocalUi.current
+    val charts = Now.charts
+    Scroll(room) { side ->
+        part(side, "back") { Back("Charts") { charts.it?.let { Box(Modifier.padding(end = 24.dp)) { Chip(it.country, Icons.Place) { ui.sheet = Sheet.Countries } } } } }
+        val c = charts.it ?: return@Scroll notHere(side, charts, "Reading the charts") { Ask.home() }
+        strip(side, "Top lists", c.lists, room)
+        strip(side, "Top albums", c.albums, room)
+        strip(side, "Top artists", c.artists, room)
+    }
+}
+
+// ---- what came out lately
+
+@Composable
+private fun NewPage(room: PaddingValues) {
+    val new = Now.releases
+    val nothing = new.yours.isEmpty() && new.others.isEmpty() && new.songs.isEmpty()
+    Scroll(room) { side ->
+        part(side, "top") { Title("New") }
+        new.trouble?.let { why -> part(side, "trouble") { Trouble(if (nothing) why else "$why This is from last time.") { Ask.releases() } } }
+        if (nothing) {
+            if (new.trouble == null) part(side, "reading") { Note("Looking for what came out lately") }
+            return@Scroll
+        }
+        if (new.yours.isEmpty()) part(side, "nobody") {
+            Column {
+                Heading("From artists you know")
+                Note("Nothing now. Lyrivo knows them from the artists you follow, and from the playlists you open here.")
+            }
+        }
+        strip(side, "From artists you know", new.yours, room)
+        strip(side, "From others", new.others, room)
+        if (new.songs.isNotEmpty()) {
+            part(side, "head songs") { Heading("New songs for you", "Play", Icons.Play) { Ask.play(From.Releases, 0) } }
+            songs(side, "new", new.songs, From.Releases)
+        }
     }
 }
 
@@ -333,6 +372,8 @@ private fun SearchPage(room: PaddingValues) {
         Ask.search(words)
     }
     val found = look.found.it
+    // Large letters need the whole width.
+    val across = (window().width.value / (165 * LocalDensity.current.fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 6)
     Scroll(room) { side ->
         part(side, "field") {
             Field("A song, an artist, a line, or a mood", text, Icons.Search, done = { if (words.isNotEmpty()) Ask.search(words); keyboard?.hide() }, end = {
@@ -340,13 +381,17 @@ private fun SearchPage(room: PaddingValues) {
             }) { ui.searched = it; mood = false; allOwn = false }
         }
         if (words.isEmpty()) {
-            for ((name, all) in listOf("Say what you feel like" to FEELINGS, "Or pick one" to MOODS)) {
-                part(side, name) {
-                    Column {
-                        Heading(name)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            all.forEach { w -> Chip(w) { keyboard?.hide(); ui.search(if (all === MOODS) "$w music" else w); mood = true } }
-                        }
+            part(side, "feelings") { Chips("Say what you feel like", FEELINGS) { keyboard?.hide(); ui.search(it); mood = true } }
+            val groups = Now.moods.it.orEmpty()
+            // Without YouTube's own moods, words for the search.
+            if (groups.isEmpty()) part(side, "moods") { Chips("Or pick one", MOODS) { keyboard?.hide(); ui.search("$it music"); mood = true } }
+            for (g in groups) {
+                part(side, "moods ${g.title}") { Heading(g.title) }
+                val rows = g.all.chunked(across)
+                items(rows.size, key = { "${g.title} $it" }, contentType = { "moods" }) { k ->
+                    Row(Modifier.fillMaxWidth().padding(side).padding(bottom = 10.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) {
+                        rows[k].forEach { m -> MoodTile(m, Modifier.weight(1f).fillMaxHeight()) { keyboard?.hide(); ui.go(Page.Mood(m.id, m.name)) } }
+                        repeat(across - rows[k].size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -376,6 +421,55 @@ private fun SearchPage(room: PaddingValues) {
         strip(side, "Artists", found.artists, room)
         if (!mood) strip(side, "Playlists", found.playlists, room)
         if (found.songs.isEmpty() && found.videos.isEmpty() && found.playlists.isEmpty() && found.best == null) part(side, "none") { Note("YouTube Music found nothing. Try fewer words, or the name of the artist.") }
+    }
+}
+
+/** Words that are searched for, each with the sign of the search. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Chips(title: String, all: List<String>, click: (String) -> Unit) = Column {
+    Heading(title)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { all.forEach { Chip(it, Icons.Search) { click(it) } } }
+}
+
+/** A mood is a stack of playlists: in its own color, with two sleeves that lie on each other. */
+@Composable
+private fun MoodTile(m: Mood, modifier: Modifier, click: () -> Unit) {
+    val look = look
+    val hue = m.color.color()
+    val (back, sleeve, under) = remember(look, hue) { Triple(look.tinted(hue), look.blend(hue, 0.80f), look.blend(hue, 0.50f)) }
+    Row(
+        modifier.heightIn(min = 64.dp).press(RoundedCornerShape(16.dp), "${m.name}, playlists", click = click).background(back).padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+    ) {
+        Words(m.name, semi(15f), modifier = Modifier.weight(1f), lines = 2)
+        Spacer(Modifier.size(46.dp).drawBehind {
+            val side = size.width * 0.66f
+            val at = Offset((size.width - side) / 2, (size.height - side) / 2)
+            val round = CornerRadius(side * 0.2f)
+            rotate(14f) { drawRoundRect(under, at + Offset(side * 0.13f, 0f), Size(side, side), round) }
+            rotate(-7f) {
+                val front = at - Offset(side * 0.10f, 0f)
+                drawRoundRect(sleeve, front, Size(side, side), round)
+                // The lines of a list.
+                for ((k, long) in listOf(0.56f, 0.56f, 0.34f).withIndex()) {
+                    drawRoundRect(back, front + Offset(side * 0.22f, side * (0.27f + k * 0.19f)), Size(side * long, side * 0.085f), CornerRadius(side))
+                }
+            }
+        })
+    }
+}
+
+/** The playlists YouTube has for a mood. */
+@Composable
+private fun MoodPage(id: String, name: String, room: PaddingValues) {
+    val paper = Now.mood[id]
+    Scroll(room) { side ->
+        part(side, "back") { Back(name) }
+        val shelves = paper?.it
+        if (shelves == null) notHere(side, paper, "Looking for playlists") { Ask.mood(id) }
+        // Two shelves of one name would be one key twice.
+        else shelves.distinctBy { it.title }.forEach { strip(side, it.title, it.cards, room) }
     }
 }
 
@@ -435,7 +529,8 @@ fun Mark(l: Playlist) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Head(name: String, cover: String?, round: Boolean, under: @Composable () -> Unit, buttons: @Composable () -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
-    Cover(cover, 176.dp, if (round) 88.dp else 26.dp)
+    val radius = if (round) 88.dp else 26.dp
+    Cover(cover, 176.dp, radius, Modifier.enlarges(cover, radius, name))
     Spacer(Modifier.size(4.dp))
     Words(name, bold(if (name.length > 34) 21f else 27f).copy(textAlign = TextAlign.Center), lines = 3)
     under()

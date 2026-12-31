@@ -56,7 +56,7 @@ impl Lrclib {
 
 /// A title without what is said about it: "Yellow (Official Video)", "Song (feat. Somebody)".
 /// Brackets that name another recording stay, as "(Live)" or "(2011 Remaster)" do.
-fn bare_title(title: &str) -> &str {
+pub fn bare_title(title: &str) -> &str {
     const NOISE: [&str; 9] = ["official", "video", "audio", "lyric", "visualizer", "feat", "ft.", "with ", "prod"];
     let mut t = title.trim();
     while let Some(open) = t.rfind(['(', '[']).filter(|_| t.ends_with([')', ']'])) {

@@ -19,6 +19,7 @@ refresh() {
 if [ "${1:-}" = "--remove" ]; then
     rm -f "$bin/lyrivo" "$bin/lyrivo-sign-in" "$share/applications/$id.desktop"
     for s in $sizes; do rm -f "$share/icons/hicolor/${s}x$s/apps/$id.png"; done
+    rm -f "$share/icons/hicolor/symbolic/apps/$id-symbolic.svg"
     refresh
     echo "Lyrivo is removed. Your library is still in $share/lyrivo."
     exit 0
@@ -42,6 +43,8 @@ for f in lyrivo lyrivo-sign-in; do
     mv -f "$bin/.$f.new" "$bin/$f"
 done
 for s in $sizes; do install -D -m 644 "$icons/$s.png" "$share/icons/hicolor/${s}x$s/apps/$id.png"; done
+# For the tray: bars color this one themselves.
+install -D -m 644 "$icons/lyrivo-symbolic.svg" "$share/icons/hicolor/symbolic/apps/$id-symbolic.svg"
 # The menu of programs does not always look into ~/.local/bin.
 sed "s|^Exec=.*|Exec=\"$bin/lyrivo\"|" "$here/$id.desktop" > "$share/applications/$id.desktop"
 refresh

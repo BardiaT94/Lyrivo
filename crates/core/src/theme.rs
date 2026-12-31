@@ -2,7 +2,7 @@
 //! text on it gets hard to read.
 
 use crate::light::gray;
-use crate::themes::{ALL, Palette};
+use crate::themes::{ALL, GONE, Palette};
 
 /// Red, green and blue.
 pub type Color = [u8; 3];
@@ -172,8 +172,10 @@ impl Look {
     }
 }
 
+/// The theme of this name; for one that is gone, the one that looks most like it.
 pub fn find(name: &str) -> &'static Palette {
-    ALL.iter().find(|p| p.name == name).unwrap_or(&ALL[4])
+    let name = GONE.iter().find(|g| g.1.contains(&name)).map_or(name, |g| g.0);
+    ALL.iter().find(|p| p.name == name).unwrap_or(&ALL[0])
 }
 
 pub fn accent(name: &str) -> Option<Color> {
@@ -183,6 +185,13 @@ pub fn accent(name: &str) -> Option<Color> {
 /// `t` of `b` in `a`.
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
+}
+
+/// The page in the color of something, as strong as the words on it allow. `Look.tinted` in
+/// Theme.kt is the same.
+pub fn tinted(l: &Look, hue: Color) -> Color {
+    let all = [0.26, 0.20, 0.15, 0.10, 0.05];
+    all.into_iter().map(|t| mix(l.base, hue, t)).find(|c| contrast(l.text, *c) >= TEXT_CONTRAST).unwrap_or(l.base)
 }
 
 pub fn rgb(c: Color) -> [f32; 3] {
@@ -225,6 +234,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tint_leaves_the_words_readable() {
+        let hues = [[0xcc; 3], [0xff, 0xe7, 0x80], [0xcc, 0, 0], [0x7b, 0x3e, 0xdb], [0, 0xa5, 0x13], [0x60; 3]];
+        let mut plain = 0;
+        for (name, l) in looks() {
+            for h in hues {
+                let c = tinted(&l, h);
+                assert!(contrast(l.text, c) >= TEXT_CONTRAST, "{name} {h:?}");
+                plain += (c == l.base) as usize;
+            }
+        }
+        assert_eq!(plain, 0, "every theme shows the color");
+    }
+
+    #[test]
     fn text_is_readable_in_every_theme() {
         let mut bad = vec![];
         for (name, l) in looks() {
@@ -256,7 +279,11 @@ mod tests {
         for p in &ALL {
             assert_eq!(ALL.iter().filter(|q| q.name == p.name).count(), 1, "{}", p.name);
         }
-        assert_eq!(ALL.iter().filter(|p| p.dark).count(), 79);
         assert_eq!(find("no such theme").name, "Catppuccin Mocha");
+        for (heir, gone) in GONE {
+            assert_eq!(find(heir).name, heir);
+            assert!(gone.iter().all(|g| find(g).name == heir && ALL.iter().all(|p| p.name != *g)), "{heir}");
+        }
+        assert!(!find("GitHub Light").dark && find("Dracula").dark);
     }
 }

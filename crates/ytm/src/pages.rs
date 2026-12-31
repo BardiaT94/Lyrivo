@@ -2,7 +2,7 @@
 //! a search over everything. We always ask in English, so headings can be told by words.
 
 use base64::Engine as _;
-use model::{Album, Artist, Card, Charts, Country, Found, Kind, Link, Shelf, Track};
+use model::{Album, Artist, Card, Charts, Country, Credit, Found, Kind, Link, Mood, MoodGroup, Release, Shelf, Track};
 use serde_json::Value;
 
 use crate::parse::{arr, byline, cover, find_all, next_of, row, text, unlinked_artist};
@@ -75,6 +75,93 @@ fn shelf(section: &Value) -> Option<Shelf> {
 pub(crate) fn home(v: &Value) -> (Vec<Shelf>, Option<String>) {
     let s = sections(v);
     (arr(&s["contents"]).iter().filter_map(shelf).filter(|s| !s.cards.is_empty()).collect(), next_of(s))
+}
+
+/// Moods and kinds of music, in YouTube's groups; the first one is made for the account.
+pub(crate) fn moods(v: &Value) -> Vec<MoodGroup> {
+    let one = |i: &Value| {
+        let b = &i["musicNavigationButtonRenderer"];
+        let [_, color @ ..] = (b["solid"]["leftStripeColor"].as_u64().unwrap_or(0xff80_8080) as u32).to_be_bytes();
+        Some(Mood { id: b["clickCommand"]["browseEndpoint"]["params"].as_str()?.to_owned(), name: text(&b["buttonText"])?, color })
+    };
+    let group = |s: &Value| {
+        let g = &s["gridRenderer"];
+        let all: Vec<Mood> = arr(&g["items"]).iter().filter_map(one).collect();
+        // Said so that nobody takes them for words to search with.
+        let title = match text(&g["header"]["gridHeaderRenderer"]["title"])?.as_str() {
+            "For you" => "Playlists for you".to_owned(),
+            "Moods & moments" => "Playlists for a mood".to_owned(),
+            "Genres" => "Playlists by genre".to_owned(),
+            other => other.to_owned(),
+        };
+        Some(MoodGroup { title, all }).filter(|g| !g.all.is_empty())
+    };
+    arr(&sections(v)["contents"]).iter().filter_map(group).collect()
+}
+
+/// The playlists for a mood, on shelves; some kinds have them in a grid.
+pub(crate) fn mood(v: &Value) -> Vec<Shelf> {
+    let grid = |s: &Value| {
+        let g = &s["gridRenderer"];
+        Some(Shelf { title: text(&g["header"]["gridHeaderRenderer"]["title"])?, cards: arr(&g["items"]).iter().filter_map(card).collect() })
+    };
+    arr(&sections(v)["contents"]).iter().filter_map(|s| shelf(s).or_else(|| grid(s))).filter(|s| !s.cards.is_empty()).collect()
+}
+
+/// "1.4M views" as a number, at the end of what stands under a playlist.
+fn views(subtitle: &str) -> f64 {
+    let Some(n) = subtitle.rsplit('•').next().and_then(|s| s.trim().strip_suffix(" views")) else { return 0.0 };
+    let (digits, by) = match n.chars().last() {
+        Some('K') => (&n[..n.len() - 1], 1e3),
+        Some('M') => (&n[..n.len() - 1], 1e6),
+        Some('B') => (&n[..n.len() - 1], 1e9),
+        _ => (n, 1.0),
+    };
+    digits.replace(',', "").parse::<f64>().map_or(0.0, |d| d * by)
+}
+
+/// Playlists on two shelves, in YouTube's order, which knows best what fits the words. Those hardly
+/// anybody opened come last.
+pub(crate) fn on_shelves(all: Vec<Card>) -> Vec<Shelf> {
+    const FIRST: usize = 10;
+    const FEW: f64 = 1000.0;
+    let (mut good, few): (Vec<Card>, Vec<Card>) = all.into_iter().partition(|c| views(&c.subtitle) >= FEW);
+    good.extend(few);
+    let rest = good.split_off(good.len().min(FIRST));
+    let shelf = |title: &str, cards| Shelf { title: title.into(), cards };
+    [shelf("Made by listeners", good), shelf("More of them", rest)].into_iter().filter(|s| !s.cards.is_empty()).collect()
+}
+
+/// Who made a song. Uploaded videos have nobody.
+pub(crate) fn credits(v: &Value) -> Vec<Credit> {
+    let one = |s: &&Value| {
+        let what = text(&s["title"])?;
+        let what = if what == "Music metadata provided by" { "Source".to_owned() } else { what };
+        Some(Credit { what, names: text(&s["subtitle"])?.replace('\n', ", ") })
+    };
+    find_all(v, "dismissableDialogContentSectionRenderer").iter().filter_map(one).collect()
+}
+
+/// The cards of a page of new things, which has grids and shelves.
+fn new_items(v: &Value) -> impl Iterator<Item = &Value> {
+    arr(&sections(v)["contents"]).iter().flat_map(|s| arr(&s["gridRenderer"]["items"]).iter().chain(arr(&s["musicCarouselShelfRenderer"]["contents"])))
+}
+
+/// The albums and singles on a page of new things.
+pub(crate) fn releases(v: &Value) -> Vec<Release> {
+    let one = |i: &Value| {
+        let card = card(i).filter(|c| c.kind == Kind::Album)?;
+        let mut by = Track::default();
+        byline(arr(&i["musicTwoRowItemRenderer"]["subtitle"]["runs"]), &mut by);
+        Some(Release { card, artists: by.artists })
+    };
+    new_items(v).filter_map(one).collect()
+}
+
+/// The playlist with new songs YouTube has put together for this account. Beside it stands one
+/// that is the same for everybody.
+pub(crate) fn release_mix(v: &Value) -> Option<String> {
+    new_items(v).filter_map(card).find(|c| c.kind == Kind::Playlist && c.id.starts_with("RDTMAK")).map(|c| c.id)
 }
 
 pub(crate) fn history(v: &Value) -> Vec<(String, Vec<Track>)> {
@@ -324,6 +411,55 @@ mod tests {
     fn browse(contents: Value) -> Value {
         json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {
             "contents": contents, "continuations": [{"nextContinuationData": {"continuation": "MORE"}}]}}}}]}}})
+    }
+
+    #[test]
+    fn reads_moods_and_what_is_in_one() {
+        let button = |name: &str| json!({"musicNavigationButtonRenderer": {"buttonText": {"runs": [{"text": name}]}, "clickCommand": {"browseEndpoint": {"browseId": "FEmusic_moods_and_genres_category", "params": format!("p-{name}")}}, "solid": {"leftStripeColor": 0xffcc_0010_u32}}});
+        let grid = |title: &str, items: Value| json!({"gridRenderer": {"header": {"gridHeaderRenderer": {"title": {"runs": [{"text": title}]}}}, "items": items}});
+        let groups = moods(&browse(json!([grid("For you", json!([button("Focus")])), grid("Genres", json!([button("Jazz"), button("Folk")])), grid("Empty", json!([]))])));
+        assert_eq!(groups.iter().map(|g| (g.title.as_str(), g.all.len())).collect::<Vec<_>>(), [("Playlists for you", 1), ("Playlists by genre", 2)]);
+        assert_eq!((groups[1].all[0].name.as_str(), groups[1].all[0].id.as_str()), ("Jazz", "p-Jazz"));
+        assert_eq!(groups[1].all[0].color, [0xcc, 0, 0x10]);
+        let list = |name: &str| two_row(name, "Playlist • YouTube Music", page(&format!("VL{name}"), "PLAYLIST"));
+        let shelves = mood(&browse(json!([carousel("Flow state", json!([list("A"), list("B")])), grid("All", json!([list("C")]))])));
+        assert_eq!(shelves.iter().map(|s| (s.title.as_str(), s.cards.len())).collect::<Vec<_>>(), [("Flow state", 2), ("All", 1)]);
+    }
+
+    #[test]
+    fn what_hardly_anybody_opened_comes_last() {
+        let card = |id: &str, under: &str| Card { kind: Kind::Playlist, id: id.into(), title: id.into(), subtitle: under.into(), cover: None, song: None };
+        assert_eq!(["Sam • 1.4M views", "Sam • 2,310 views", "Sam • 819 views", "Sam • 84 songs", ""].map(views), [1_400_000.0, 2310.0, 819.0, 0.0, 0.0]);
+        let mut all = vec![card("few", "Sam • 819 views"), card("some", "Sam • 144K views"), card("many", "Sam • 1.4M views")];
+        assert_eq!(on_shelves(all.clone())[0].cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["some", "many", "few"]);
+        all.extend((0..9).map(|k| card(&k.to_string(), "")));
+        assert_eq!(on_shelves(all).iter().map(|s| s.cards.len()).collect::<Vec<_>>(), [10, 2]);
+        assert!(on_shelves(vec![]).is_empty());
+    }
+
+    #[test]
+    fn reads_who_made_a_song() {
+        let part = |what: &str, names: &str| json!({"dismissableDialogContentSectionRenderer": {"title": {"runs": [{"text": what}]}, "subtitle": {"runs": [{"text": names}]}}});
+        let v = json!({"onResponseReceivedActions": [{"openPopupAction": {"popup": {"dismissableDialogRenderer": {"sections": [part("Written by", "Nora Vale, Sam Rivers"), part("Music metadata provided by", "A Label")]}}}}]});
+        assert_eq!(credits(&v).iter().map(|c| (c.what.as_str(), c.names.as_str())).collect::<Vec<_>>(), [("Written by", "Nora Vale, Sam Rivers"), ("Source", "A Label")]);
+        assert!(credits(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn reads_what_came_out_and_whose_it_is() {
+        let mut single = two_row("Low Tide", "", page("MPRE1", "ALBUM"));
+        let nora = json!({"text": "Nora Vale", "navigationEndpoint": page("UC1", "ARTIST")});
+        single["musicTwoRowItemRenderer"]["subtitle"] = json!({"runs": [{"text": "Single"}, {"text": " • "}, nora]});
+        let video = two_row("Paper Boats", "Nora Vale • 33K views", json!({"watchEndpoint": {"videoId": "v1"}}));
+        let v = browse(json!([
+            {"gridRenderer": {"items": [two_row("RELEASED", "x", page("VLRDCLAK1", "PLAYLIST")), two_row("New Release Mix", "x", page("VLRDTMAK1", "PLAYLIST"))]}},
+            carousel("Albums & singles", json!([single])),
+            carousel("Music videos", json!([video])),
+        ]));
+        let all = releases(&v);
+        assert_eq!(all.iter().map(|r| (r.card.id.as_str(), r.artists[0].id.as_deref())).collect::<Vec<_>>(), [("MPRE1", Some("UC1"))]);
+        assert_eq!(release_mix(&v).as_deref(), Some("RDTMAK1"));
+        assert!(releases(&json!({})).is_empty() && release_mix(&json!({})).is_none());
     }
 
     #[test]

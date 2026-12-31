@@ -1,9 +1,11 @@
 //! How things look, for the screens in Kotlin: pictures as bytes, colors and names as JSON.
 
+use std::collections::HashMap;
+
 use lyrivo_core::light::{self, Light, SIDE};
 use lyrivo_core::pictures::RgbImage;
 use lyrivo_core::theme::{ACCENTS, Color, Glass, Look, accent, find};
-use lyrivo_core::themes::ALL;
+use lyrivo_core::themes::{ALL, GONE};
 use serde::Serialize;
 
 /// Four bytes a pixel, the last one full.
@@ -74,10 +76,13 @@ pub fn themes() -> anyhow::Result<String> {
     struct Both {
         themes: Vec<Theme>,
         accents: Vec<Accent>,
+        /// Themes of earlier versions, and the one that looks most like each.
+        gone: HashMap<&'static str, &'static str>,
     }
     let themes = ALL.iter().map(|p| Theme { name: p.name, dark: p.dark, bg: p.bg, panel: p.panel, raised: p.raised, accent: p.accent, text: p.text }).collect();
     let accents = ACCENTS.iter().map(|(name, color)| Accent { name, color: *color }).collect();
-    Ok(serde_json::to_string(&Both { themes, accents })?)
+    let gone = GONE.iter().flat_map(|(heir, all)| all.iter().map(move |g| (*g, *heir))).collect();
+    Ok(serde_json::to_string(&Both { themes, accents, gone })?)
 }
 
 /// The languages lyrics can be translated to: Google's code, the language's own name, the English one.
@@ -96,6 +101,7 @@ mod tests {
         assert_eq!((&c["dark"], c["accent_text"].as_array().map(Vec::len)), (&serde_json::json!(false), Some(3)));
         let t: serde_json::Value = serde_json::from_str(&themes().unwrap()).unwrap();
         assert_eq!(t["themes"].as_array().map(Vec::len), Some(ALL.len()));
+        assert_eq!(t["gone"]["Dracula"], "Nord");
         assert_eq!(pixels(&RgbImage::from_pixel(2, 1, [1, 2, 3].into())), [1, 2, 3, 255, 1, 2, 3, 255]);
     }
 }

@@ -25,6 +25,8 @@ pub enum From {
     Own,
     Found,
     Videos,
+    /// The new songs YouTube put together.
+    Releases,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +86,12 @@ pub enum Ask {
     /// The page with the concerts, the city or ZIP code they are near to, and how many miles
     /// are near; without `miles`, any distance.
     Concerts,
+    Releases,
+    Moods,
+    Mood { id: String },
+    Credits { song: String },
+    /// Opens the music video of a song on YouTube.
+    Video { song: Track },
     Near { words: String },
     Within { miles: Option<u32> },
     /// The lyrics of the song that is on: without `to`, as they are sung.
@@ -160,6 +168,11 @@ impl Ask {
             Ask::MoreComments => Some(Command::MoreComments),
             Ask::Answers { id } => Some(Command::Answers(id)),
             Ask::Concerts => Some(Command::Concerts),
+            Ask::Releases => Some(Command::Releases),
+            Ask::Moods => Some(Command::Moods),
+            Ask::Mood { id } => Some(Command::Mood(id)),
+            Ask::Video { song } => Some(Command::Video(song)),
+            Ask::Credits { song } => Some(Command::Credits(song)),
             Ask::Near { words } => Some(Command::Near(words)),
             Ask::Within { miles } => Some(Command::Within(miles)),
             Ask::Translate { to } => Some(Command::Translate(to)),
@@ -189,6 +202,7 @@ impl From {
             From::Own => now.look.own.clone(),
             From::Found => found()?.songs.clone().into(),
             From::Videos => found()?.videos.clone().into(),
+            From::Releases => now.releases.songs.clone(),
         };
         (!songs.is_empty()).then_some(songs)
     }

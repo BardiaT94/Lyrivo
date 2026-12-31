@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use model::{Account, Address, Album, Artist, Card, Charts, Found, Lyrics, Playlist, Rating, Shelf, Stream, Track};
+use model::{Account, Address, Album, Artist, Card, Charts, Credit, Found, Lyrics, MoodGroup, Playlist, Rating, Release, Shelf, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -380,6 +380,54 @@ impl YouTube {
     pub async fn home(&self, more: Option<&str>) -> anyhow::Result<(Vec<Shelf>, Option<String>)> {
         let body = more.map_or_else(|| json!({"browseId": "FEmusic_home"}), |t| json!({"continuation": t}));
         Ok(pages::home(&self.call("browse", body, false).await?))
+    }
+
+    /// The moods and kinds of music YouTube has playlists for.
+    pub async fn moods(&self) -> anyhow::Result<Vec<MoodGroup>> {
+        Ok(pages::moods(&self.call("browse", json!({"browseId": "FEmusic_moods_and_genres"}), false).await?))
+    }
+
+    /// The playlists of one of them, by its id.
+    pub async fn mood(&self, id: &str) -> anyhow::Result<Vec<Shelf>> {
+        let shelves = pages::mood(&self.call("browse", json!({"browseId": "FEmusic_moods_and_genres_category", "params": id}), false).await?);
+        anyhow::ensure!(!shelves.is_empty(), "YouTube has no playlists for this now");
+        Ok(shelves)
+    }
+
+    /// Playlists people made about something YouTube has no page for, as "Persian rap".
+    pub async fn playlists_about(&self, words: &str) -> anyhow::Result<Vec<Shelf>> {
+        let v = self.call("search", json!({"query": words, "params": self.rules.search_playlists}), false).await?;
+        let shelves = pages::on_shelves(pages::found(&v).playlists);
+        anyhow::ensure!(!shelves.is_empty(), "YouTube has no playlists for this now");
+        Ok(shelves)
+    }
+
+    /// The id of a song's music video, or its own if it is one. YouTube names them to Premium
+    /// accounts only.
+    pub async fn music_video(&self, song: &str) -> anyhow::Result<Option<String>> {
+        let body = json!({"videoId": song, "isAudioOnly": true, "enablePersistentPlaylistPanel": true});
+        Ok(parse::music_video(&self.call("next", body, false).await?, song))
+    }
+
+    /// Who made a song, as far as its label says.
+    pub async fn credits(&self, song: &str) -> anyhow::Result<Vec<Credit>> {
+        Ok(pages::credits(&self.call("browse", json!({"browseId": format!("MPTC{song}")}), false).await?))
+    }
+
+    /// Albums and singles that came out lately, and the id of the playlist with new songs for this
+    /// account, if it has one. `all`: some two hundred of them and not two dozen, for one more request.
+    pub async fn releases(&self, all: bool) -> anyhow::Result<(Vec<Release>, Option<String>)> {
+        let first = self.call("browse", json!({"browseId": "FEmusic_new_releases"}), false).await?;
+        let (mut found, mix) = (pages::releases(&first), pages::release_mix(&first));
+        if all {
+            match self.call("browse", json!({"browseId": "FEmusic_new_releases_albums"}), false).await.map(|v| pages::releases(&v)) {
+                Ok(more) if more.len() > found.len() => found = more,
+                Ok(_) => log::warn!("the long list of new albums is empty"),
+                Err(e) => log::warn!("the long list of new albums was not read: {e:#}"),
+            }
+        }
+        anyhow::ensure!(!found.is_empty() || mix.is_some(), "YouTube shows nothing new");
+        Ok((found, mix))
     }
 
     /// The songs heard with this account anywhere, the last one first, under YouTube's

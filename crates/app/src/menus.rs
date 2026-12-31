@@ -21,6 +21,10 @@ const PAD: f32 = 8.0;
 const ITEM: f32 = 40.0;
 const RULE: f32 = 13.0;
 const TRIO: f32 = 62.0;
+/// The menu with what is known about a song, the words at its left, and letters in a line of names.
+const DETAILS: f32 = 372.0;
+const LABEL: f32 = 100.0;
+const NAMES: usize = 32;
 const LIST: f32 = 44.0;
 /// The parts of the menu for the language of the lyrics.
 const ORIGINAL: f32 = 58.0;
@@ -81,6 +85,18 @@ const SLEEPS: [(&str, Option<Sleep>); 5] =
 /// Artists of one song that the menu names.
 const ARTISTS: usize = 2;
 
+/// Names in lines of so many letters at most. One that is longer has a line of its own.
+fn broken(names: &str, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    for name in names.split(", ") {
+        match lines.last_mut() {
+            Some(l) if l.chars().count() + name.chars().count() + 2 <= most => *l = format!("{l}, {name}"),
+            _ => lines.push(name.to_owned()),
+        }
+    }
+    lines
+}
+
 /// How many items lead to its artists and its album.
 fn leads(song: &Track) -> usize {
     song.artists.len().min(ARTISTS) + song.album.is_some() as usize
@@ -127,6 +143,9 @@ impl App {
         if let Menu::Pick(song) = &what {
             self.edit(Edit::Where(song.id.clone()));
         }
+        if let Menu::Details(song) = &what {
+            self.ask(Command::Credits(song.id.clone()));
+        }
         self.menu = Some(Open { what, anchor, since: self.ctx.input(|i| i.time), name: None });
     }
 
@@ -159,11 +178,11 @@ impl App {
     fn menu_size(&self, what: &Menu, all: Rect) -> egui::Vec2 {
         let height = match what {
             Menu::Volume => return vec2(250.0, 84.0),
-            Menu::Details(song) => return vec2(320.0, 2.0 * PAD + 46.0 + self.details(song).len() as f32 * 24.0),
+            Menu::Details(song) => return vec2(DETAILS, 2.0 * PAD + 46.0 + self.details(song).len() as f32 * 24.0),
             Menu::Song { song, list, bar } => {
                 let playing = self.now.deck.song.as_ref().is_some_and(|s| s.id == song.id);
                 let own = list.as_ref().is_some_and(|l| self.now.lists.iter().any(|p| p.adds && p.id == *l) && song.can_go());
-                TRIO + 8.0 + ITEM * (2 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
+                TRIO + 8.0 + ITEM * (4 + !playing as usize + own as usize + *bar as usize + leads(song)) as f32 + RULE * 2.0
             }
             Menu::List(id) => self.list_items(id).iter().map(|i| if i.2 == ListItem::Rule { RULE } else { ITEM }).sum(),
             Menu::Share(song, line) => (2 + self.moment(song, *line).is_some() as usize + self.has_words(song) as usize) as f32 * ITEM,
@@ -346,9 +365,17 @@ impl App {
                 return true;
             }
         }
+        if self.item(ui, c.take(ITEM), icons::VIDEO, "Watch the video on YouTube") {
+            self.ask(Command::Video((**song).clone()));
+            keep = false;
+        }
         if self.item(ui, c.take(ITEM), icons::INFO, "Song details") {
             self.open_menu(Menu::Details(song.clone()), anchor);
             return true;
+        }
+        if self.item(ui, c.take(ITEM), icons::WORDS, "Find on Musixmatch") {
+            self.open_link(&lyrivo_core::pages::musixmatch(song));
+            keep = false;
         }
         keep
     }
@@ -880,7 +907,7 @@ impl App {
     }
 
     /// What is known about a song, as pairs of words.
-    fn details(&self, song: &Track) -> Vec<(&'static str, String)> {
+    fn details(&self, song: &Track) -> Vec<(String, String)> {
         let mut all = vec![("Artist", song.artist_names())];
         if let Some(a) = &song.album {
             all.push(("Album", a.name.clone()));
@@ -894,6 +921,13 @@ impl App {
         if let Some(t) = song.added.at.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)) {
             all.push(("Added", kit::moment(&t.with_timezone(&chrono::Local))));
         }
+        let mut all: Vec<(String, String)> = all.into_iter().map(|(what, text)| (what.to_owned(), text)).collect();
+        // Who sings is said above already.
+        for c in self.now.credits.get(&song.id).and_then(|s| s.it.as_ref()).into_iter().flat_map(|c| c.iter()).filter(|c| c.names != song.artist_names()) {
+            for (k, names) in broken(&c.names, NAMES).into_iter().enumerate() {
+                all.push((if k == 0 { c.what.clone() } else { String::new() }, names));
+            }
+        }
         all
     }
 
@@ -903,8 +937,8 @@ impl App {
         kit::line(ui.painter(), pos2(left, r.top() + 28.0), r.width() - 40.0, &song.title, fonts::semi(15.0), look.text);
         for (k, (what, text)) in self.details(song).into_iter().enumerate() {
             let y = r.top() + 60.0 + k as f32 * 24.0;
-            kit::line(ui.painter(), pos2(left, y), 70.0, what, fonts::body(13.0), look.sub);
-            kit::line(ui.painter(), pos2(left + 74.0, y), r.width() - 114.0, &text, fonts::body(13.0), look.text);
+            kit::line(ui.painter(), pos2(left, y), LABEL - 6.0, &what, fonts::body(13.0), look.sub);
+            kit::line(ui.painter(), pos2(left + LABEL, y), r.width() - 40.0 - LABEL, &text, fonts::body(13.0), look.text);
         }
         true
     }

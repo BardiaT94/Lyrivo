@@ -19,6 +19,7 @@ sealed interface Page {
     data object Home : Page
     data object Search : Page
     data object Lists : Page
+    data object New : Page
     data object Concerts : Page
     data object Settings : Page
     data object Themes : Page
@@ -28,9 +29,13 @@ sealed interface Page {
 
     /** Everything heard lately. */
     data object Recent : Page
+    data object Charts : Page
     data class List(val id: String) : Page
     data class Artist(val id: String) : Page
     data class Album(val id: String) : Page
+
+    /** The playlists for a mood. */
+    data class Mood(val id: String, val name: String) : Page
 }
 
 /** What comes up from below. */
@@ -81,7 +86,7 @@ enum class Tab { Words, Next, Talk }
 
 /** Where somebody is in the app. It lives as long as the window. */
 class Ui {
-    private val roots = listOf(Page.Home, Page.Search, Page.Concerts, Page.Lists)
+    private val roots = listOf(Page.Home, Page.Search, Page.New, Page.Lists)
     private val ways = roots.associateWith { mutableStateListOf<Page>(it) }
 
     /** The part of the app, by its button at the bottom. */
@@ -89,6 +94,9 @@ class Ui {
         private set
     val page get() = ways.getValue(root).last()
     var sheet by mutableStateOf<Sheet?>(null)
+
+    /** A cover that is looked at. */
+    var large by mutableStateOf<Large?>(null)
 
     /** The large player: 0 away, 1 there. */
     val player = Animatable(0f)
@@ -151,11 +159,14 @@ class Ui {
 
     /** Asks for what the page shows, where it is not there or old. */
     fun arrived() = when (val p = page) {
-        Page.Home, Page.Recent -> Ask.home()
+        Page.Home, Page.Recent, Page.Charts -> Ask.home()
+        Page.Search -> Ask.moods()
+        Page.New -> Ask.releases()
         Page.Concerts -> Ask.concerts()
         is Page.List -> Ask.open(p.id)
         is Page.Artist -> Ask.artist(p.id)
         is Page.Album -> Ask.album(p.id)
+        is Page.Mood -> Ask.mood(p.id)
         else -> {}
     }
 

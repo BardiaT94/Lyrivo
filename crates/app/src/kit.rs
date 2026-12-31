@@ -417,6 +417,9 @@ pub fn icon_buttons(ui: &Ui, look: &Look, at: egui::Pos2, right: f32, all: &[(Ic
 
 const CHIP_PAD: f32 = 16.0;
 
+/// The room an icon takes in a chip.
+pub const CHIP_ICON: f32 = 24.0;
+
 /// How large a chip without an icon will be.
 pub fn chip_size(ui: &Ui, name: &str) -> egui::Vec2 {
     let text = ui.painter().layout_no_wrap(visual(name).into_owned(), fonts::body(14.0), Color32::WHITE);
@@ -425,7 +428,7 @@ pub fn chip_size(ui: &Ui, name: &str) -> egui::Vec2 {
 
 /// A few words to pick, as wide as they are, with an icon before them where there is one.
 pub fn chip(ui: &Ui, look: &Look, at: egui::Pos2, i: Option<Icon>, name: &str) -> (Rect, bool) {
-    let left = if i.is_some() { 24.0 } else { 0.0 };
+    let left = if i.is_some() { CHIP_ICON } else { 0.0 };
     let r = Rect::from_min_size(at, chip_size(ui, name) + vec2(left, 0.0));
     let press = press(ui, r, ("chip", name), name);
     let shown = if press.is_pointer_button_down_on() { r.scale_from_center(0.96) } else { r };
@@ -438,6 +441,62 @@ pub fn chip(ui: &Ui, look: &Look, at: egui::Pos2, i: Option<Icon>, name: &str) -
     ui.painter().text(text, Align2::LEFT_CENTER, visual(name), fonts::body(14.0), look.text);
     focus(ui, look, &press, 19.0);
     (r, press.clicked())
+}
+
+/// One of a few names, of which one is `on`.
+pub fn pick(ui: &Ui, look: &Look, at: egui::Pos2, name: &str, on: bool) -> (Rect, bool) {
+    let r = Rect::from_min_size(at, chip_size(ui, name));
+    let press = choose(ui, r, ("pick", name), name, on);
+    let back = if on { look.accent.gamma_multiply(0.32) } else { look.veil(0.06 + 0.06 * warmth(ui, &press)) };
+    fill(ui.painter(), r, 19.0, back);
+    let color = if on { look.text } else { look.sub };
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, visual(name), fonts::body(14.0), color);
+    focus(ui, look, &press, 19.0);
+    (r, press.clicked())
+}
+
+/// A square with round corners, turned by so many degrees.
+fn sleeve(p: &egui::Painter, mid: egui::Pos2, side: f32, degrees: f32, color: Color32) {
+    const STEPS: usize = 5;
+    let (half, round) = (side / 2.0, side * 0.2);
+    let turn = egui::emath::Rot2::from_angle(degrees.to_radians());
+    let corner = |k: usize| {
+        let (sx, sy) = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)][k];
+        (0..=STEPS).map(move |i| {
+            let a = (k as f32 + i as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_2;
+            mid + turn * vec2(sx * (half - round) + round * a.cos(), sy * (half - round) + round * a.sin())
+        })
+    };
+    p.add(egui::Shape::convex_polygon((0..4).flat_map(corner).collect(), color, Stroke::NONE));
+}
+
+/// How high a tile is.
+pub const TILE: f32 = 64.0;
+
+/// A stack of playlists: in a color of its own, with two sleeves that lie on each other.
+pub fn tile(ui: &Ui, look: &Look, r: Rect, name: &str, hue: [u8; 3]) -> bool {
+    let press = press(ui, r, ("tile", name), &format!("{name}, playlists"));
+    let shown = if press.is_pointer_button_down_on() { r.scale_from_center(0.97) } else { r };
+    let page = crate::theme::color(lyrivo_core::theme::tinted(&look.core, hue));
+    let hue = crate::theme::color(hue);
+    let p = ui.painter();
+    fill(p, shown, 16.0, page);
+    fill(p, shown, 16.0, look.veil(0.08 * warmth(ui, &press)));
+    const SIDE: f32 = 31.0;
+    let mid = pos2(shown.right() - 34.0, shown.center().y);
+    sleeve(p, mid + vec2(4.0, 0.0), SIDE, 14.0, crate::theme::mix(look.base, hue, 0.50));
+    let front = mid - vec2(3.0, 0.0);
+    sleeve(p, front, SIDE, -7.0, crate::theme::mix(look.base, hue, 0.80));
+    // The lines of a list.
+    let turn = egui::emath::Rot2::from_angle((-7.0_f32).to_radians());
+    for (k, long) in [0.56, 0.56, 0.34].into_iter().enumerate() {
+        let from = vec2(-0.26 * SIDE, (k as f32 - 1.0) * 0.19 * SIDE);
+        p.line_segment([front + turn * from, front + turn * (from + vec2(long * SIDE, 0.0))], Stroke::new(2.4, page));
+    }
+    let room = mid.x - 30.0 - shown.left() - 16.0;
+    line(p, pos2(shown.left() + 16.0, shown.center().y), room, name, fonts::semi(14.5), look.text);
+    focus(ui, look, &press, 16.0);
+    press.clicked()
 }
 
 /// A value from 0 to 1 on a line.

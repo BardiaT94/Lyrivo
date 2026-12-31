@@ -70,6 +70,9 @@ pub struct Rules {
     pub little_itags: Vec<u64>,
     pub search_songs: String,
     pub search_videos: String,
+    /// Playlists that people made.
+    #[serde(default = "search_playlists")]
+    pub search_playlists: String,
     pub mix_prefix: String,
     pub mix_list_prefix: String,
     pub mix_params: String,
@@ -90,6 +93,10 @@ fn little_itags() -> Vec<u64> {
 }
 
 // The same for sets from before there were concerts.
+
+fn search_playlists() -> String {
+    "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D".into()
+}
 
 fn followed() -> String {
     "FEmusic_library_corpus_artists".into()
