@@ -67,6 +67,7 @@ import io.github.bardiat94.lyrivo.Paper
 import io.github.bardiat94.lyrivo.Playlist
 import io.github.bardiat94.lyrivo.Songs
 import io.github.bardiat94.lyrivo.Track
+import io.github.bardiat94.lyrivo.browse
 import io.github.bardiat94.lyrivo.drawing
 import io.github.bardiat94.lyrivo.knowsAccounts
 import kotlinx.coroutines.delay
@@ -213,6 +214,14 @@ private fun HomePage(room: PaddingValues) {
                 }
             }
         }
+        Now.update?.let { new ->
+            part(side, "newer") {
+                Row(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Way(Icons.Update, "Lyrivo ${new.version} is out", "What is new, and how to install it", 0.dp) { if (!browse(new.url)) ui.said = "No browser could be opened" } }
+                    Round(Icons.Close, "Not now", color = look.sub) { Ask.hideUpdate() }
+                }
+            }
+        }
         if (who.state == "nobody" || who.state == "signing_in") part(side, "welcome") { Welcome(who.state == "signing_in") }
         else Now.library.trouble?.let { why -> part(side, "trouble") { Trouble(why) { Ask.refresh() } } }
         if (pick) part(side, "pick") { FirstList(own.map { it.id to it.title }) }
@@ -242,8 +251,8 @@ private fun HomePage(room: PaddingValues) {
 
 /** A line that leads to a page. */
 @Composable
-private fun Way(icon: Icon, title: String, under: String, click: () -> Unit) =
-    Row(Modifier.fillMaxWidth().padding(top = 18.dp).heightIn(min = 64.dp).press(RoundedCornerShape(24.dp), click = click).background(look.veil(0.08f)).padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+private fun Way(icon: Icon, title: String, under: String, above: Dp = 18.dp, click: () -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(top = above).heightIn(min = 64.dp).press(RoundedCornerShape(24.dp), click = click).background(look.veil(0.08f)).padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         Drawn(icon, look.accentText)
         Two(title, under)
         Drawn(Icons.Forward, look.sub, 22.dp)

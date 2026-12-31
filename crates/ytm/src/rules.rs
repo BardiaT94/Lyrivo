@@ -3,6 +3,7 @@
 //! rules folder is used in place of the built-in one, so most repairs need no new release.
 
 use std::path::Path;
+use std::sync::{Arc, RwLock};
 
 use serde::Deserialize;
 
@@ -106,6 +107,42 @@ fn tickets() -> Tickets {
     Tickets { fields: "contents".into(), most: 21 }
 }
 
+/// The set in use, which can be exchanged while the program runs. That happens a few times a
+/// year, so the one before is never given back: whoever still reads it may go on.
+#[derive(Clone)]
+pub(crate) struct InUse(Arc<RwLock<&'static Rules>>);
+
+impl InUse {
+    pub fn new(rules: Rules) -> Self {
+        InUse(Arc::new(RwLock::new(Box::leak(Box::new(rules)))))
+    }
+
+    pub fn now(&self) -> &'static Rules {
+        *self.0.read().unwrap()
+    }
+
+    /// Whether this one is another than before.
+    pub fn exchange(&self, rules: Rules) -> bool {
+        let new = rules.version != self.now().version;
+        if new {
+            *self.0.write().unwrap() = Box::leak(Box::new(rules));
+        }
+        new
+    }
+}
+
+/// Puts a fetched set into the folder, if it is whole and the one that was expected.
+pub fn put(dir: &Path, version: u32, json: &str, solver_lib: &str, solver_core: &str) -> anyhow::Result<()> {
+    let set = Rules::from_parts(json, solver_lib.into(), solver_core.into())?;
+    anyhow::ensure!(set.version == version, "rules {} came in place of {version}", set.version);
+    anyhow::ensure!(!solver_lib.is_empty() && !solver_core.is_empty(), "the solver is missing");
+    let write = |name: &str, text: &str| crate::solver::write_whole(&dir.join(name), text.as_bytes());
+    write("solver.lib.js", solver_lib)?;
+    write("solver.core.js", solver_core)?;
+    // Last: it says how new the others are.
+    Ok(write("rules.json", json)?)
+}
+
 impl Rules {
     pub fn built_in() -> Self {
         Self::from_parts(RULES, SOLVER_LIB.into(), SOLVER_CORE.into()).expect("the built-in rules are valid")
@@ -139,6 +176,18 @@ impl Rules {
 mod tests {
     use super::*;
 
+    /// Fetches a set for real: `cargo test -p ytm -- --ignored rules`.
+    #[tokio::test]
+    #[ignore = "it asks GitHub"]
+    async fn a_set_comes_from_the_projects_page() {
+        let dir = std::env::temp_dir().join(format!("rules-fetched-{}", std::process::id()));
+        let yt = crate::YouTube::new(&dir, &dir).unwrap();
+        let file = async |name: &str| yt.project_file(&format!("41a09bdb28086a6ec4cb4e1e609d3f17e1821acb/crates/ytm/rules/{name}")).await.unwrap();
+        super::put(&dir, 20261230, &file("rules.json").await, &file("solver.lib.js").await, &file("solver.core.js").await).unwrap();
+        assert_eq!(Rules::load(&dir).version, Rules::built_in().version.max(20261230));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn only_a_whole_and_newer_set_replaces_the_built_in_one() {
         let dir = std::env::temp_dir().join(format!("rules-test-{}", std::process::id()));
@@ -157,6 +206,15 @@ mod tests {
         assert_eq!((new.version, new.solver_core.as_str()), (ours + 1, "core"));
         put(ours - 1);
         assert_eq!(Rules::load(&dir).version, ours);
+        // One that was fetched.
+        let json = RULES.replace(&ours.to_string(), &(ours + 2).to_string());
+        assert!(super::put(&dir, ours + 3, &json, "a", "b").is_err(), "another than was said");
+        assert!(super::put(&dir, ours + 2, &json, "a", "").is_err());
+        assert_eq!(Rules::load(&dir).version, ours);
+        super::put(&dir, ours + 2, &json, "a", "b").unwrap();
+        let used = InUse::new(Rules::built_in());
+        assert!(used.exchange(Rules::load(&dir)) && !used.exchange(Rules::load(&dir)));
+        assert_eq!((used.now().version, used.now().solver_lib.as_str()), (ours + 2, "a"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

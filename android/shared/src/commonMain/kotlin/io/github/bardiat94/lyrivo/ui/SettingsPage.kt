@@ -142,7 +142,7 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
     val about = Now.about
     Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         Image(remember { drawing("icon/256.png") }, null, Modifier.size(64.dp))
-        Words("Lyrivo ${about.version}", bold(20f))
+        Words("Lyrivo ${about.version}" + Now.update?.let { ", and ${it.version} is out" }.orEmpty(), bold(20f))
     }
     about.words.forEach { Words(it, body(14.5f), look.sub, Modifier.padding(top = 8.dp)) }
     // A television has no browser.

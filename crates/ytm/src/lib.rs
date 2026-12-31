@@ -12,14 +12,14 @@ mod tickets;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use model::{Account, Address, Album, Artist, Card, Charts, Credit, Found, Lyrics, MoodGroup, Playlist, Rating, Release, Shelf, Stream, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use rules::{Client, Rules};
+use rules::{Client, InUse, Rules};
 pub use comments::Talk;
 pub use session::Session;
 use solver::Solver;
@@ -70,7 +70,7 @@ pub struct Start {
 
 pub struct YouTube {
     http: reqwest::Client,
-    rules: Arc<Rules>,
+    rules: InUse,
     solver: Solver,
     web: tokio::sync::OnceCell<Web>,
     cache: PathBuf,
@@ -106,7 +106,7 @@ fn brand_channel(datasync: &str) -> Option<String> {
 impl YouTube {
     /// `cache`: where prepared player scripts are kept. `rules`: where newer rules may be.
     pub fn new(cache: &Path, rules: &Path) -> anyhow::Result<Self> {
-        let rules = Arc::new(Rules::load(rules));
+        let rules = InUse::new(Rules::load(rules));
         let http = trusting(reqwest::Client::builder()).connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20)).build()?;
         let cache: PathBuf = cache.to_owned();
         Ok(Self { http, solver: Solver::new(&cache, rules.clone()), rules, web: Default::default(), cache, session: RwLock::new(None), premium: Default::default(), files_cut: AtomicBool::new(false) })
@@ -115,6 +115,28 @@ impl YouTube {
     /// Has the player script prepared by `f`, instead of here.
     pub fn prepare_with(&mut self, f: Prepare) {
         self.solver.prepare_with(f);
+    }
+
+    /// How new the rules in use are.
+    pub fn rules_version(&self) -> u32 {
+        self.rules.now().version
+    }
+
+    /// Takes the rules in this folder if they are newer, without a new start.
+    pub async fn take_rules(&self, dir: &Path) -> bool {
+        let new = self.rules.exchange(Rules::load(dir));
+        if new {
+            self.solver.begin_anew().await;
+        }
+        new
+    }
+
+    /// A small file of Lyrivo's own from its page on GitHub. Nothing about anybody goes there.
+    pub async fn project_file(&self, path: &str) -> anyhow::Result<String> {
+        const MOST: u64 = 1 << 20;
+        let resp = self.http.get(format!("https://raw.githubusercontent.com/BardiaT94/Lyrivo/{path}")).header("User-Agent", "Lyrivo").send().await?.error_for_status()?;
+        anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MOST), "{path} is too large");
+        Ok(resp.text().await?)
     }
 
     // ---- account
@@ -139,7 +161,7 @@ impl YouTube {
     /// Whose cookies these are. Whoever is signed in stays, and nothing is asked in the
     /// name of the new one but who it is.
     pub async fn check(&self, cookie: &str) -> anyhow::Result<(Account, Session)> {
-        let resp = self.http.get(format!("{YOUTUBE}/results?search_query=")).header("User-Agent", &self.rules.browser_ua).header("Cookie", cookie).send().await?;
+        let resp = self.http.get(format!("{YOUTUBE}/results?search_query=")).header("User-Agent", &self.rules.now().browser_ua).header("Cookie", cookie).send().await?;
         let replaced = set_cookies(&resp);
         let html = resp.error_for_status()?.text().await?;
         let index = between(&html, "\"SESSION_INDEX\":\"", "\"").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -169,7 +191,7 @@ impl YouTube {
     }
 
     async fn youtube_premium(&self, session: &Session) -> anyhow::Result<bool> {
-        let web = &self.rules.web;
+        let web = &self.rules.now().web;
         let body = json!({"context": {"client": {"clientName": web.name, "clientVersion": web.version, "hl": "en", "gl": "US"}}, "browseId": "FEwhat_to_watch"});
         Ok(parse::youtube_premium(&self.post_signed(session, YOUTUBE, "browse", web, &body).await?))
     }
@@ -195,10 +217,10 @@ impl YouTube {
                 if let Some(web) = kept.as_ref().filter(|w| now.saturating_sub(w.at) < WEB_FOR) {
                     return Ok(web.clone());
                 }
-                let req = self.http.get(MUSIC).header("User-Agent", &self.rules.browser_ua).header("Cookie", CONSENT).header("Accept-Language", "en");
+                let req = self.http.get(MUSIC).header("User-Agent", &self.rules.now().browser_ua).header("Cookie", CONSENT).header("Accept-Language", "en");
                 let html = req.send().await?.error_for_status()?.text().await?;
                 let visitor = between(&html, "\"VISITOR_DATA\":\"", "\"").ok_or_else(|| anyhow::anyhow!("YouTube Music's page has no visitor id"))?;
-                let version = between(&html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"").unwrap_or(&self.rules.music.version);
+                let version = between(&html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"").unwrap_or(&self.rules.now().music.version);
                 // The same visitor as before, where there was one.
                 let visitor = kept.map_or_else(|| visitor.to_owned(), |w| w.visitor);
                 let web = Web { version: version.to_owned(), visitor, at: now };
@@ -216,7 +238,7 @@ impl YouTube {
         anyhow::ensure!(!must_sign || session.is_some(), "not signed in");
         let web = self.web().await?;
         let visitor = session.as_ref().and_then(|s| s.visitor.as_deref()).unwrap_or(&web.visitor);
-        let client = Client { version: web.version.clone(), ..self.rules.music.clone() };
+        let client = Client { version: web.version.clone(), ..self.rules.now().music.clone() };
         body["context"] = json!({"client": {"clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US", "visitorData": visitor}});
         let answer = match &session {
             Some(s) => self.post_signed(s, MUSIC, endpoint, &client, &body).await?,
@@ -232,7 +254,7 @@ impl YouTube {
     fn request(&self, origin: &str, endpoint: &str, client: &Client) -> reqwest::RequestBuilder {
         self.http
             .post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
-            .header("User-Agent", &self.rules.browser_ua)
+            .header("User-Agent", &self.rules.now().browser_ua)
             .header("Origin", origin)
             .header("X-Origin", origin)
             .header("Referer", format!("{origin}/"))
@@ -269,21 +291,21 @@ impl YouTube {
     // ---- music
 
     pub async fn search_songs(&self, words: &str) -> anyhow::Result<Vec<Track>> {
-        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.search_songs}), false).await?))
+        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.now().search_songs}), false).await?))
     }
 
     pub async fn search_videos(&self, words: &str) -> anyhow::Result<Vec<Track>> {
-        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.search_videos}), false).await?))
+        Ok(parse::search(&self.call("search", json!({"query": words, "params": self.rules.now().search_videos}), false).await?))
     }
 
     /// Songs like this one, the song itself first.
     pub async fn mix(&self, song: &str) -> anyhow::Result<Vec<Track>> {
-        self.radio(format!("{}{song}", self.rules.mix_prefix)).await
+        self.radio(format!("{}{song}", self.rules.now().mix_prefix)).await
     }
 
     /// Songs like those of a playlist.
     pub async fn mix_of_list(&self, playlist: &str) -> anyhow::Result<Vec<Track>> {
-        self.radio(format!("{}{playlist}", self.rules.mix_list_prefix)).await
+        self.radio(format!("{}{playlist}", self.rules.now().mix_list_prefix)).await
     }
 
     /// A mix YouTube names itself, as an artist's.
@@ -292,7 +314,7 @@ impl YouTube {
     }
 
     async fn radio(&self, id: String) -> anyhow::Result<Vec<Track>> {
-        let body = json!({"playlistId": id, "params": self.rules.mix_params, "isAudioOnly": true,
+        let body = json!({"playlistId": id, "params": self.rules.now().mix_params, "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"});
         let tracks = parse::mix(&self.call("next", body, false).await?);
         anyhow::ensure!(!tracks.is_empty(), "YouTube has no mix for this");
@@ -306,7 +328,7 @@ impl YouTube {
         let Some(page) = parse::lyrics_page(&watch) else { return Ok(None) };
         // Only the phone app gets the times. Most of its answer is the look of the page.
         const LINES: &str = "contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData(lyricLine,cueRange)";
-        let app = &self.rules.android_music;
+        let app = &self.rules.now().android_music;
         let body = json!({"context": {"client": {"clientName": app.client.name, "clientVersion": app.client.version, "hl": "en", "gl": "US"}}, "browseId": page});
         let req = self
             .http
@@ -346,7 +368,7 @@ impl YouTube {
     /// The concerts of the artist of a song that are to come, anywhere in the world. Asked
     /// without the account.
     pub async fn concerts(&self, song: &str, artist: &str) -> anyhow::Result<Events> {
-        let (client, tickets) = (&self.rules.web, &self.rules.tickets);
+        let (client, tickets) = (&self.rules.now().web, &self.rules.now().tickets);
         let visitor = &self.web().await?.visitor;
         let body = json!({"context": {"client": {"clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US", "visitorData": visitor}}, "videoId": song});
         let req = self.request(YOUTUBE, "next", client).query(&[("fields", &tickets.fields)]).header("Cookie", CONSENT).header("X-Goog-Visitor-Id", visitor);
@@ -356,7 +378,7 @@ impl YouTube {
 
     /// The artists the account follows.
     pub async fn followed(&self) -> anyhow::Result<Vec<Card>> {
-        let (mut all, mut next) = pages::followed(&self.call("browse", json!({"browseId": self.rules.followed}), true).await?);
+        let (mut all, mut next) = pages::followed(&self.call("browse", json!({"browseId": self.rules.now().followed}), true).await?);
         for _ in 0..PAGES_AT_MOST {
             let Some(token) = next.take() else { break };
             let (more, after) = pages::followed(&self.call("browse", json!({"continuation": token}), true).await?);
@@ -396,7 +418,7 @@ impl YouTube {
 
     /// Playlists people made about something YouTube has no page for, as "Persian rap".
     pub async fn playlists_about(&self, words: &str) -> anyhow::Result<Vec<Shelf>> {
-        let v = self.call("search", json!({"query": words, "params": self.rules.search_playlists}), false).await?;
+        let v = self.call("search", json!({"query": words, "params": self.rules.now().search_playlists}), false).await?;
         let shelves = pages::on_shelves(pages::found(&v).playlists);
         anyhow::ensure!(!shelves.is_empty(), "YouTube has no playlists for this now");
         Ok(shelves)
@@ -574,7 +596,7 @@ impl YouTube {
         // Its own mixes have pictures that YouTube Music draws itself.
         let drawn = host == "music.youtube.com" && url.path().starts_with("/image/");
         anyhow::ensure!(url.scheme() == "https" && (known || drawn), "not a cover's address");
-        let resp = self.http.get(url).header("User-Agent", &self.rules.browser_ua).send().await?.error_for_status()?;
+        let resp = self.http.get(url).header("User-Agent", &self.rules.now().browser_ua).send().await?.error_for_status()?;
         anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MOST), "the cover is too large");
         Ok(resp.bytes().await?.into())
     }
@@ -615,7 +637,7 @@ impl YouTube {
     }
 
     fn itags(&self, little: bool) -> &[u64] {
-        if little { &self.rules.little_itags } else { &self.rules.itags }
+        if little { &self.rules.now().little_itags } else { &self.rules.now().itags }
     }
 
     /// Whether the account has Premium, as far as that is known without asking anybody.
@@ -626,20 +648,20 @@ impl YouTube {
     async fn premium_stream(&self, song: &str, little: bool) -> anyhow::Result<Stream> {
         let session = self.session().ok_or_else(|| anyhow::anyhow!("not signed in"))?;
         let player = self.solver.player(&self.http).await?;
-        let music = &self.rules.music;
+        let music = &self.rules.now().music;
         let body = json!({
             "context": {"client": {"clientName": music.name, "clientVersion": music.version, "hl": "en", "gl": "US"}},
             "videoId": song, "contentCheckOk": true, "racyCheckOk": true,
             "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
         });
         let resp = self.post_signed(&session, MUSIC, "player", music, &body).await?;
-        let (stream, cipher) = stream::choose(&resp, self.itags(little), &self.rules.browser_ua, WEB_PLAYER)?;
+        let (stream, cipher) = stream::choose(&resp, self.itags(little), &self.rules.now().browser_ua, WEB_PLAYER)?;
         stream::solved(&self.solver, &player, stream, cipher).await
     }
 
     async fn plain_stream(&self, song: &str, little: bool) -> anyhow::Result<Stream> {
         let visitor = &self.web().await?.visitor;
-        let d = &self.rules.visionos;
+        let d = &self.rules.now().visionos;
         let body = json!({
             "context": {"client": {"clientName": d.client.name, "clientVersion": d.client.version, "deviceMake": d.device_make, "deviceModel": d.device_model,
                 "osName": d.os_name, "osVersion": d.os_version, "userAgent": d.ua, "hl": "en", "gl": "US", "visitorData": visitor}},

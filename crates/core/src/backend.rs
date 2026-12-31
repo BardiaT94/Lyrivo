@@ -101,6 +101,8 @@ pub enum Command {
     Credits(String),
     /// Opens the music video of a song on YouTube.
     Video(Track),
+    /// No more of the newer version that is told of.
+    HideUpdate,
     /// Where somebody is, as they typed it: a city or a ZIP code. Empty: it is not said.
     Near(String),
     /// How many miles are near; `None` is any distance.
@@ -186,6 +188,8 @@ pub struct Snapshot {
     /// A page of the internet that was asked for and is known now, for the app to open: a
     /// number, new each time, and the address.
     pub opens: Option<(u64, String)>,
+    /// A Lyrivo that is newer than this one.
+    pub update: Option<crate::updates::Update>,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -305,6 +309,10 @@ pub(crate) struct Worker {
     pub settled: std::sync::atomic::AtomicBool,
     /// The folder of the libraries.
     pub data: PathBuf,
+    /// The folder of newer rules for YouTube.
+    pub rules: PathBuf,
+    /// Songs did not play: whoever saw that wants to hear when they do.
+    pub broken: std::sync::atomic::AtomicBool,
     /// While one account takes another's place, no session is written down.
     pub moving: std::sync::atomic::AtomicBool,
     /// Goes up with every sign-in and sign-out: an answer for the account before is dropped.
@@ -331,13 +339,15 @@ impl Worker {
         let sounds = Arc::new(Sounds::new(&songs, keeping.bytes()));
         let (rules, elsewhere) = (folders.rules(), system.clone());
         yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), settled: Default::default(), data: folders.data.clone(), moving: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), settled: Default::default(), data: folders.data.clone(), rules: folders.rules(), broken: Default::default(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
         self.show_kept();
         tokio::spawn(pictures::serve(line, self.yt.clone(), self.covers.clone(), self.system.clone()));
         tokio::spawn(deck::run(self.clone(), deck.0, deck.1));
+        let me = self.clone();
+        tokio::spawn(async move { me.updates().await });
         let me = self.clone();
         tokio::spawn(async move {
             me.show_room().await;
@@ -370,6 +380,7 @@ impl Worker {
                     Command::WarnLarge(on) => me.choose(|k| k.warn = on).await,
                     Command::DownloadAnyway => me.download_anyway().await,
                     Command::Translate(to) => me.translate(to).await,
+                    Command::HideUpdate => me.hide_update(),
                     Command::Comments(song) => me.comments(&song).await,
                     Command::MoreComments => me.more_comments().await,
                     Command::Concerts => me.concerts().await,
@@ -388,12 +399,13 @@ impl Worker {
         {
             let mut shown = lock(&self.shown);
             let s = Arc::make_mut(&mut shown);
-            let (tray, room, near) = (s.tray, s.room, s.near.clone());
+            let (tray, room, near, update) = (s.tray, s.room, s.near.clone(), s.update.clone());
             f(s);
             // An account that goes takes everything with it but these.
             s.tray = tray;
             s.room = s.room.or(room);
             s.near = s.near.take().or(near);
+            s.update = update;
         }
         self.system.changed();
     }

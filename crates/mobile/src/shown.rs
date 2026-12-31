@@ -279,6 +279,13 @@ impl<'a> Stage<'a> {
     }
 }
 
+/// A newer Lyrivo, and the page that tells of it.
+#[derive(Serialize)]
+struct Newer<'a> {
+    version: &'a str,
+    url: &'a str,
+}
+
 /// A page of the internet that is to be opened.
 #[derive(Serialize)]
 struct Opens<'a> {
@@ -419,6 +426,8 @@ struct News<'a> {
     near: Option<Place<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opens: Option<Opens<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Maybe<Newer<'a>>,
     /// These by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
@@ -592,6 +601,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     }
     if !same_maybe(&old.near, &new.near) {
         n.near = new.near.as_deref().map(Place::from);
+    }
+    if old.update != new.update {
+        n.update = Some(new.update.as_ref().map(|u| Newer { version: &u.version, url: &u.url }));
     }
     if old.opens != new.opens {
         n.opens = new.opens.as_ref().map(|(number, url)| Opens { number: *number, url });

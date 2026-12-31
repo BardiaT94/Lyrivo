@@ -17,6 +17,8 @@ pub const CONCERTS: Icon = Icon(
     "M6.5 5.5h11a2.5 2.5 0 0 1 2.5 2.5v9.5a2.5 2.5 0 0 1 -2.5 2.5h-11a2.5 2.5 0 0 1 -2.5 -2.5v-9.5a2.5 2.5 0 0 1 2.5 -2.5z M4 10h16M8.5 3.5v4M15.5 3.5v4",
     "",
 );
+/// Something comes down to here: a newer Lyrivo.
+pub const UPDATE: Icon = Icon("M12 6.500v8M8.500 11.200l3.500 3.500 3.500-3.500M8.500 17.500h7M3.500 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0z", "");
 /// The first, the second and the third.
 pub const CHARTS: Icon = Icon("M6 19.500v-7M12 19.500v-15M18 19.500v-10", "");
 /// A film, on YouTube.

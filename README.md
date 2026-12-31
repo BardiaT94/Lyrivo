@@ -49,9 +49,10 @@ of the song. You can turn it down or off.
 - Send a link that starts at a line of the song, or a picture of its words.
 - Read what people wrote under the song on YouTube, or go to its music video.
 - Use several accounts, a sleep timer, media keys and an icon in the tray.
+- Lyrivo tells you when a newer version is out. When YouTube changes something, it can often adapt without
+  one.
 
-The songs in these pictures are made up. They show the next version, 0.1.2, while the downloads are still 0.1.1.
-Lyrivo is young, above all on macOS and Windows. If something breaks, please
+The songs in these pictures are made up. Lyrivo is young, above all on macOS and Windows. If something breaks, please
 [tell me](https://github.com/BardiaT94/Lyrivo/issues).
 
 ## Install
@@ -151,7 +152,8 @@ tools/iphone-renew.py setup
 
 You sign in on Google's own page. Lyrivo keeps the sign-in in your system's keyring, on Android sealed by its Keystore, on the iPhone in its keychain.
 When you translate a song, its words go to Google Translate, and only then. Your city, for the concerts, stays on the
-device. Nothing about you is collected.
+device. Once a day Lyrivo reads a small file on this page, to learn whether there is a newer version or something at
+YouTube has changed. Nothing about you is collected.
 
 ## Build it yourself
 

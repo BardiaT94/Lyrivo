@@ -21,5 +21,6 @@ pub mod talk;
 pub mod theme;
 pub mod themes;
 pub mod translation;
+pub mod updates;
 
 pub use lyrics::translate::{LANGUAGES, name as language};

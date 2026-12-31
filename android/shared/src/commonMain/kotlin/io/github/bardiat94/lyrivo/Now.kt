@@ -177,6 +177,9 @@ data class Concerts(
 /** What came out lately: albums and singles of artists they know, of others, and new songs YouTube chose. */
 @Serializable data class Releases(val yours: List<Card> = listOf(), val others: List<Card> = listOf(), val songs: List<Track> = listOf(), val reading: Boolean = false, val trouble: String? = null)
 
+/** A newer Lyrivo, and the page that says what is new and how to install it. */
+@Serializable data class Newer(val version: String, val url: String)
+
 /** A page of the internet the engine found for somebody; `number` is new each time. */
 @Serializable data class Opens(val number: Long, val url: String)
 
@@ -222,6 +225,7 @@ private val OLD_TRANSLATION = Translation("", "", listOf())
 private val OLD_ADD_LIST = AddList("", "", setOf())
 private val OLD_HOLDING = Holding("", setOf())
 private val OLD_SAID = Said(0, "", false)
+private val OLD_UPDATE = Newer("", "")
 
 @Serializable
 private data class News(
@@ -250,6 +254,7 @@ private data class News(
     val credits: Map<String, Paper<List<Credit>>?> = mapOf(),
     val near: Near? = null,
     val opens: Opens? = null,
+    val update: Newer? = OLD_UPDATE,
     val songs: Map<String, Songs?> = mapOf(),
     val artists: Map<String, Paper<Artist>?> = mapOf(),
     val albums: Map<String, Paper<Album>?> = mapOf(),
@@ -306,6 +311,8 @@ object Now {
         private set
     var opens by mutableStateOf<Opens?>(null)
         private set
+    var update by mutableStateOf<Newer?>(null)
+        private set
     val songs = mutableStateMapOf<String, Songs>()
     val artists = mutableStateMapOf<String, Paper<Artist>>()
     val albums = mutableStateMapOf<String, Paper<Album>>()
@@ -354,6 +361,7 @@ object Now {
         n.moods?.let { moods = it }
         n.near?.let { near = it }
         n.opens?.let { opens = it }
+        if (n.update !== OLD_UPDATE) update = n.update
         for ((id, new) in n.songs) {
             // Only its end comes when a list grew.
             if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
@@ -398,6 +406,8 @@ object Ask {
     fun mood(id: String) = send("mood") { put("id", id) }
     /** Opens the music video of a song on YouTube. */
     fun video(t: Track) = send("video") { song(t) }
+    /** No more of the newer version that is told of. */
+    fun hideUpdate() = send("hide_update")
     fun credits(song: String) = send("credits") { put("song", song) }
 
     /** The city or ZIP code somebody is at; empty: it is not said. */

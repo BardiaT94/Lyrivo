@@ -90,6 +90,8 @@ pub enum Ask {
     Moods,
     Mood { id: String },
     Credits { song: String },
+    /// No more of the newer version that is told of.
+    HideUpdate,
     /// Opens the music video of a song on YouTube.
     Video { song: Track },
     Near { words: String },
@@ -171,6 +173,7 @@ impl Ask {
             Ask::Releases => Some(Command::Releases),
             Ask::Moods => Some(Command::Moods),
             Ask::Mood { id } => Some(Command::Mood(id)),
+            Ask::HideUpdate => Some(Command::HideUpdate),
             Ask::Video { song } => Some(Command::Video(song)),
             Ask::Credits { song } => Some(Command::Credits(song)),
             Ask::Near { words } => Some(Command::Near(words)),

@@ -31,6 +31,7 @@ impl App {
             _ => greeting.to_owned(),
         };
         let mut y = title(ui, &look, at, &greeting);
+        y = self.newer(ui, pos2(at.x, y), width);
         y = self.who_is_there(ui, pos2(at.x, y), width);
         y = self.go_on(ui, pos2(at.x, y), width);
 
@@ -80,6 +81,21 @@ impl App {
             spot.x += wide + 8.0;
         }
         self.strip_with(ui, pos2(at.x, spot.y + 54.0), width, &shelf.title, &shelf.cards, at.y + 42.0)
+    }
+
+    /// There is a newer Lyrivo: one line, until it is installed or somebody closes it.
+    fn newer(&mut self, ui: &Ui, at: Pos2, width: f32) -> f32 {
+        let Some(new) = self.now.update.clone() else { return at.y };
+        let r = Rect::from_min_size(pos2(at.x, at.y + 18.0), vec2(width, 62.0));
+        // Beside the line, not on it: the line itself is one button.
+        let close = pos2(r.right() - 25.0, r.center().y);
+        if self.leads_to(ui, r.with_max_x(r.right() - 50.0), icons::UPDATE, &format!("Lyrivo {} is out", new.version), "What is new, and how to install it") {
+            self.open_link(&new.url);
+        }
+        if kit::round(ui, &self.look, close, icons::CLOSE, "hide the update", "Not now", false, self.look.sub).clicked() {
+            self.ask(Command::HideUpdate);
+        }
+        r.bottom()
     }
 
     /// A line that leads to a page.

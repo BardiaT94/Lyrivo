@@ -2,7 +2,7 @@
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
-//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer]
 //!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]] [--film FOLDER [--seconds N]]
@@ -143,6 +143,8 @@ pub struct Demo {
     /// As at the first start.
     welcome: bool,
     large: bool,
+    /// There is a newer Lyrivo.
+    newer: bool,
     /// See `flat_out`.
     flat: bool,
     /// Draw every picture twice, in part and whole, and compare them.
@@ -309,6 +311,7 @@ impl Demo {
                 "--outside" => d.outside = true,
                 "--buttons" => d.buttons = true,
                 "--large" => d.large = true,
+                "--newer" => d.newer = true,
                 "--welcome" => d.welcome = true,
                 "--full" => d.full = true,
                 "--play" => d.playing = true,
@@ -749,6 +752,10 @@ impl Demo {
                 let lists = Self::lists();
                 let next = lists.home.recent.clone();
                 app.now = Arc::new(Snapshot { deck: Deck { next, ..Self::deck(app.demo.song, clock, going) }, ..lists });
+                if app.demo.newer {
+                    let update = Some(lyrivo_core::updates::Update { version: "9.9.0".into(), url: String::new() });
+                    app.now = Arc::new(Snapshot { update, ..(*app.now).clone() });
+                }
                 if app.demo.welcome {
                     app.now = Arc::new(Snapshot { who: Who::Nobody, charts: app.now.charts.clone(), ..Default::default() });
                 }

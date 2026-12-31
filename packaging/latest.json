@@ -1,0 +1,9 @@
+{
+  "version": "0.1.1",
+  "android": "0.1.1",
+  "rules": {
+    "version": 20261230,
+    "commit": "41a09bdb28086a6ec4cb4e1e609d3f17e1821acb",
+    "since": "0.5.0"
+  }
+}

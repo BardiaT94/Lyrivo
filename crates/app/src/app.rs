@@ -1010,7 +1010,8 @@ impl App {
         egui::Image::new(&icon).paint_at(ui, Rect::from_min_size(at, vec2(ICON, ICON)));
         let x = at.x + ICON + 20.0;
         let room = (at.x + width - x).min(640.0);
-        kit::line(ui.painter(), pos2(x, at.y + 12.0), room, &format!("Lyrivo {VERSION}"), fonts::bold(18.0), look.text);
+        let name = self.now.update.as_ref().map_or(format!("Lyrivo {VERSION}"), |u| format!("Lyrivo {VERSION}, and {} is out", u.version));
+        kit::line(ui.painter(), pos2(x, at.y + 12.0), room, &name, fonts::bold(18.0), look.text);
         let mut y = at.y + 28.0;
         for words in WORDS {
             y = kit::lines(ui.painter(), pos2(x, y), room, 5, words, &fonts::body(13.5), look.sub) + 7.0;

@@ -804,6 +804,8 @@ impl Desk {
             self.going = Going::Not;
             self.trouble(why);
             self.show();
+            let w = self.worker.clone();
+            tokio::spawn(async move { w.look_for_repair().await });
         }
     }
 

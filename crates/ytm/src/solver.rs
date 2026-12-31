@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rquickjs::{Context, Runtime, qjs};
 use tokio::sync::oneshot;
 
-use crate::rules::Rules;
+use crate::rules::{InUse, Rules};
 
 /// What the lib needs that QuickJS lacks; it copies plain data only.
 const SHIM: &str = "globalThis.structuredClone ??= (x) => JSON.parse(JSON.stringify(x));";
@@ -58,8 +58,8 @@ struct State {
 }
 
 pub(crate) struct Solver {
-    dir: PathBuf,
-    rules: Arc<Rules>,
+    cache: PathBuf,
+    rules: InUse,
     prepare: Option<Prepare>,
     /// Held while a version is checked and prepared, which is so done once for all.
     state: tokio::sync::Mutex<State>,
@@ -67,13 +67,23 @@ pub(crate) struct Solver {
 }
 
 impl Solver {
-    pub fn new(cache: &Path, rules: Arc<Rules>) -> Self {
-        let dir = cache.join("solver").join(format!("{}-{}", rules.ejs, rules.version));
-        Self { dir, rules, prepare: None, state: Default::default(), worker: Mutex::new(None) }
+    pub fn new(cache: &Path, rules: InUse) -> Self {
+        Self { cache: cache.to_owned(), rules, prepare: None, state: Default::default(), worker: Mutex::new(None) }
     }
 
     pub fn prepare_with(&mut self, f: Prepare) {
         self.prepare = Some(f);
+    }
+
+    /// Each set of rules prepares the scripts in its own way.
+    fn dir(&self) -> PathBuf {
+        let rules = self.rules.now();
+        self.cache.join("solver").join(format!("{}-{}", rules.ejs, rules.version))
+    }
+
+    /// The rules are others now: what was prepared, or could not be, says nothing any more.
+    pub async fn begin_anew(&self) {
+        *self.state.lock().await = State::default();
     }
 
     /// The current player version, prepared.
@@ -100,30 +110,31 @@ impl Solver {
 
     async fn prepare(&self, http: &reqwest::Client) -> anyhow::Result<Player> {
         let get = async |url: String| anyhow::Ok(http.get(url).send().await?.error_for_status()?.text().await?);
-        let page = get(self.rules.player_script.version_page.clone()).await?;
+        let (dir, rules) = (self.dir(), self.rules.now());
+        let page = get(rules.player_script.version_page.clone()).await?;
         let id = player_id(&page).ok_or_else(|| anyhow::anyhow!("no player version on YouTube's page"))?;
-        let (js, note) = (self.dir.join(format!("{id}.js")), self.dir.join(format!("{id}.sts")));
+        let (js, note) = (dir.join(format!("{id}.js")), dir.join(format!("{id}.sts")));
         if let Some(sts) = std::fs::read_to_string(&note).ok().and_then(|s| s.trim().parse().ok()).filter(|_| js.exists()) {
             return Ok(Player { id, sts });
         }
         let t = Instant::now();
-        let base = get(format!("https://www.youtube.com/s/player/{id}/{}", self.rules.player_script.path)).await?;
+        let base = get(format!("https://www.youtube.com/s/player/{id}/{}", rules.player_script.path)).await?;
         let sts = signature_timestamp(&base).ok_or_else(|| anyhow::anyhow!("no signature timestamp in player {id}"))?;
         let (reply, rx) = oneshot::channel();
-        let (rules, elsewhere) = (self.rules.clone(), self.prepare.clone());
-        let work = move || elsewhere.map_or_else(|| preprocess(&rules, &base), |f| f(&base));
+        let elsewhere = self.prepare.clone();
+        let work = move || elsewhere.map_or_else(|| preprocess(rules, &base), |f| f(&base));
         std::thread::Builder::new().name("solver-prepare".into()).spawn(move || drop(reply.send(work())))?;
         let prepared = rx.await?.map_err(|e| e.context(format!("preparing player {id}")))?;
         write_whole(&js, prepared.as_bytes())?;
         // Last, so that a note never stands for half a script.
         write_whole(&note, sts.to_string().as_bytes())?;
-        remove_old(&self.dir);
+        remove_old(&dir);
         log::info!("player {id} prepared in {:?}", t.elapsed());
         Ok(Player { id, sts })
     }
 
     pub async fn solve(&self, player: &Player, n: Option<String>, sig: Option<String>) -> anyhow::Result<Solved> {
-        let path = self.dir.join(format!("{}.js", player.id));
+        let path = self.dir().join(format!("{}.js", player.id));
         // Twice: the worker may have gone idle just as the first job arrived.
         for _ in 0..2 {
             let (reply, rx) = oneshot::channel();

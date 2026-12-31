@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.bardiat94.lyrivo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.1.1"
+        versionCode = 6
+        versionName = "0.5.0"
     }
     signingConfigs {
         if (signing.containsKey("file")) {
