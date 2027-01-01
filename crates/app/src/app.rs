@@ -32,6 +32,10 @@ const BAR: f32 = 103.0;
 /// The line at the top of the page with the window's buttons, and the room they take there.
 const STRIP: f32 = 40.0;
 pub const BUTTONS: f32 = 122.0;
+/// Where macOS's own three buttons stand in the side: the first one's left edge, in line with
+/// the logo, and the middle of them all.
+#[cfg(any(target_os = "macos", feature = "demo", test))]
+pub const LIGHTS: egui::Pos2 = pos2(GAP + 18.0, 34.0);
 /// From one song's light to the next, in seconds.
 const FADE: f64 = 0.5;
 
@@ -354,6 +358,15 @@ impl App {
         self.settings.buttons.unwrap_or(self.bare)
     }
 
+    /// Whether macOS's own buttons stand in the side. In full screen it hides them.
+    pub fn has_lights(&self, ctx: &Context) -> bool {
+        #[cfg(feature = "demo")]
+        let mac = cfg!(target_os = "macos") || self.demo.mac;
+        #[cfg(not(feature = "demo"))]
+        let mac = cfg!(target_os = "macos");
+        mac && ctx.input(|i| i.viewport().fullscreen != Some(true))
+    }
+
     /// Minimize, maximize and close.
     fn window_buttons(&mut self, ui: &Ui, page: Rect) {
         let look = self.look;
@@ -375,8 +388,7 @@ impl App {
 
     fn side(&mut self, ui: &mut Ui, side: Rect) {
         let look = self.look;
-        // macOS puts its three buttons in this corner.
-        let top = side.top() + if cfg!(target_os = "macos") { 34.0 } else { 14.0 };
+        let top = side.top() + logo_top(self.has_lights(ui.ctx()));
         grip(ui, Rect::from_min_max(side.min, pos2(side.right(), top + 34.0)), "grip");
         let p = ui.painter();
         icons::logo(p, Rect::from_min_size(pos2(side.left() + 18.0, top), vec2(26.0, 26.0)), look.accent);
@@ -1130,6 +1142,11 @@ fn theme_card(ui: &Ui, look: &Look, card: Rect, t: &Palette, on: bool) -> bool {
     r.clicked()
 }
 
+/// The logo's top in the side: under macOS's buttons, where they are.
+fn logo_top(lights: bool) -> f32 {
+    if lights { 48.0 } else { 14.0 }
+}
+
 /// A window without a frame is resized by its own edges.
 fn edges(ctx: &Context, all: Rect) {
     use egui::viewport::ResizeDirection as D;
@@ -1158,7 +1175,17 @@ fn edges(ctx: &Context, all: Rect) {
 
 #[cfg(test)]
 mod tests {
-    use super::about;
+    use super::*;
+
+    /// Measured on macOS 27: 14 points large, 23 from one to the next.
+    #[test]
+    fn the_buttons_of_macos_stand_inside_the_side() {
+        let all = Rect::from_min_max(pos2(LIGHTS.x, LIGHTS.y - 7.0), pos2(LIGHTS.x + 2.0 * 23.0 + 14.0, LIGHTS.y + 7.0));
+        let side = Rect::from_min_size(pos2(GAP, GAP), vec2(SIDE, 480.0));
+        assert!(side.shrink(14.0).contains_rect(all), "{all:?}");
+        assert!(side.top() + logo_top(true) >= all.bottom() + 14.0);
+        assert_eq!(logo_top(false), 14.0);
+    }
 
     #[test]
     fn a_playlist_says_how_many_songs_it_has() {

@@ -324,6 +324,8 @@ impl Runner {
         if let Err(e) = p.show(plan.new, size, ppp) {
             log::warn!("not shown: {e}");
         }
+        #[cfg(target_os = "macos")]
+        place_lights(&p.window, &self.ctx);
         if !p.shown {
             p.window.set_visible(true);
             p.shown = true;
@@ -453,6 +455,13 @@ impl Runner {
     }
 }
 
+/// In the window's own points, which the interface's zoom does not change.
+#[cfg(target_os = "macos")]
+fn place_lights(window: &Window, ctx: &egui::Context) {
+    let at = crate::app::LIGHTS * ctx.zoom_factor();
+    crate::lights::place(window, at.x.into(), at.y.into());
+}
+
 fn whole(s: winit::dpi::PhysicalSize<u32>) -> (NonZeroU32, NonZeroU32) {
     (NonZeroU32::new(s.width).unwrap_or(NonZeroU32::MIN), NonZeroU32::new(s.height).unwrap_or(NonZeroU32::MIN))
 }
@@ -496,6 +505,11 @@ impl ApplicationHandler<Wake> for Runner {
             let (w, h) = whole(s);
             p.surface.resize(&p.context, w, h);
             p.window.request_redraw();
+        }
+        // macOS has just put its buttons back; a picture may not follow, or only later.
+        #[cfg(target_os = "macos")]
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            place_lights(&p.window, &self.ctx);
         }
         if p.input.on_window_event(&p.window, &event).repaint {
             p.window.request_redraw();

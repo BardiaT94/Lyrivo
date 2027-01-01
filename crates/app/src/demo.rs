@@ -3,7 +3,7 @@
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
 //!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer]
-//!        [--outside] [--buttons] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
+//!        [--outside] [--buttons] [--mac] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]] [--film FOLDER [--seconds N]]
 //!
@@ -140,6 +140,8 @@ pub struct Demo {
     outside: bool,
     /// The window's own buttons.
     buttons: bool,
+    /// The side as on macOS, with its three buttons drawn in.
+    pub mac: bool,
     /// As at the first start.
     welcome: bool,
     large: bool,
@@ -310,6 +312,7 @@ impl Demo {
                 "--flat-out" => d.flat = true,
                 "--outside" => d.outside = true,
                 "--buttons" => d.buttons = true,
+                "--mac" => d.mac = true,
                 "--large" => d.large = true,
                 "--newer" => d.newer = true,
                 "--welcome" => d.welcome = true,
@@ -724,6 +727,15 @@ impl Demo {
         Album { title: "Low Tide".into(), about: "Album, 2026".into(), artists: first.artists.clone(), cover: first.cover.clone(), list: Some("list".into()), songs: vec![first, song(4)] }
     }
 
+    /// macOS's three buttons, where `lights.rs` puts them there: 14 points large, 23 apart.
+    fn lights(ctx: &Context) {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("lights")));
+        for (k, c) in [0xff5f57, 0xfebc2e, 0x28c840].into_iter().enumerate() {
+            let [_, r, g, b] = u32::to_be_bytes(c);
+            p.circle_filled(crate::app::LIGHTS + vec2(7.0 + 23.0 * k as f32, 0.0), 7.0, Color32::from_rgb(r, g, b));
+        }
+    }
+
     pub fn frame(app: &mut App, ctx: &Context) {
         if app.demo.started.is_none() {
             app.demo.started = Some(Instant::now());
@@ -800,6 +812,9 @@ impl Demo {
             app.enlarge(Rect::from_min_size(egui::pos2(300.0, 200.0), vec2(300.0, 300.0)), 22.0, "made-up:0", SONGS[0].0, SONGS[0].1);
         }
         Self::turn(app);
+        if cfg!(not(target_os = "macos")) && app.has_lights(ctx) {
+            Self::lights(ctx);
+        }
         if !app.demo.menu.is_empty()
             && let Some(song) = app.now.deck.song.clone()
         {

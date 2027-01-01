@@ -19,6 +19,8 @@ mod home;
 mod icons;
 mod kit;
 mod large;
+#[cfg(target_os = "macos")]
+mod lights;
 mod memory;
 mod menus;
 mod picture;
