@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use egui::{Pos2, Rect, Ui, pos2, vec2};
+use model::Album;
 
 use crate::app::{App, Page};
 use crate::backend::{Command, Reading};
@@ -129,9 +130,14 @@ impl App {
     }
 
     pub fn album_page(&mut self, ui: &mut Ui, at: Pos2, width: f32, id: &str) -> f32 {
-        let look = self.look;
         let sheet = self.now.albums.get(id).cloned().unwrap_or_default();
         let Some(a) = sheet.it else { return self.not_here(ui, at, width, &sheet.reading, "Reading the album", Command::Album(id.to_owned())) };
+        self.rows(ui, at, width, "songs", &Arc::new(a.songs.clone()), Rows { album: false, ..Default::default() })
+    }
+
+    /// What stands over an album's songs, and where it ends.
+    pub fn album_head(&mut self, ui: &mut Ui, at: Pos2, width: f32, a: &Album) -> f32 {
+        let look = self.look;
         let (x, under) = self.head(ui, at, width, a.cover.as_deref(), false, &a.title);
         let right = at.x + width;
         let count = if a.songs.len() == 1 { "1 song".to_owned() } else { format!("{} songs", a.songs.len()) };
@@ -157,8 +163,7 @@ impl App {
             (Some(k), _) => self.ask(Command::Play(Order::Play { songs: songs.clone(), at: (k == 0).then_some(0), list: None })),
             _ => {}
         }
-        let y = bottom.max(at.y + HEAD) + 22.0;
-        self.rows(ui, pos2(at.x, y), width, "songs", &songs, Rows { album: false, ..Default::default() })
+        bottom.max(at.y + HEAD) + 14.0
     }
 
     /// A page that is on its way, or did not come.

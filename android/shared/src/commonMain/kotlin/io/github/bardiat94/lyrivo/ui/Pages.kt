@@ -1,7 +1,10 @@
 package io.github.bardiat94.lyrivo.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,12 +46,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -169,6 +179,50 @@ fun Scroll(room: PaddingValues, state: LazyListState = rememberLazyListState(), 
 }
 
 fun LazyListScope.part(side: PaddingValues, key: Any? = null, what: @Composable () -> Unit) = item(key) { Box(Modifier.fillMaxWidth().padding(side)) { what() } }
+
+/**
+ * A page that scrolls under a large head, its second part. Once that is gone, a small one stays at the top: the way
+ * back, the name, and Play.
+ */
+@Composable
+private fun Headed(room: PaddingValues, name: String, under: String, cover: String?, play: ((shuffled: Boolean) -> Unit)?, parts: LazyListScope.(PaddingValues) -> Unit) {
+    val ui = LocalUi.current
+    val state = rememberLazyListState()
+    val small by remember {
+        derivedStateOf {
+            val head = state.layoutInfo.visibleItemsInfo.find { it.index == 1 }
+            state.firstVisibleItemIndex > 1 || state.firstVisibleItemIndex == 1 && head != null && head.offset + head.size < head.size / 3
+        }
+    }
+    val there by animateFloatAsState(if (small) 1f else 0f, tween(180), label = "head")
+    val top = room.calculateTopPadding()
+    val d = LocalDensity.current
+    val (from, to) = with(d) { (top + SMALL_HEAD - 4.dp).toPx() to (top + SMALL_HEAD + 10.dp).toPx() }
+    Box(Modifier.fillMaxSize()) {
+        // What passes under the small head is not seen through it.
+        val fading = if (there == 0f) Modifier else Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            drawRect(Color.Black.copy(alpha = 1f - there), size = Size(size.width, from), blendMode = BlendMode.DstIn)
+            drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 1f - there), 1f to Color.Black, startY = from, endY = to), Offset(0f, from), Size(size.width, to - from), blendMode = BlendMode.DstIn)
+        }
+        Box(fading) { Scroll(room, state, parts) }
+        if (small) Row(
+            // A tap beside its buttons does not reach the songs below.
+            Modifier.fillMaxWidth().graphicsLayer { alpha = there }.pointerInput(Unit) { detectTapGestures {} }.padding(sides(room)).padding(top = top).height(SMALL_HEAD),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Round(Icons.Back, "Back", Modifier.offset(x = (-12).dp)) { ui.back() }
+            Cover(cover, 44.dp, 10.dp, Modifier.offset(x = (-12).dp))
+            Two(name, under, 16f)
+            if (play != null) {
+                Round(Icons.Shuffle, "Shuffle") { play(true) }
+                Round(Icons.Play, "Play", color = look.ink, back = look.fill) { play(false) }
+            }
+        }
+    }
+}
+
+private val SMALL_HEAD = 60.dp
 
 private fun LazyListScope.strip(side: PaddingValues, title: String, cards: List<Card>, room: PaddingValues) {
     if (cards.isEmpty()) return
@@ -576,7 +630,8 @@ private fun ListPage(id: String, room: PaddingValues) {
         here == 1 -> "1 song"
         else -> "${thousands(here)} songs"
     }
-    Scroll(room) { side ->
+    val play = { shuffled: Boolean -> Ask.play(From.list(id), if (shuffled) null else 0) }
+    Headed(room, songs.title.ifEmpty { list?.title.orEmpty() }, count, list?.cover ?: songs.cover, play.takeIf { here > 0 }) { side ->
         part(side, "back") { Back { if (list != null) Round(Icons.More, "More") { ui.sheet = Sheet.List(id) } } }
         part(side, "head") {
             Head(songs.title.ifEmpty { list?.title.orEmpty() }, list?.cover ?: songs.cover, false, {
@@ -661,9 +716,10 @@ private fun AlbumPage(id: String, room: PaddingValues) {
     val ui = LocalUi.current
     val paper = Now.albums[id]
     val a = paper?.it
-    Scroll(room) { side ->
+    val play = { shuffled: Boolean -> Ask.play(From.album(id), if (shuffled) null else 0) }
+    Headed(room, a?.title.orEmpty(), a?.artists.orEmpty().joinToString(", ") { it.name }, a?.cover, play.takeIf { a?.songs.orEmpty().isNotEmpty() }) { side ->
         part(side, "back") { Back() }
-        if (a == null) return@Scroll notHere(side, paper, "Reading the album") { Ask.album(id) }
+        if (a == null) return@Headed notHere(side, paper, "Reading the album") { Ask.album(id) }
         part(side, "head") {
             Head(a.title, a.cover, false, {
                 a.artists.firstOrNull()?.let { by -> Box(Modifier.heightIn(min = 40.dp).press(CircleShape, "Artist ${by.name}") { ui.artist(by) }.padding(horizontal = 12.dp), Alignment.Center) { Words(a.artists.joinToString(", ") { it.name }, semi(), look.accentText, lines = 1) } }

@@ -38,6 +38,8 @@ pub const BUTTONS: f32 = 122.0;
 pub const LIGHTS: egui::Pos2 = pos2(GAP + 18.0, 34.0);
 /// From one song's light to the next, in seconds.
 const FADE: f64 = 0.5;
+/// A page lower than this scrolls as a whole.
+const LOW: f32 = 500.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -650,6 +652,17 @@ impl App {
             grip(ui, whole.with_max_y(page.top()).intersect(seen), "strip");
         }
         let line = ui.painter().with_clip_rect(seen);
+        let (left, width) = (page.left() + 28.0, (page.width() - 56.0).min(1280.0 - 56.0));
+        let top = if strip > 0.0 { 6.0 } else { 24.0 };
+        // The head of a playlist or an album stays where it is: only its songs move.
+        let head = page;
+        let held = {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(head).id_salt("head"));
+            ui.set_clip_rect(seen.intersect(head));
+            // In a very low window hardly a song would be left under it.
+            if head.height() < LOW { None } else { self.held(&mut ui, pos2(left, head.top() + top), width) }
+        };
+        let page = held.map_or(page, |y| page.with_min_y(y.min(page.bottom())));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page).id_salt("page"));
         ui.set_clip_rect(seen.intersect(page));
         #[allow(unused_mut)]
@@ -659,14 +672,13 @@ impl App {
             area = area.vertical_scroll_offset(y);
         }
         let shown = area.show(&mut ui, |ui| {
-            let mut at = ui.max_rect().min + vec2(28.0, if strip > 0.0 { 6.0 } else { 24.0 });
-            let width = (page.width() - 56.0).min(1280.0 - 56.0);
-            if !self.page.main() {
-                let look = self.look;
-                if kit::round(ui, &look, at + vec2(9.0, 9.0), icons::BACK, "back", "Back", false, look.sub).clicked() {
-                    self.go_back();
+            let mut at = ui.max_rect().min + vec2(28.0, if held.is_some() { 2.0 } else { top });
+            if held.is_none() {
+                match self.held(ui, at, width) {
+                    Some(y) => at.y = y,
+                    None if !self.page.main() => at.y = self.back_button(ui, at),
+                    None => {}
                 }
-                at.y += 36.0;
             }
             let bottom = match self.page.clone() {
                 Page::Home => self.home(ui, at, width),
@@ -684,11 +696,36 @@ impl App {
             // The last row can be scrolled clear of the bar.
             ui.allocate_rect(Rect::from_min_max(at, pos2(at.x + width, bottom + 160.0)), Sense::hover());
         });
-        if strip > 0.0 && shown.state.clamped_offset().y > 1.0 {
+        if (strip > 0.0 || held.is_some()) && shown.state.clamped_offset().y > 1.0 {
             line.hline(page.left() + 1.0..=page.right() - 1.0, page.top(), egui::Stroke::new(1.0, self.look.veil(0.10)));
         }
         #[cfg(feature = "demo")]
         self.demo.scrolls(shown.content_size.y - page.height());
+    }
+
+    /// The way back at the top of a page; what comes under it begins where this says.
+    fn back_button(&mut self, ui: &Ui, at: egui::Pos2) -> f32 {
+        let look = self.look;
+        if kit::round(ui, &look, at + vec2(9.0, 9.0), icons::BACK, "back", "Back", false, look.sub).clicked() {
+            self.go_back();
+        }
+        at.y + 36.0
+    }
+
+    /// The part of a page that does not scroll where there is room, and where it ends.
+    fn held(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32) -> Option<f32> {
+        match self.page.clone() {
+            Page::List(id) => {
+                let y = self.back_button(ui, at);
+                Some(self.list_head(ui, pos2(at.x, y), width, &id))
+            }
+            Page::Album(id) => {
+                let a = self.now.albums.get(&id)?.it.clone()?;
+                let y = self.back_button(ui, at);
+                Some(self.album_head(ui, pos2(at.x, y), width, &a))
+            }
+            _ => None,
+        }
     }
 
     /// Somebody just chose a very large download: the question about it opens by itself.
@@ -704,7 +741,7 @@ impl App {
         }
     }
 
-    fn list_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32, id: &str) -> f32 {
+    fn list_head(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32, id: &str) -> f32 {
         let look = self.look;
         let list = self.now.lists.iter().find(|l| l.id == id).cloned();
         let songs = self.now.songs.get(id).cloned().unwrap_or_default();
@@ -781,11 +818,16 @@ impl App {
             }
             y = bottom.max(y + 38.0) + 14.0;
         }
+        y - 8.0
+    }
 
+    /// The songs of a playlist, under its head.
+    fn list_page(&mut self, ui: &mut Ui, at: egui::Pos2, width: f32, id: &str) -> f32 {
+        let songs = self.now.songs.get(id).cloned().unwrap_or_default();
         // Who added a song is only worth its place where several people do.
         let mut people = songs.tracks.iter().filter_map(|t| t.added.by.as_ref());
         let shared = people.next().is_some_and(|first| people.any(|p| p.id != first.id));
-        self.rows(ui, pos2(at.x, y), width, "songs", &songs.tracks, Rows { list: Some(id), shared, ..Default::default() })
+        self.rows(ui, at, width, "songs", &songs.tracks, Rows { list: Some(id), shared, ..Default::default() })
     }
 
     /// What a setting is now, at the right end of its line; a click opens the choices. It
