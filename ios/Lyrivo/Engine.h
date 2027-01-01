@@ -13,6 +13,10 @@ typedef struct {
     void (*log)(const char *line);
     // Whether this internet is paid by what goes through it.
     bool (*metered)(void);
+    // Before the microphone opens: whether it may. It may wait for somebody's answer.
+    bool (*hear)(void);
+    // The microphone is closed again.
+    void (*heard)(void);
     // A cover that was asked for, four bytes a pixel, only for as long as the call; NULL when it
     // did not come. `gone`: its turn never came.
     void (*cover)(const char *url, uint32_t side, const uint8_t *pixels, size_t length, bool gone);

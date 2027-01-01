@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -16,6 +16,7 @@ player = { path = "crates/player" }
 login = { path = "crates/login" }
 store = { path = "crates/store" }
 lyrics = { path = "crates/lyrics" }
+listen = { path = "crates/listen" }
 anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

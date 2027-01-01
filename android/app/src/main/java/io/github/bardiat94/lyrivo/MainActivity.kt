@@ -1,6 +1,8 @@
 package io.github.bardiat94.lyrivo
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +17,7 @@ import io.github.bardiat94.lyrivo.ui.Television
 import io.github.bardiat94.lyrivo.ui.Themed
 import io.github.bardiat94.lyrivo.ui.Ui
 import io.github.bardiat94.lyrivo.ui.look
+import java.util.concurrent.CompletableFuture
 
 class MainActivity : ComponentActivity() {
     private val ui = Ui()
@@ -34,9 +37,58 @@ class MainActivity : ComponentActivity() {
                 if (television) Television(ui) else Phone(ui)
             }
         }
+        here = this
+        if (state == null) heed(intent)
         // Without it the music plays, but the phone shows nothing of it among the notifications.
-        if (Build.VERSION.SDK_INT >= 33 && !television && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        // Android asks one thing at a time: the microphone goes first.
+        if (Build.VERSION.SDK_INT >= 33 && !television && intent.action != HEAR && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        heed(intent)
+    }
+
+    /** From the tile among the quick settings, or the menu of the icon: listen at once. */
+    private fun heed(i: Intent) {
+        // Opened again from the list of open apps, it is the same wish as before, and done with.
+        if (i.action == HEAR && i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && !isTelevision(this)) ui.hear()
+    }
+
+    @Deprecated("The newer way needs a launcher of its own")
+    override fun onRequestPermissionsResult(code: Int, names: Array<String>, answers: IntArray) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(code, names, answers)
+        if (code == ASKED_TO_HEAR) answer?.complete(answers.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
+
+    /** Nobody sees any more that it listens. */
+    override fun onStop() {
+        super.onStop()
+        if (Now.hearing.state == "listening") Ask.hearNoMore()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (here === this) here = null
+        answer?.complete(false)
+    }
+
+    companion object {
+        const val HEAR = "io.github.bardiat94.lyrivo.HEAR"
+        private const val ASKED_TO_HEAR = 2
+        private var here: MainActivity? = null
+        @Volatile private var answer: CompletableFuture<Boolean>? = null
+
+        /** Waits for the answer, on a thread of the engine's. */
+        fun mayHear(app: Context): Boolean {
+            if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+            val said = CompletableFuture<Boolean>()
+            answer = said
+            onMain { here?.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASKED_TO_HEAR) ?: said.complete(false) }
+            return said.get()
         }
     }
 

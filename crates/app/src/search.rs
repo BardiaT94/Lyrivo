@@ -8,6 +8,7 @@ use model::{Card, Kind};
 
 use crate::app::{App, Page, title};
 use crate::backend::{Command, Reading};
+use crate::hearing::Part;
 use crate::icons;
 use crate::pages::{More, by_name};
 use crate::rows::Rows;
@@ -33,6 +34,8 @@ pub struct Typed {
     mood: bool,
     all_own: bool,
     pub focus: bool,
+    /// The number of the last song that was recognized, whose name came into the field.
+    pub heard: u64,
 }
 
 impl Typed {
@@ -45,7 +48,7 @@ impl Typed {
 impl App {
     /// Opens the search with these words in it.
     pub fn search_for(&mut self, words: &str) {
-        self.search = Typed { text: words.to_owned(), ..Default::default() };
+        self.search = Typed { text: words.to_owned(), heard: self.search.heard, ..Default::default() };
         self.ask(Command::Look(words.to_owned()));
         self.ask(Command::Search(words.to_owned()));
         self.go(Page::Search);
@@ -60,11 +63,15 @@ impl App {
         }
         let field = Rect::from_min_size(at, vec2(width, 54.0));
         let mut text = std::mem::take(&mut self.search.text);
-        let changed = kit::field(ui, &look, field, icons::SEARCH, HINT, &mut text);
+        self.take_heard(&mut text);
+        let changed = kit::field_with(ui, &look, field, icons::SEARCH, HINT, &mut text, 58.0);
+        self.ear_button(ui, pos2(field.right() - 30.0, field.center().y));
         self.search.text = text;
         if changed {
             (self.search.since, self.search.mood, self.search.all_own) = (Some(now), false, false);
             self.ask(Command::Look(self.search.text.clone()));
+            // Somebody would rather type it.
+            self.hear_no_more();
         }
         let words = self.search.text.trim().to_owned();
         if let Some(since) = self.search.since {
@@ -78,7 +85,11 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
             }
         }
-        let below = pos2(at.x, field.bottom());
+        let mut below = pos2(at.x, field.bottom());
+        match self.heard(ui, below, width, &words) {
+            Part::Page(bottom) => return bottom,
+            Part::Top(bottom) => below.y = bottom,
+        }
         if words.is_empty() { self.suggestions(ui, below, width) } else { self.results(ui, below, width, &words) }
     }
 

@@ -10,6 +10,7 @@ pub mod concerts;
 pub mod deck;
 pub mod downloads;
 pub mod edits;
+pub mod hearing;
 pub mod keeping;
 pub mod light;
 pub mod pages;

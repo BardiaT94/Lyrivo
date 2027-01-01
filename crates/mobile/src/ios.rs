@@ -29,6 +29,10 @@ pub struct Host {
     log: extern "C" fn(line: *const c_char),
     /// Whether this internet is paid by what goes through it.
     metered: extern "C" fn() -> bool,
+    /// Before the microphone opens: whether it may. It may wait for somebody's answer.
+    hear: extern "C" fn() -> bool,
+    /// The microphone is closed again.
+    heard: extern "C" fn(),
     /// A cover that was asked for: `length` bytes, four a pixel, only for as long as the call;
     /// null when it did not come. `gone`: its turn never came.
     cover: extern "C" fn(url: *const c_char, side: u32, pixels: *const u8, length: usize, gone: bool),
@@ -119,6 +123,14 @@ impl System for Phone {
 
     fn metered(&self) -> bool {
         (self.host.metered)()
+    }
+
+    fn hear(&self) -> anyhow::Result<bool> {
+        Ok((self.host.hear)())
+    }
+
+    fn heard(&self) {
+        (self.host.heard)();
     }
 
     fn changed(&self) {

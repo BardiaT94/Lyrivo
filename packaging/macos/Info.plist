@@ -24,5 +24,7 @@
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Lyrivo listens for a few seconds to tell you which song is playing around you. Only when you press the microphone.</string>
 </dict>
 </plist>

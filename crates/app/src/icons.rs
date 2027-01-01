@@ -61,6 +61,8 @@ pub const MORE: Icon = Icon(
 pub const WORDS: Icon = Icon("M4 6h9M4 12h16M4 18h5", "");
 pub const MINIMIZE: Icon = Icon("M6 12.5h12", "");
 pub const MAXIMIZE: Icon = Icon("M8.5 6.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2z", "");
+/// A microphone: which song is this?
+pub const MIC: Icon = Icon("M9 6.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3", "");
 pub const CLOSE: Icon = Icon("M7 7l10 10M17 7L7 17", "");
 pub const MOON: Icon = Icon("M19.5 14.5A8 8 0 1 1 10 4.5a6.5 6.5 0 0 0 9.5 10z", "");
 pub const BACK: Icon = Icon("M15 6l-6 6 6 6", "");

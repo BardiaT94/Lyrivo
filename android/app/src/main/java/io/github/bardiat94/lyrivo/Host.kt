@@ -28,6 +28,9 @@ object Host {
     /** Whether this internet is paid by what goes through it. */
     @JvmStatic fun metered(): Boolean = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
+    /** Before the microphone opens: whether it may. Somebody is asked the first time. */
+    @JvmStatic fun hear(): Boolean = MainActivity.mayHear(app)
+
     /** Has the player script prepared in the process of [PrepareService]. */
     @JvmStatic
     fun prepare(rules: String, from: String, to: String) {

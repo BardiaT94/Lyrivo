@@ -2843,6 +2843,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "listen"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "log",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2865,7 +2879,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "login"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "keyring",
@@ -2881,7 +2895,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lyrics"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "model",
@@ -2894,7 +2908,7 @@ dependencies = [
 
 [[package]]
 name = "lyrivo"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2935,13 +2949,14 @@ dependencies = [
 
 [[package]]
 name = "lyrivo-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "chrono",
  "flate2",
  "futures-util",
  "image",
+ "listen",
  "log",
  "lyrics",
  "model",
@@ -3051,7 +3066,7 @@ dependencies = [
 
 [[package]]
 name = "mobile"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -3072,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
 ]
@@ -4013,7 +4028,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "player"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4113,11 +4128,12 @@ dependencies = [
 
 [[package]]
 name = "probe"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "directories",
  "env_logger",
+ "listen",
  "log",
  "login",
  "lyrics",
@@ -4945,7 +4961,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sign-in"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "muda",
@@ -5190,7 +5206,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "log",
@@ -6992,7 +7008,7 @@ dependencies = [
 
 [[package]]
 name = "ytm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

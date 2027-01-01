@@ -2,7 +2,7 @@
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
-//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer] [--hear listening|found|nothing|failed]
 //!        [--outside] [--buttons] [--mac] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]] [--film FOLDER [--seconds N]]
@@ -147,6 +147,8 @@ pub struct Demo {
     large: bool,
     /// There is a newer Lyrivo.
     newer: bool,
+    /// What the microphone is at: listening, found, nothing or failed.
+    hear: String,
     /// See `flat_out`.
     flat: bool,
     /// Draw every picture twice, in part and whole, and compare them.
@@ -281,6 +283,8 @@ impl Demo {
                             Some("mixlist") => Command::MixList(String::new()),
                             Some("next") => Command::Play(Order::Next),
                             Some("previous") => Command::Play(Order::Previous),
+                            Some("hear") => Command::Hear,
+                            Some("hush") => Command::HearNoMore,
                             Some("toggle") => Command::Play(Order::Toggle),
                             Some("sleep") => Command::Play(Order::Sleep(Some(Sleep::In(Duration::from_secs(n.unwrap_or(600)))))),
                             Some("translate") => Command::Translate(n.and_then(|n: u64| TRANSLATED.get(n as usize)).map(|t| t.0.to_owned())),
@@ -315,6 +319,7 @@ impl Demo {
                 "--mac" => d.mac = true,
                 "--large" => d.large = true,
                 "--newer" => d.newer = true,
+                "--hear" => d.hear = next(),
                 "--welcome" => d.welcome = true,
                 "--full" => d.full = true,
                 "--play" => d.playing = true,
@@ -764,6 +769,17 @@ impl Demo {
                 let lists = Self::lists();
                 let next = lists.home.recent.clone();
                 app.now = Arc::new(Snapshot { deck: Deck { next, ..Self::deck(app.demo.song, clock, going) }, ..lists });
+                if !app.demo.hear.is_empty() {
+                    use lyrivo_core::hearing::{Heard, Hearing};
+                    let words = app.now.look.words.clone();
+                    let hearing = match app.demo.hear.as_str() {
+                        "listening" => Hearing::Listening(0.4),
+                        "found" => Hearing::Found(Arc::new(Heard { number: 1, title: SONGS[0].0.into(), artist: SONGS[0].1.into(), words, songs: Arc::new(app.now.deck.song.as_deref().cloned().into_iter().collect()) })),
+                        "nothing" => Hearing::Nothing,
+                        _ => Hearing::Failed("There is no microphone.".into()),
+                    };
+                    app.now = Arc::new(Snapshot { hearing, ..(*app.now).clone() });
+                }
                 if app.demo.newer {
                     let update = Some(lyrivo_core::updates::Update { version: "9.9.0".into(), url: String::new() });
                     app.now = Arc::new(Snapshot { update, ..(*app.now).clone() });

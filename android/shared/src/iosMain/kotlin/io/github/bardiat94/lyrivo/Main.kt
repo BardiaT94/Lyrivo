@@ -23,6 +23,11 @@ fun back() {
     ui.arrived()
 }
 
+/** Out of sight: nobody sees any more that it listens. */
+fun away() {
+    if (Now.hearing.state == "listening") Ask.hearNoMore()
+}
+
 /** For pictures out of the simulator, where nobody taps: made-up songs as `tools/android-demo.py` writes them, and the page to show. */
 fun demo(json: NSData?, page: String) {
     json?.let { news(it) }

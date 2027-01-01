@@ -112,6 +112,19 @@ class Ui {
     var said by mutableStateOf<String?>(null)
     var searched by mutableStateOf("")
 
+    /** The number of the last song that was recognized, whose name came into the search. */
+    var heard = 0L
+
+    /** Opens the search and listens which song is playing around here. */
+    fun hear() {
+        sheet = null
+        playerOpen = false
+        searched = ""
+        root = Page.Search
+        ways.getValue(Page.Search).run { if (size > 1) removeRange(1, size) }
+        Ask.hear()
+    }
+
     fun root(p: Page) {
         // A second tap leads back to the start of a part.
         if (root == p) ways.getValue(p).run { if (size > 1) removeRange(1, size) } else root = p
@@ -158,7 +171,13 @@ class Ui {
     }
 
     /** Asks for what the page shows, where it is not there or old. */
-    fun arrived() = when (val p = page) {
+    fun arrived() {
+        // The microphone is open only where that can be seen.
+        if (page != Page.Search && Now.hearing.state == "listening") Ask.hearNoMore()
+        look()
+    }
+
+    private fun look() = when (val p = page) {
         Page.Home, Page.Recent, Page.Charts -> Ask.home()
         Page.Search -> Ask.moods()
         Page.New -> Ask.releases()

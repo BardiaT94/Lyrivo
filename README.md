@@ -26,6 +26,8 @@ rest has its own place:
 
 - **New** shows what came out lately, with the artists you follow and play first.
 - **Search** takes a song, a name, a line or a mood, and has playlists for moods and genres, Persian ones too.
+- **Which song is this?** Press the microphone in the search while music plays around you. Lyrivo tells you the song and has
+  it ready to play. On Android there is a button for it among the quick settings, too.
 - **Concerts** lists the tours of artists you follow or hear most, anywhere in the world, and others near you.
 - **Start mix** is one large button. It works from any song.
 - **Add** puts a song into the playlist you always use with one click, and a second click takes it out.
@@ -185,7 +187,9 @@ For a newer Lyrivo, get the new source with `git pull --autostash`, run `tools/i
 ## Your account and your data
 
 You sign in on Google's own page. Lyrivo keeps the sign-in in your system's keyring, on Android sealed by its Keystore, on the iPhone in its keychain.
-When you translate a song, its words go to Google Translate, and only then. Your city, for the concerts, stays on the
+When you translate a song, its words go to Google Translate, and only then. The microphone opens only when you press it, and
+closes after about 20 seconds at most. The sound stays on the device: Shazam's service gets a fingerprint of it, from which
+the sound cannot be made again. Your city, for the concerts, stays on the
 device. Once a day Lyrivo reads a small file on this page, to learn whether there is a newer version or something at
 YouTube has changed. Nothing about you is collected.
 
@@ -243,6 +247,7 @@ cd android && ./gradlew :app:assembleDebug
 | `crates/ytm` | talks to YouTube Music; what YouTube changes often is in `rules/`, as data |
 | `crates/player` | fetches, decodes and plays a song; the queue |
 | `crates/lyrics` | lyrics from LRCLIB, where YouTube Music has no timed ones, and their translation |
+| `crates/listen` | recognizes a song by its sound |
 | `crates/store` | playlists, lyrics, covers and the songs heard on disk |
 | `crates/login` | the keyring, and asking for the sign-in window |
 | `crates/sign-in` | the sign-in window, a program of its own |
@@ -256,5 +261,5 @@ cd android && ./gradlew :app:assembleDebug
 [GPL-3.0](LICENSE). Parts are adapted from [Aeri](https://github.com/grapedjuice/aeri) and others, listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Lyrivo is a personal project. It is free and independent, and has no connection to Google or YouTube.
+Lyrivo is a personal project. It is free and independent, and has no connection to Google, YouTube or Shazam.
 YouTube Music is a trademark of Google LLC.

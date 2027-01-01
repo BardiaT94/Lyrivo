@@ -143,6 +143,10 @@ impl System for Phone {
         self.host.call(|env, class| env.call_static_method(class, "metered", "()Z", &[])?.z()).unwrap_or(false)
     }
 
+    fn hear(&self) -> anyhow::Result<bool> {
+        self.host.call(|env, class| env.call_static_method(class, "hear", "()Z", &[])?.z())
+    }
+
     fn changed(&self) {
         self.news.ring();
     }

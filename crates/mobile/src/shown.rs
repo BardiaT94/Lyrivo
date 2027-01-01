@@ -11,6 +11,7 @@ use lyrivo_core::backend::{Reading, Snapshot, Who};
 use lyrivo_core::concerts::{self, Concert, Concerts, Near, Part, Seller, Tour};
 use lyrivo_core::downloads::{Download, State};
 use lyrivo_core::deck::{Deck, Going, Stops};
+use lyrivo_core::hearing::Hearing;
 use lyrivo_core::keeping::{self, Room};
 use lyrivo_core::pages::{Home, Mix, Sheet};
 use lyrivo_core::releases::Releases;
@@ -286,6 +287,32 @@ struct Newer<'a> {
     url: &'a str,
 }
 
+/// What the microphone listens for. `state`: "no", "listening", "found", "nothing" or "failed".
+#[derive(Default, Serialize)]
+struct Hears<'a> {
+    state: &'static str,
+    /// 0 to 1, while it listens.
+    loud: f32,
+    trouble: Option<&'a str>,
+    number: u64,
+    title: &'a str,
+    artist: &'a str,
+    words: &'a str,
+    songs: &'a [Track],
+}
+
+impl<'a> From<&'a Hearing> for Hears<'a> {
+    fn from(h: &'a Hearing) -> Self {
+        match h {
+            Hearing::No => Hears { state: "no", ..Default::default() },
+            Hearing::Listening(loud) => Hears { state: "listening", loud: *loud, ..Default::default() },
+            Hearing::Found(h) => Hears { state: "found", number: h.number, title: &h.title, artist: &h.artist, words: &h.words, songs: &h.songs, ..Default::default() },
+            Hearing::Nothing => Hears { state: "nothing", ..Default::default() },
+            Hearing::Failed(why) => Hears { state: "failed", trouble: Some(why), ..Default::default() },
+        }
+    }
+}
+
 /// A page of the internet that is to be opened.
 #[derive(Serialize)]
 struct Opens<'a> {
@@ -430,6 +457,8 @@ struct News<'a> {
     opens: Option<Opens<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     update: Maybe<Newer<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hearing: Option<Hears<'a>>,
     /// These by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
@@ -607,6 +636,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if old.update != new.update {
         n.update = Some(new.update.as_ref().map(|u| Newer { version: &u.version, url: &u.url }));
     }
+    if old.hearing != new.hearing {
+        n.hearing = Some((&new.hearing).into());
+    }
     if old.opens != new.opens {
         n.opens = new.opens.as_ref().map(|(number, url)| Opens { number: *number, url });
     }
@@ -633,6 +665,7 @@ mod tests {
     use lyrivo_core::backend::Songs;
     use lyrivo_core::deck::Clock;
     use lyrivo_core::edits::AddList;
+    use lyrivo_core::hearing::Heard;
     use serde_json::{Value, json};
 
     use super::*;
@@ -660,6 +693,18 @@ mod tests {
         assert_eq!(n.as_object().unwrap().keys().collect::<Vec<_>>(), ["add_list", "deck"]);
         // What is gone is told as well.
         assert_eq!(told(Some(&new), &Snapshot { add_list: None, ..new.clone() }), json!({"add_list": null}));
+    }
+
+    #[test]
+    fn what_was_heard_is_told() {
+        let old = Snapshot::default();
+        let mut new = old.clone();
+        new.hearing = Hearing::Listening(0.5);
+        assert_eq!(told(Some(&old), &new)["hearing"]["loud"], json!(0.5));
+        new.hearing = Hearing::Found(Arc::new(Heard { number: 3, title: "Paper Boats".into(), artist: "Nora Vale".into(), words: "Paper Boats Nora Vale".into(), songs: Arc::new(vec![song("a")]) }));
+        let n = told(Some(&old), &new);
+        assert_eq!((&n["hearing"]["state"], &n["hearing"]["songs"][0]["id"]), (&json!("found"), &json!("a")));
+        assert_eq!(told(Some(&new), &old)["hearing"]["state"], json!("no"));
     }
 
     #[test]

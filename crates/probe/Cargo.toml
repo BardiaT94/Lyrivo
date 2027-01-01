@@ -9,6 +9,7 @@ publish.workspace = true
 model.workspace = true
 ytm.workspace = true
 player.workspace = true
+listen.workspace = true
 login.workspace = true
 lyrics.workspace = true
 anyhow.workspace = true

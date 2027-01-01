@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/hear"
+        android:shortcutId="hear"
+        android:shortcutShortLabel="@string/hear">
+        <intent
+            android:action="io.github.bardiat94.lyrivo.HEAR"
+            android:targetClass="io.github.bardiat94.lyrivo.MainActivity"
+            android:targetPackage="io.github.bardiat94.lyrivo" />
+    </shortcut>
+</shortcuts>

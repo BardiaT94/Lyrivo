@@ -36,7 +36,10 @@ struct LyrivoApp: App {
                     }
                 }
         }
-        .onChange(of: phase) { before, now in if now == .active, before != .active { MainKt.back() } }
+        .onChange(of: phase) { before, now in
+            if now == .active, before != .active { MainKt.back() }
+            if now == .background { MainKt.away() }
+        }
     }
 }
 

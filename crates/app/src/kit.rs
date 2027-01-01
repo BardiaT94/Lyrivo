@@ -338,9 +338,14 @@ pub fn segments(
 
 /// A field to type in, with an icon and words for when it is empty.
 pub fn field(ui: &mut Ui, look: &Look, rect: Rect, i: Icon, hint: &str, text: &mut String) -> bool {
+    field_with(ui, look, rect, i, hint, text, 14.0)
+}
+
+/// The same with room for a button at its right end.
+pub fn field_with(ui: &mut Ui, look: &Look, rect: Rect, i: Icon, hint: &str, text: &mut String, room: f32) -> bool {
     fill(ui.painter(), rect, rect.height() / 2.0, look.veil(0.08));
     icon(ui.painter(), i, pos2(rect.left() + 24.0, rect.center().y), 20.0, look.sub);
-    let inside = Rect::from_min_max(pos2(rect.left() + 44.0, rect.top()), pos2(rect.right() - 14.0, rect.bottom()));
+    let inside = Rect::from_min_max(pos2(rect.left() + 44.0, rect.top()), pos2(rect.right() - room, rect.bottom()));
     let font = fonts::body(if rect.height() > 50.0 { 17.0 } else { 14.0 });
     let edit = egui::TextEdit::singleline(text)
         .id(Id::unique(hint))

@@ -111,6 +111,9 @@ pub enum Command {
     Within(Option<u32>),
     /// The words of the song that is on in this language, or as they are sung.
     Translate(Option<String>),
+    /// Which song is playing around here: the microphone listens. And no more of it.
+    Hear,
+    HearNoMore,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,6 +195,8 @@ pub struct Snapshot {
     pub opens: Option<(u64, String)>,
     /// A Lyrivo that is newer than this one.
     pub update: Option<crate::updates::Update>,
+    /// What the microphone listens for, or has found.
+    pub hearing: crate::hearing::Hearing,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -299,6 +304,12 @@ pub(crate) struct Worker {
     pub(crate) again: std::sync::atomic::AtomicBool,
     pub(crate) anyway: std::sync::atomic::AtomicBool,
     lrclib: lyrics::Lrclib,
+    /// Knows songs by their sound.
+    pub service: Arc<listen::Service>,
+    /// Goes up with each time somebody lets it listen, or stops that.
+    pub hears: AtomicU64,
+    /// The song that was on stands still while it listens.
+    pub hushed: std::sync::atomic::AtomicBool,
     pub google: lyrics::translate::Google,
     /// The session as the system keeps it.
     pub saved: Mutex<Option<ytm::Session>>,
@@ -341,7 +352,7 @@ impl Worker {
         let sounds = Arc::new(Sounds::new(&songs, keeping.bytes()));
         let (rules, elsewhere) = (folders.rules(), system.clone());
         yt.prepare_with(Arc::new(move |base| elsewhere.prepare(&rules, base)));
-        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), settled: Default::default(), data: folders.data.clone(), rules: folders.rules(), broken: Default::default(), moving: Default::default(), turn: Default::default() })
+        Ok(Worker { yt: yt.into(), store: store.into(), shown, deck, going: Default::default(), numbers: Default::default(), system, covers, sounds, keeping: keeping.into(), chosen: crate::downloads::Chosen::read(&folders.data).into(), doing: Default::default(), kick: Default::default(), again: Default::default(), anyway: Default::default(), lrclib: lyrics::Lrclib::new()?, service: listen::Service::new()?.into(), hears: Default::default(), hushed: Default::default(), google: lyrics::translate::Google::new()?, saved: Default::default(), busy: Default::default(), read: Default::default(), ready: Default::default(), settled: Default::default(), data: folders.data.clone(), rules: folders.rules(), broken: Default::default(), moving: Default::default(), turn: Default::default() })
     }
 
     async fn run(self: Arc<Self>, mut from: UnboundedReceiver<Command>, line: Arc<Line>, deck: (UnboundedSender<Event>, UnboundedReceiver<Event>)) {
@@ -382,6 +393,8 @@ impl Worker {
                     Command::WarnLarge(on) => me.choose(|k| k.warn = on).await,
                     Command::DownloadAnyway => me.download_anyway().await,
                     Command::Translate(to) => me.translate(to).await,
+                    Command::Hear => me.hear().await,
+                    Command::HearNoMore => me.hear_no_more(),
                     Command::HideUpdate => me.hide_update(),
                     Command::CheckUpdate => me.check_update().await,
                     Command::Comments(song) => me.comments(&song).await,

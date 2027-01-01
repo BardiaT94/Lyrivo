@@ -17,6 +17,8 @@ final class Core: Bridge {
             remove: { id in Keychain.remove(String(cString: id!)) },
             log: { line in Log.note(String(cString: line!)) },
             metered: { Core.network.currentPath.isExpensive },
+            hear: { Sound.hear() },
+            heard: { Sound.heard() },
             cover: { url, side, pixels, length, gone in
                 let data = pixels.map { Data(bytes: $0, count: length) }
                 Platform_iosKt.cover(url: String(cString: url!), side: Int32(side), pixels: data, gone: gone)

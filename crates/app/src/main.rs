@@ -15,6 +15,7 @@ mod desktop;
 mod demo;
 mod fonts;
 mod glass;
+mod hearing;
 mod home;
 mod icons;
 mod kit;

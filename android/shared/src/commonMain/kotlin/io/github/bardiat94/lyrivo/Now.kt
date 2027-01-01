@@ -200,6 +200,8 @@ data class Near(val place: String = "", val miles: Int? = null, val wrong: Strin
 @Serializable data class Found(val best: Card? = null, val songs: List<Track> = listOf(), val videos: List<Track> = listOf(), val artists: List<Card> = listOf(), val albums: List<Card> = listOf(), val playlists: List<Card> = listOf())
 @Serializable data class Paper<T>(val it: T? = null, val reading: Boolean = false, val trouble: String? = null)
 @Serializable data class Look(val words: String = "", val own: List<Track> = listOf(), val asked: String = "", val found: Paper<Found> = Paper(), val allSongs: Boolean = false, val allVideos: Boolean = false)
+/** What the microphone listens for: "no", "listening", "found", "nothing" or "failed". `words`: what was searched for. */
+@Serializable data class Hearing(val state: String = "no", val loud: Float = 0f, val trouble: String? = null, val number: Long = 0, val title: String = "", val artist: String = "", val words: String = "", val songs: List<Track> = listOf())
 @Serializable data class Songs(val title: String = "", val cover: String? = null, val total: Int? = null, val from: Int = 0, val tracks: List<Track> = listOf(), val reading: Boolean = false, val trouble: String? = null)
 
 @Serializable
@@ -255,6 +257,7 @@ private data class News(
     val near: Near? = null,
     val opens: Opens? = null,
     val update: Newer? = OLD_UPDATE,
+    val hearing: Hearing? = null,
     val songs: Map<String, Songs?> = mapOf(),
     val artists: Map<String, Paper<Artist>?> = mapOf(),
     val albums: Map<String, Paper<Album>?> = mapOf(),
@@ -313,6 +316,8 @@ object Now {
         private set
     var update by mutableStateOf<Newer?>(null)
         private set
+    var hearing by mutableStateOf(Hearing())
+        private set
     val songs = mutableStateMapOf<String, Songs>()
     val artists = mutableStateMapOf<String, Paper<Artist>>()
     val albums = mutableStateMapOf<String, Paper<Album>>()
@@ -362,6 +367,7 @@ object Now {
         n.near?.let { near = it }
         n.opens?.let { opens = it }
         if (n.update !== OLD_UPDATE) update = n.update
+        n.hearing?.let { hearing = it }
         for ((id, new) in n.songs) {
             // Only its end comes when a list grew.
             if (new == null) songs.remove(id) else songs[id] = if (new.from == 0) new else new.copy(tracks = songs[id]?.tracks.orEmpty().take(new.from) + new.tracks)
@@ -395,6 +401,9 @@ object Ask {
     fun album(id: String) = send("album") { put("id", id) }
     fun look(words: String) = send("look") { put("words", words) }
     fun search(words: String) = send("search") { put("words", words) }
+    /** Which song is playing around here; and no more of it. */
+    fun hear() = send("hear")
+    fun hearNoMore() = send("hear_no_more")
     fun moreSongs() = send("more_songs")
     fun moreVideos() = send("more_videos")
     fun comments(song: String) = send("comments") { put("song", song) }
@@ -481,6 +490,7 @@ data class From(val kind: String, val id: String? = null) {
         val Found = From("found")
         val Videos = From("videos")
         val Releases = From("releases")
+        val Heard = From("heard")
         fun list(id: String) = From("list", id)
         fun artist(id: String) = From("artist", id)
         fun album(id: String) = From("album", id)

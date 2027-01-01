@@ -64,6 +64,25 @@ final class Sound {
         }
     }
 
+    /// For the microphone: asks somebody the first time, on a thread of the engine's, and lets the
+    /// sound session take sound in.
+    nonisolated static func hear() -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var allowed = false
+        AVAudioApplication.requestRecordPermission { allowed = $0; done.signal() }
+        done.wait()
+        guard allowed else { return false }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch { Log.note("sound session: \(error)") }
+        return true
+    }
+
+    nonisolated static func heard() {
+        do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) } catch { Log.note("sound session: \(error)") }
+    }
+
     /// Before a song sounds: from here on the app may go on in the background.
     private func wake() {
         do {

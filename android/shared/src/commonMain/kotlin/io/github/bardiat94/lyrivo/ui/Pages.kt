@@ -380,6 +380,13 @@ private fun SearchPage(room: PaddingValues) {
         delay(700)
         Ask.search(words)
     }
+    val hearing = Now.hearing
+    LaunchedEffect(hearing.number) {
+        if (hearing.number <= ui.heard) return@LaunchedEffect
+        ui.heard = hearing.number
+        mood = false
+        ui.searched = hearing.words
+    }
     val found = look.found.it
     // Large letters need the whole width.
     val across = (window().width.value / (165 * LocalDensity.current.fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 6)
@@ -387,8 +394,14 @@ private fun SearchPage(room: PaddingValues) {
         part(side, "field") {
             Field("A song, an artist, a line, or a mood", text, Icons.Search, done = { if (words.isNotEmpty()) Ask.search(words); keyboard?.hide() }, end = {
                 if (text.isNotEmpty()) Round(Icons.Close, "Clear", color = Now.let { io.github.bardiat94.lyrivo.ui.look.sub }) { ui.searched = ""; mood = false }
-            }) { ui.searched = it; mood = false; allOwn = false }
+                else EarButton { keyboard?.hide() }
+            }) { ui.searched = it; mood = false; allOwn = false; if (hearing.state != "no" && hearing.state != "found") Ask.hearNoMore() }
         }
+        if (hearing.state == "listening" || hearing.state == "nothing" || hearing.state == "failed") {
+            part(side, "ear") { Ear(hearing) }
+            return@Scroll
+        }
+        if (hearing.state == "found" && hearing.words == words) part(side, "heard") { HeardSong(hearing) }
         if (words.isEmpty()) {
             part(side, "feelings") { Chips("Say what you feel like", FEELINGS) { keyboard?.hide(); ui.search(it); mood = true } }
             val groups = Now.moods.it.orEmpty()

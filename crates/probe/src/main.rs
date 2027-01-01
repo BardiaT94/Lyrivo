@@ -19,6 +19,7 @@ probe stream SONG...                    the audio on offer, with times
 --little: to save data)
 probe play SONG [--volume 0.3] [--seconds N] [--seek S]
 probe file PATH...                       plays a .webm or .m4a, or .aac segments of 5 s
+probe hear [--seconds 12]              which song the microphone hears, as the app asks
 probe solver                            does the solver work on today's player script
 These change your account and need --yes:
 probe new-playlist NAME --yes | add PLAYLIST SONG --yes | remove PLAYLIST SONG --yes
@@ -77,6 +78,19 @@ async fn command(yt: &Arc<YouTube>, words: &[&str], args: &[String], account: &s
             let Some(cookie) = login::ask(cache)? else { anyhow::bail!("the window was closed before signing in") };
             yt.sign_in(&cookie).await?;
             println!("signed in");
+        }
+        ["hear"] => {
+            let seconds = option(args, "--seconds")?.unwrap_or(12usize);
+            let ear = player::Ear::open(listen::RATE, seconds)?;
+            while ear.count() < seconds * listen::RATE as usize {
+                anyhow::ensure!(start.elapsed() < Duration::from_secs(seconds as u64 + 20), "only {} samples came", ear.count());
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                print!("{:.2} ", ear.loud());
+            }
+            let t = Instant::now();
+            let mark = listen::Mark::of(&ear.last(usize::MAX));
+            println!("\nmark after {:?}", t.elapsed());
+            println!("{:?} after {:?}", listen::Service::new()?.find(&mark).await?, t.elapsed());
         }
         ["logout"] => {
             login::delete(account)?;

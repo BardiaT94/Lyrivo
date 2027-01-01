@@ -6,6 +6,7 @@
 
 mod buffer;
 mod decode;
+mod ear;
 pub mod queue;
 mod resample;
 mod segments;
@@ -19,6 +20,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 pub use buffer::blocks;
+pub use ear::Ear;
 use buffer::{Blocks, Reader};
 use decode::{Decode, FileDecoder};
 use resample::Resampler;

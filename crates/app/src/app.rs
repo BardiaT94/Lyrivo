@@ -200,6 +200,7 @@ impl App {
 
     /// The window is gone: so is everything that was on its card, and its clock.
     pub fn no_window(&mut self) {
+        self.hear_no_more();
         self.ctx = Context::default();
         self.pictures.forget();
         (self.lit, self.menu, self.said, self.large) = (None, None, None, None);
@@ -570,6 +571,9 @@ impl App {
 
     /// Asks for what the page shows, where it is not there or old.
     pub fn arrived(&mut self) {
+        if self.page != Page::Search {
+            self.hear_no_more();
+        }
         match &self.page {
             Page::Home | Page::Recent | Page::Charts => self.ask(Command::Home),
             Page::List(id) => self.ask(Command::Open(id.clone())),

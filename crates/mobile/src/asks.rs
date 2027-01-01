@@ -6,6 +6,7 @@ use std::time::Duration;
 use lyrivo_core::backend::{Command, Snapshot};
 use lyrivo_core::deck::{Order, Sleep};
 use lyrivo_core::edits::Edit;
+use lyrivo_core::hearing::Hearing;
 use lyrivo_core::pages::More;
 use model::{Card, Rating, Track};
 use player::queue::Repeat;
@@ -27,6 +28,8 @@ pub enum From {
     Videos,
     /// The new songs YouTube put together.
     Releases,
+    /// The one that was recognized by its sound.
+    Heard,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +102,9 @@ pub enum Ask {
     Within { miles: Option<u32> },
     /// The lyrics of the song that is on: without `to`, as they are sung.
     Translate { to: Option<String> },
+    /// Which song is playing around here; and no more of it.
+    Hear,
+    HearNoMore,
     /// To the playlist for one tap, or to `list`.
     Add { song: Track, list: Option<String> },
     TakeOut { song: String, list: Option<String> },
@@ -180,6 +186,8 @@ impl Ask {
             Ask::Credits { song } => Some(Command::Credits(song)),
             Ask::Near { words } => Some(Command::Near(words)),
             Ask::Within { miles } => Some(Command::Within(miles)),
+            Ask::Hear => Some(Command::Hear),
+            Ask::HearNoMore => Some(Command::HearNoMore),
             Ask::Translate { to } => Some(Command::Translate(to)),
             Ask::Add { song, list } => edit(Edit::Add { list: add_list(list)?, song }),
             Ask::TakeOut { song, list } => edit(Edit::TakeOut { list: add_list(list)?, song }),
@@ -208,6 +216,7 @@ impl From {
             From::Found => found()?.songs.clone().into(),
             From::Videos => found()?.videos.clone().into(),
             From::Releases => now.releases.songs.clone(),
+            From::Heard => if let Hearing::Found(h) = &now.hearing { h.songs.clone() } else { return None },
         };
         (!songs.is_empty()).then_some(songs)
     }
