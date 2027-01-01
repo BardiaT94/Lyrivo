@@ -374,6 +374,8 @@ struct Itself {
     version: &'static str,
     words: [&'static str; 3],
     links: [(&'static str, &'static str); 3],
+    /// Whether a newer version can be asked for here.
+    looks: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -530,7 +532,7 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     let old = told.map_or(&empty, |t| &*t.all);
     let mut n = News::default();
     if first {
-        n.about = Some(Itself { version: about::VERSION, words: about::WORDS, links: about::LINKS });
+        n.about = Some(Itself { version: about::VERSION, words: about::WORDS, links: about::LINKS, looks: lyrivo_core::updates::can_look() });
     }
     if first || (&old.who, &old.accounts, old.adding) != (&new.who, &new.accounts, new.adding) {
         let (state, account) = match &new.who {

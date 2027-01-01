@@ -103,6 +103,8 @@ pub enum Command {
     Video(Track),
     /// No more of the newer version that is told of.
     HideUpdate,
+    /// Whether there is a newer version, now and not only once a day.
+    CheckUpdate,
     /// Where somebody is, as they typed it: a city or a ZIP code. Empty: it is not said.
     Near(String),
     /// How many miles are near; `None` is any distance.
@@ -381,6 +383,7 @@ impl Worker {
                     Command::DownloadAnyway => me.download_anyway().await,
                     Command::Translate(to) => me.translate(to).await,
                     Command::HideUpdate => me.hide_update(),
+                    Command::CheckUpdate => me.check_update().await,
                     Command::Comments(song) => me.comments(&song).await,
                     Command::MoreComments => me.more_comments().await,
                     Command::Concerts => me.concerts().await,

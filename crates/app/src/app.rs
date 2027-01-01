@@ -1017,6 +1017,13 @@ impl App {
             y = kit::lines(ui.painter(), pos2(x, y), room, 5, words, &fonts::body(13.5), look.sub) + 7.0;
         }
         let mut spot = pos2(x, y + 5.0);
+        if lyrivo_core::updates::can_look() {
+            const CHECK: &str = "Check for a new version";
+            if kit::chip(ui, &look, spot, Some(icons::UPDATE), CHECK).1 {
+                self.ask(Command::CheckUpdate);
+            }
+            spot.x += kit::chip_size(ui, CHECK).x + kit::CHIP_ICON + 8.0;
+        }
         for ((name, url), icon) in LINKS.into_iter().zip([icons::SHARE, icons::TALK, icons::INFO]) {
             let wide = kit::chip_size(ui, name).x + kit::CHIP_ICON;
             if spot.x > x && spot.x + wide > at.x + width {

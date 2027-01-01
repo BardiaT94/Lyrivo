@@ -161,8 +161,8 @@ data class Concerts(
     val trouble: String? = null,
 )
 
-/** Lyrivo itself: `links` are what stands on a button, and its page. */
-@Serializable data class About(val version: String = "", val words: List<String> = listOf(), val links: List<List<String>> = listOf())
+/** Lyrivo itself: `links` are what stands on a button, and its page; `looks`: a newer version can be asked for. */
+@Serializable data class About(val version: String = "", val words: List<String> = listOf(), val links: List<List<String>> = listOf(), val looks: Boolean = false)
 
 /** A mood or a kind of music; `id` is what the engine is asked with, `color` YouTube's own for it. */
 @Serializable data class Mood(val name: String, val id: String, val color: List<Int> = listOf(128, 128, 128))
@@ -408,6 +408,7 @@ object Ask {
     fun video(t: Track) = send("video") { song(t) }
     /** No more of the newer version that is told of. */
     fun hideUpdate() = send("hide_update")
+    fun checkUpdate() = send("check_update")
     fun credits(song: String) = send("credits") { put("song", song) }
 
     /** The city or ZIP code somebody is at; empty: it is not said. */

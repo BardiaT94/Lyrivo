@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::about::VERSION;
-use crate::backend::{Worker, lock, now};
+use crate::backend::{Worker, lock, now, words};
 use crate::pages::fresh;
 
 const FILE: &str = "updates.json";
@@ -92,6 +92,11 @@ fn packaged() -> bool {
     cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|p| p.starts_with("/usr/bin"))
 }
 
+/// Whether somebody can ask here for a newer Lyrivo.
+pub fn can_look() -> bool {
+    cfg!(not(target_os = "ios")) && !packaged()
+}
+
 /// "0.10.0" is newer than "0.9.2".
 fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split('.').map(|n| n.parse().unwrap_or(0)).chain(std::iter::repeat(0)).take(4).collect::<Vec<u32>>();
@@ -156,6 +161,23 @@ impl Worker {
         if let Err(e) = self.look_for_updates().await {
             log::info!("no repair: {e:#}");
         }
+    }
+
+    /// Somebody asks now. A version they once hid is told of again.
+    pub(crate) async fn check_update(&self) {
+        let mut kept = Kept::read(&self.data);
+        if !std::mem::take(&mut kept.hidden).is_empty() {
+            kept.write(&self.data);
+            self.show_update(&kept);
+        }
+        let looked = self.look_for_updates().await;
+        let new = lock(&self.shown).update.clone();
+        let said = match (new, looked) {
+            (Some(u), _) => format!("Lyrivo {} is out. Home leads to it", u.version),
+            (None, Ok(())) => format!("Lyrivo {VERSION} is the newest version"),
+            (None, Err(e)) => words(&e),
+        };
+        self.say(said, None);
     }
 
     /// Nobody wants to hear of this version again.

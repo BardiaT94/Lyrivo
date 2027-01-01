@@ -146,7 +146,10 @@ fun SettingsPage(room: PaddingValues) = Column(Modifier.fillMaxSize().verticalSc
     }
     about.words.forEach { Words(it, body(14.5f), look.sub, Modifier.padding(top = 8.dp)) }
     // A television has no browser.
+    val check = "Check for a new version"
+    if (tv && about.looks) Pill(Icons.Update, check, Modifier.padding(top = 14.dp)) { Ask.checkUpdate() }
     if (!tv) FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+        if (about.looks) Chip(check, Icons.Update) { Ask.checkUpdate() }
         about.links.zip(listOf(Icons.Share, Icons.Talk, Icons.Info)).forEach { (link, icon) -> Chip(link[0], icon) { if (!browse(link[1])) ui.said = "No browser could be opened" } }
     }
 }
