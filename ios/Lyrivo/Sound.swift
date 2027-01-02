@@ -67,6 +67,10 @@ final class Sound {
     /// For the microphone: asks somebody the first time, on a thread of the engine's, and lets the
     /// sound session take sound in.
     nonisolated static func hear() -> Bool {
+        #if targetEnvironment(simulator)
+        // A file takes the place of the Mac's microphone: crates/player/src/ear.rs.
+        if ProcessInfo.processInfo.environment["LYRIVO_VOICE"] != nil { return true }
+        #endif
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var allowed = false
         AVAudioApplication.requestRecordPermission { allowed = $0; done.signal() }

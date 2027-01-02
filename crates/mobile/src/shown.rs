@@ -287,7 +287,8 @@ struct Newer<'a> {
     url: &'a str,
 }
 
-/// What the microphone listens for. `state`: "no", "listening", "found", "nothing" or "failed".
+/// What the microphone listens for. `state`: "no", "listening", "found", "nothing" or "failed"; while
+/// somebody speaks "speaking", then "said" or "unsaid".
 #[derive(Default, Serialize)]
 struct Hears<'a> {
     state: &'static str,
@@ -309,6 +310,9 @@ impl<'a> From<&'a Hearing> for Hears<'a> {
             Hearing::Found(h) => Hears { state: "found", number: h.number, title: &h.title, artist: &h.artist, words: &h.words, songs: &h.songs, ..Default::default() },
             Hearing::Nothing => Hears { state: "nothing", ..Default::default() },
             Hearing::Failed(why) => Hears { state: "failed", trouble: Some(why), ..Default::default() },
+            Hearing::Speaking(loud, words) => Hears { state: "speaking", loud: *loud, words, ..Default::default() },
+            Hearing::Said(number, words) => Hears { state: "said", number: *number, words, ..Default::default() },
+            Hearing::Unsaid(why) => Hears { state: "unsaid", trouble: Some(why), ..Default::default() },
         }
     }
 }
@@ -459,6 +463,9 @@ struct News<'a> {
     update: Maybe<Newer<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hearing: Option<Hears<'a>>,
+    /// Somebody can say a song's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speaks: Option<bool>,
     /// These by id; `null` for one that is gone.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     songs: HashMap<&'a str, Option<Tracks<'a>>>,
@@ -639,6 +646,9 @@ pub fn news(told: Option<&Told>, new: &Snapshot) -> serde_json::Result<Option<Ve
     if old.hearing != new.hearing {
         n.hearing = Some((&new.hearing).into());
     }
+    if old.speaks != new.speaks {
+        n.speaks = Some(new.speaks.is_some());
+    }
     if old.opens != new.opens {
         n.opens = new.opens.as_ref().map(|(number, url)| Opens { number: *number, url });
     }
@@ -705,6 +715,9 @@ mod tests {
         let n = told(Some(&old), &new);
         assert_eq!((&n["hearing"]["state"], &n["hearing"]["songs"][0]["id"]), (&json!("found"), &json!("a")));
         assert_eq!(told(Some(&new), &old)["hearing"]["state"], json!("no"));
+        (new.hearing, new.speaks) = (Hearing::Said(4, "low tide".into()), Some("en-US".into()));
+        let n = told(Some(&old), &new);
+        assert_eq!((&n["hearing"]["state"], &n["hearing"]["words"], &n["hearing"]["number"], &n["speaks"]), (&json!("said"), &json!("low tide"), &json!(4), &json!(true)));
     }
 
     #[test]

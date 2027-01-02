@@ -111,8 +111,11 @@ pub enum Command {
     Within(Option<u32>),
     /// The words of the song that is on in this language, or as they are sung.
     Translate(Option<String>),
-    /// Which song is playing around here: the microphone listens. And no more of it.
+    /// Which song is playing around here: the microphone listens.
     Hear,
+    /// Somebody says what they look for.
+    Speak,
+    /// Ends either.
     HearNoMore,
 }
 
@@ -197,6 +200,8 @@ pub struct Snapshot {
     pub update: Option<crate::updates::Update>,
     /// What the microphone listens for, or has found.
     pub hearing: crate::hearing::Hearing,
+    /// The language somebody can say a song's name in; `None` where the system has no service for that.
+    pub speaks: Option<String>,
     /// There is an icon in the tray, so the window can go without the music.
     pub tray: bool,
 }
@@ -362,6 +367,8 @@ impl Worker {
         let me = self.clone();
         tokio::spawn(async move { me.updates().await });
         let me = self.clone();
+        tokio::spawn(async move { me.show_speaks().await });
+        let me = self.clone();
         tokio::spawn(async move {
             me.show_room().await;
             me.show_downloads().await;
@@ -394,6 +401,7 @@ impl Worker {
                     Command::DownloadAnyway => me.download_anyway().await,
                     Command::Translate(to) => me.translate(to).await,
                     Command::Hear => me.hear().await,
+                    Command::Speak => me.speak().await,
                     Command::HearNoMore => me.hear_no_more(),
                     Command::HideUpdate => me.hide_update(),
                     Command::CheckUpdate => me.check_update().await,

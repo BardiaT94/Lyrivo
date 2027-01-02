@@ -36,6 +36,11 @@ pub struct Ear {
 impl Ear {
     /// Begins to listen, with so many samples a second. At most `seconds` are kept.
     pub fn open(rate: u32, seconds: usize) -> anyhow::Result<Ear> {
+        // A simulator's microphone is the one of the Mac under it. A test gives a file in its place.
+        #[cfg(target_abi = "sim")]
+        if let Some(file) = made_up() {
+            return Ear::file(&file, rate);
+        }
         let shared = Arc::new(Shared::default());
         let (open, closed) = mpsc::channel::<()>();
         let (ready, began) = mpsc::channel();
@@ -75,6 +80,11 @@ impl Ear {
         lock(&self.shared.heard).len()
     }
 
+    /// Those from this one on.
+    pub fn since(&self, at: usize) -> Vec<i16> {
+        lock(&self.shared.heard).get(at..).unwrap_or_default().to_vec()
+    }
+
     /// The last ones, at most so many.
     pub fn last(&self, most: usize) -> Vec<i16> {
         let heard = lock(&self.shared.heard);
@@ -88,6 +98,34 @@ impl Ear {
     /// Why it hears no more, if that is so.
     pub fn error(&self) -> Option<String> {
         lock(&self.shared.error).clone()
+    }
+}
+
+/// The sound a simulator hears instead of its Mac's microphone: 16 bits, one channel, at the rate that is
+/// asked for, without a head. Its address is in LYRIVO_VOICE.
+#[cfg(target_abi = "sim")]
+pub fn made_up() -> Option<std::path::PathBuf> {
+    std::env::var_os("LYRIVO_VOICE").map(Into::into)
+}
+
+#[cfg(target_abi = "sim")]
+impl Ear {
+    /// As fast as somebody speaks; silence after it.
+    fn file(file: &std::path::Path, rate: u32) -> anyhow::Result<Ear> {
+        let all: Vec<i16> = std::fs::read(file)?.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let shared = Arc::new(Shared::default());
+        let (open, closed) = mpsc::channel::<()>();
+        let s = shared.clone();
+        let step = rate as usize * TICK.as_millis() as usize / 1000;
+        std::thread::spawn(move || {
+            let mut all = all.into_iter();
+            while closed.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+                let chunk: Vec<i16> = (0..step).map(|_| all.next().unwrap_or(0)).collect();
+                s.loud.store((chunk.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0).to_bits(), Relaxed);
+                lock(&s.heard).extend(chunk);
+            }
+        });
+        Ok(Ear { shared, _open: open })
     }
 }
 

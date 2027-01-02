@@ -11,6 +11,7 @@ pub mod deck;
 pub mod downloads;
 pub mod edits;
 pub mod hearing;
+pub mod speaking;
 pub mod keeping;
 pub mod light;
 pub mod pages;

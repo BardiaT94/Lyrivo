@@ -1,5 +1,5 @@
-//! Which song is playing around here? The microphone in the search field, what is to be seen
-//! while it listens, and the song it found.
+//! Which song is playing around here? The buttons in the search field for that and for saying a
+//! song's name, what is to be seen while the microphone is open, and the song it found.
 
 use egui::{Key, Modifiers, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 use lyrivo_core::hearing::{Heard, Hearing};
@@ -7,12 +7,14 @@ use lyrivo_core::hearing::{Heard, Hearing};
 use crate::app::App;
 use crate::backend::{Command, Reading};
 use crate::deck::Order;
+use crate::icons::Icon;
 use crate::{fonts, icons, kit};
 
 const COVER: f32 = 128.0;
 /// The round sign while it listens, and how far its rings go at most.
 const SIGN: f32 = 46.0;
 const RINGS: f32 = 52.0;
+const AGAIN: (Icon, Command) = (icons::RECOGNIZE, Command::Hear);
 
 /// What is left of the page for the search.
 pub enum Part {
@@ -25,12 +27,12 @@ pub enum Part {
 impl App {
     /// It listens no more, if it did.
     pub fn hear_no_more(&self) {
-        if !matches!(self.now.hearing, Hearing::No | Hearing::Found(_)) {
+        if !matches!(self.now.hearing, Hearing::No | Hearing::Found(_) | Hearing::Said(..)) {
             self.ask(Command::HearNoMore);
         }
     }
 
-    /// The name of a song that was just recognized comes into the field.
+    /// The name of a song that was just recognized, or what somebody said, comes into the field.
     pub fn take_heard(&mut self, text: &mut String) {
         if let Hearing::Found(h) = &self.now.hearing
             && h.number != self.search.heard
@@ -40,13 +42,36 @@ impl App {
             self.search = Default::default();
             self.search.heard = number;
         }
+        if let Hearing::Said(number, words) = &self.now.hearing
+            && *number != self.search.heard
+        {
+            let (number, words) = (*number, words.clone());
+            self.search = Default::default();
+            self.search.heard = number;
+            self.ask(Command::Look(words.clone()));
+            self.ask(Command::Search(words.clone()));
+            *text = words;
+        }
     }
 
-    pub fn ear_button(&mut self, ui: &Ui, at: Pos2) {
+    /// How much of the field the buttons at its end take.
+    pub fn ears_room(&self) -> f32 {
+        if self.now.speaks.is_some() { 100.0 } else { 58.0 }
+    }
+
+    /// The buttons at the end of the search field; the last one's middle is `at`.
+    pub fn ear_buttons(&mut self, ui: &Ui, at: Pos2) {
+        let speaking = matches!(self.now.hearing, Hearing::Speaking(..));
+        if self.now.speaks.is_some() {
+            let name = if speaking { "Stop listening" } else { "Say what you look for" };
+            if kit::round(ui, &self.look, at - vec2(42.0, 0.0), icons::MIC, "speak", name, speaking, self.look.sub).clicked() {
+                self.ask(if speaking { Command::HearNoMore } else { Command::Speak });
+            }
+        }
         let look = self.look;
         let on = matches!(self.now.hearing, Hearing::Listening(_));
         let name = if on { "Stop listening" } else { "Which song is playing around you?" };
-        if kit::round(ui, &look, at, icons::MIC, "hear", name, on, look.sub).clicked() {
+        if kit::round(ui, &look, at, icons::RECOGNIZE, "hear", name, on, look.sub).clicked() {
             self.ask(if on { Command::HearNoMore } else { Command::Hear });
         }
     }
@@ -56,31 +81,41 @@ impl App {
         match self.now.hearing.clone() {
             Hearing::No => Part::Top(at.y),
             Hearing::Listening(loud) => {
-                let middle = self.sign(ui, at, width, Some(loud));
-                self.middle(ui, middle, "Listening", "Let the music play. Most songs take about ten seconds.");
-                if self.one_button(ui, middle + vec2(0.0, 72.0), "Stop", false) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                    self.ask(Command::HearNoMore);
-                }
-                Part::Page(middle.y + 130.0)
+                self.listening(ui, at, width, icons::RECOGNIZE, loud, ("Listening", "Let the music play. Most songs take about ten seconds."))
             }
-            Hearing::Nothing => self.no_song(ui, at, width, "Nobody knows this song", "Try it again closer to the music, or at a louder part. Humming does not work."),
-            Hearing::Failed(why) => self.no_song(ui, at, width, "That did not work", &why),
+            Hearing::Speaking(loud, said) => {
+                let said = if said.is_empty() { "Say it".into() } else { kit::visual(&said).into_owned() };
+                self.listening(ui, at, width, icons::MIC, loud, (&said, "The name of a song, an artist, or a line"))
+            }
+            Hearing::Unsaid(why) => self.no_song(ui, at, width, (icons::MIC, Command::Speak), "That did not work", &why),
+            Hearing::Nothing => self.no_song(ui, at, width, AGAIN, "Nobody knows this song", "Try it again closer to the music, or at a louder part. Humming does not work."),
+            Hearing::Failed(why) => self.no_song(ui, at, width, AGAIN, "That did not work", &why),
             Hearing::Found(h) if h.words == words => Part::Top(self.found_card(ui, at, width, &h)),
-            Hearing::Found(_) => Part::Top(at.y),
+            Hearing::Found(_) | Hearing::Said(..) => Part::Top(at.y),
         }
     }
 
-    fn no_song(&mut self, ui: &mut Ui, at: Pos2, width: f32, title: &str, why: &str) -> Part {
-        let middle = self.sign(ui, at, width, None);
+    fn listening(&mut self, ui: &mut Ui, at: Pos2, width: f32, icon: Icon, loud: f32, (title, under): (&str, &str)) -> Part {
+        let middle = self.sign(ui, at, width, icon, Some(loud));
+        self.middle(ui, middle, title, under);
+        if self.one_button(ui, middle + vec2(0.0, 72.0), "Stop", false) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.ask(Command::HearNoMore);
+        }
+        Part::Page(middle.y + 130.0)
+    }
+
+    /// `again`: the sign, and what "Try again" asks for.
+    fn no_song(&mut self, ui: &mut Ui, at: Pos2, width: f32, again: (Icon, Command), title: &str, why: &str) -> Part {
+        let middle = self.sign(ui, at, width, again.0, None);
         self.middle(ui, middle, title, why);
         if self.one_button(ui, middle + vec2(0.0, 92.0), "Try again", true) {
-            self.ask(Command::Hear);
+            self.ask(again.1);
         }
         Part::Page(middle.y + 150.0)
     }
 
-    /// The microphone in its circle; with `loud`, rings go out from it. It gives the place for the words below.
-    fn sign(&self, ui: &Ui, at: Pos2, width: f32, loud: Option<f32>) -> Pos2 {
+    /// The sign in its circle; with `loud`, rings go out from it. It gives the place for the words below.
+    fn sign(&self, ui: &Ui, at: Pos2, width: f32, icon: Icon, loud: Option<f32>) -> Pos2 {
         let look = self.look;
         let c = pos2(at.x + width / 2.0, at.y + 54.0 + SIGN + RINGS / 2.0);
         if let Some(loud) = loud {
@@ -97,7 +132,7 @@ impl App {
         }
         let (back, ink) = if loud.is_some() { (look.fill, look.ink) } else { (look.veil(0.10), look.sub) };
         ui.painter().circle_filled(c, SIGN - 4.0, back);
-        kit::icon(ui.painter(), icons::MIC, c, 36.0, ink);
+        kit::icon(ui.painter(), icon, c, 36.0, ink);
         c + vec2(0.0, SIGN + if loud.is_some() { RINGS + 8.0 } else { 34.0 })
     }
 

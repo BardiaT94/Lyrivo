@@ -26,8 +26,10 @@ rest has its own place:
 
 - **New** shows what came out lately, with the artists you follow and play first.
 - **Search** takes a song, a name, a line or a mood, and has playlists for moods and genres, Persian ones too.
-- **Which song is this?** Press the microphone in the search while music plays around you. Lyrivo tells you the song and has
-  it ready to play. On Android there is a button for it among the quick settings, too.
+- **Which song is this?** Press the note with the waves in the search while music plays around you. Lyrivo tells you the song
+  and has it ready to play. On Android there is a button for it among the quick settings, too.
+- **Say it** instead of typing: on Android, the iPhone and the Mac the search has a microphone for the name of a song or an
+  artist. It understands the languages your system understands.
 - **Concerts** lists the tours of artists you follow or hear most, anywhere in the world, and others near you.
 - **Start mix** is one large button. It works from any song.
 - **Add** puts a song into the playlist you always use with one click, and a second click takes it out.
@@ -182,14 +184,16 @@ Do not delete the app from the iPhone when it has stopped opening, or you have t
 you may have to connect the cable once and tap **Trust**.
 
 For a newer Lyrivo, get the new source with `git pull --autostash`, run `tools/ios-engine.sh` and `tools/ios-screens.sh`, and then
-`tools/iphone-renew.py setup` again.
+`tools/iphone-renew.py setup` again. Or let the Mac do that part too: with `setup --from FOLDER` it looks into that folder, builds a newer
+version that is laid ready there, and puts it on the iPhone while Lyrivo is closed. How a version is laid ready stands at the top of `tools/iphone-renew.py`.
 
 ## Your account and your data
 
 You sign in on Google's own page. Lyrivo keeps the sign-in in your system's keyring, on Android sealed by its Keystore, on the iPhone in its keychain.
-When you translate a song, its words go to Google Translate, and only then. The microphone opens only when you press it, and
-closes after about 20 seconds at most. The sound stays on the device: Shazam's service gets a fingerprint of it, from which
-the sound cannot be made again. Your city, for the concerts, stays on the
+When you translate a song, its words go to Google Translate, and only then. The microphone opens only when you press a button for it, and
+closes after about 20 seconds at most. When Lyrivo looks for the song around you, the sound stays on the device: Shazam's service
+gets a fingerprint of it, from which the sound cannot be made again. When you say a name, the speech service of your system
+makes the words, and Google (on Android) or Apple may get the sound for that. Your city, for the concerts, stays on the
 device. Once a day Lyrivo reads a small file on this page, to learn whether there is a newer version or something at
 YouTube has changed. Nothing about you is collected.
 

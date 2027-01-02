@@ -1,15 +1,18 @@
 package io.github.bardiat94.lyrivo
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import android.graphics.Color
 import io.github.bardiat94.lyrivo.ui.Phone
@@ -21,6 +24,11 @@ import java.util.concurrent.CompletableFuture
 
 class MainActivity : ComponentActivity() {
     private val ui = Ui()
+
+    /** What somebody said in the window of the phone's own speech service. */
+    private val spoken = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { ui.search(it) }
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -35,6 +43,14 @@ class MainActivity : ComponentActivity() {
                     enableEdgeToEdge(style, style)
                 }
                 if (television) Television(ui) else Phone(ui)
+            }
+        }
+        // A phone without such a service has no button for it.
+        if (!television && SPEAK.resolveActivity(packageManager) != null) ui.speakWindow = {
+            try {
+                spoken.launch(SPEAK)
+            } catch (_: ActivityNotFoundException) {
+                ui.speakWindow = null
             }
         }
         here = this
@@ -67,7 +83,7 @@ class MainActivity : ComponentActivity() {
     /** Nobody sees any more that it listens. */
     override fun onStop() {
         super.onStop()
-        if (Now.hearing.state == "listening") Ask.hearNoMore()
+        if (Now.hearing.open) Ask.hearNoMore()
     }
 
     override fun onDestroy() {
@@ -79,6 +95,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val HEAR = "io.github.bardiat94.lyrivo.HEAR"
         private const val ASKED_TO_HEAR = 2
+        private val SPEAK = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "A song, an artist, or a line")
         private var here: MainActivity? = null
         @Volatile private var answer: CompletableFuture<Boolean>? = null
 

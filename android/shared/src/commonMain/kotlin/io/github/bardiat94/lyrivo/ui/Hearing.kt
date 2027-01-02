@@ -39,22 +39,30 @@ import io.github.bardiat94.lyrivo.Now
 import io.github.bardiat94.lyrivo.animates
 import kotlin.math.sqrt
 
-/** Which song is playing around here? */
+/** Saying what one looks for, where the phone can do that, and: which song is playing around here? While one listens, the other is gone. */
 @Composable
-fun EarButton(before: () -> Unit) {
-    val on = Now.hearing.state == "listening"
-    Round(Icons.Mic, if (on) "Stop listening" else "Which song is playing around you?", color = if (on) look.accentText else look.text) {
-        before()
-        if (on) Ask.hearNoMore() else Ask.hear()
-    }
+fun EarButtons(before: () -> Unit) {
+    val ui = LocalUi.current
+    val state = Now.hearing.state
+    if (state != "listening" && (ui.speakWindow != null || Now.speaks)) EarButton(Icons.Mic, state == "speaking", "Say what you look for", before) { ui.speakWindow?.invoke() ?: Ask.speak() }
+    if (state != "speaking") EarButton(Icons.Recognize, state == "listening", "Which song is playing around you?", before) { Ask.hear() }
 }
 
-/** What is to be seen while it listens, and when it did not find the song. */
+@Composable
+private fun EarButton(icon: Icon, on: Boolean, name: String, before: () -> Unit, listen: () -> Unit) = Round(icon, if (on) "Stop listening" else name, color = if (on) look.accentText else look.text) {
+    before()
+    if (on) Ask.hearNoMore() else listen()
+}
+
+/** What is to be seen while the microphone is open, and when nothing came of it. */
 @Composable
 fun Ear(h: Hearing) = Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-    val listening = h.state == "listening"
-    Sign(listening, h.loud)
+    val listening = h.open
+    val speech = h.state == "speaking" || h.state == "unsaid"
+    val icon = if (speech) Icons.Mic else Icons.Recognize
+    Sign(icon, listening, h.loud)
     val (title, under) = when (h.state) {
+        "speaking" -> h.words.ifEmpty { "Say it" } to "The name of a song, an artist, or a line"
         "listening" -> "Listening" to "Let the music play. Most songs take about ten seconds."
         "nothing" -> "Nobody knows this song" to "Try it again closer to the music, or at a louder part. Humming does not work."
         else -> "That did not work" to h.trouble.orEmpty()
@@ -64,12 +72,12 @@ fun Ear(h: Hearing) = Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom
         Words(under, body(15f).copy(textAlign = TextAlign.Center), look.sub, Modifier.widthIn(max = 340.dp))
     }
     Spacer(Modifier.height(6.dp))
-    if (listening) Pill(null, "Stop") { Ask.hearNoMore() } else Pill(Icons.Mic, "Try again", filled = true) { Ask.hear() }
+    if (listening) Pill(null, "Stop") { Ask.hearNoMore() } else Pill(icon, "Try again", filled = true) { if (speech) Ask.speak() else Ask.hear() }
 }
 
-/** The microphone in its circle. While it listens, rings go out from it, further where it is loud. */
+/** The sign in its circle. While it listens, rings go out from it, further where it is loud. */
 @Composable
-private fun Sign(listening: Boolean, loud: Float) {
+private fun Sign(icon: Icon, listening: Boolean, loud: Float) {
     val look = look
     val much by animateFloatAsState(if (listening) sqrt(loud).coerceAtMost(1f) else 0f, tween(140), label = "loud")
     val moves = listening && animates()
@@ -85,7 +93,7 @@ private fun Sign(listening: Boolean, loud: Float) {
             drawCircle(if (listening) look.fill else look.veil(0.10f), sign - 4.dp.toPx())
         },
         Alignment.Center,
-    ) { Drawn(Icons.Mic, if (listening) look.ink else look.sub, 36.dp) }
+    ) { Drawn(icon, if (listening) look.ink else look.sub, 36.dp) }
 }
 
 /** The song that was recognized, and what can be done with it. */

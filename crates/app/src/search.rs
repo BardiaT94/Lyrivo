@@ -34,7 +34,7 @@ pub struct Typed {
     mood: bool,
     all_own: bool,
     pub focus: bool,
-    /// The number of the last song that was recognized, whose name came into the field.
+    /// The number of the last song that was recognized, or of the last words that were said, which came into the field.
     pub heard: u64,
 }
 
@@ -64,8 +64,8 @@ impl App {
         let field = Rect::from_min_size(at, vec2(width, 54.0));
         let mut text = std::mem::take(&mut self.search.text);
         self.take_heard(&mut text);
-        let changed = kit::field_with(ui, &look, field, icons::SEARCH, HINT, &mut text, 58.0);
-        self.ear_button(ui, pos2(field.right() - 30.0, field.center().y));
+        let changed = kit::field_with(ui, &look, field, icons::SEARCH, HINT, &mut text, self.ears_room());
+        self.ear_buttons(ui, pos2(field.right() - 30.0, field.center().y));
         self.search.text = text;
         if changed {
             (self.search.since, self.search.mood, self.search.all_own) = (Some(now), false, false);

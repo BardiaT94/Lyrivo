@@ -61,7 +61,9 @@ pub const MORE: Icon = Icon(
 pub const WORDS: Icon = Icon("M4 6h9M4 12h16M4 18h5", "");
 pub const MINIMIZE: Icon = Icon("M6 12.5h12", "");
 pub const MAXIMIZE: Icon = Icon("M8.5 6.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2z", "");
-/// A microphone: which song is this?
+/// A note with waves of sound: which song is playing around here?
+pub const RECOGNIZE: Icon = Icon("M9.400 15.800V4.200c.5 1.900 1.900 2.700 3.900 3M15 11.200a5.500 5.500 0 0 1 0 6.600M17.900 8.700a9.500 9.500 0 0 1 0 11.600", "M4.500 15.800a2.900 2.900 0 1 0 5.800 0a2.900 2.900 0 1 0 -5.800 0z");
+/// A microphone: say what you look for.
 pub const MIC: Icon = Icon("M9 6.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3", "");
 pub const CLOSE: Icon = Icon("M7 7l10 10M17 7L7 17", "");
 pub const MOON: Icon = Icon("M19.5 14.5A8 8 0 1 1 10 4.5a6.5 6.5 0 0 0 9.5 10z", "");
@@ -161,7 +163,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_path() {
-        for i in [MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, NEW, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, STAR, STARRED, UP, COPY, TALK, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
+        for i in [RECOGNIZE, MIC, MAXIMIZE, CLOSE, LANGUAGE, KEEP, DELETE, MOON, WORDS, BACK, FORWARD, ARTIST, ALBUM, PLACE, HOME, SEARCH, NEW, CONCERTS, SETTINGS, TICK, SHUFFLE, REPEAT, VOLUME, MUTED, MIX, ADD, ADDED, TAKE_OUT, MORE, DOWN, LIKE, LIKED, DISLIKE, SHARE, QUEUE, PIN, STAR, STARRED, UP, COPY, TALK, INFO, PLAY, PAUSE, NEXT, PREVIOUS, Icon(LOGO, "")] {
             for s in [i.0, i.1].into_iter().filter(|s| !s.is_empty()) {
                 assert!(BezPath::from_svg(s).is_ok_and(|p| !p.elements().is_empty()), "{s}");
             }

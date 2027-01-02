@@ -16,6 +16,7 @@ ytm.workspace = true
 store.workspace = true
 lyrics.workspace = true
 listen.workspace = true
+speech.workspace = true
 player.workspace = true
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }

@@ -112,8 +112,11 @@ class Ui {
     var said by mutableStateOf<String?>(null)
     var searched by mutableStateOf("")
 
-    /** The number of the last song that was recognized, whose name came into the search. */
+    /** The number of the last song that was recognized, or of the last words that were said, which came into the search. */
     var heard = 0L
+
+    /** Opens the system's own window for saying what one looks for. `null`: it has none. */
+    var speakWindow by mutableStateOf<(() -> Unit)?>(null)
 
     /** Opens the search and listens which song is playing around here. */
     fun hear() {
@@ -173,7 +176,7 @@ class Ui {
     /** Asks for what the page shows, where it is not there or old. */
     fun arrived() {
         // The microphone is open only where that can be seen.
-        if (page != Page.Search && Now.hearing.state == "listening") Ask.hearNoMore()
+        if (page != Page.Search && Now.hearing.open) Ask.hearNoMore()
         look()
     }
 

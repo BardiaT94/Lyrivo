@@ -18,10 +18,10 @@ const ASKED_AT: [usize; 5] = [6, 9, 12, 16, 20];
 /// It knows no more from a longer piece.
 const PIECE_S: usize = 12;
 /// How often the picture of the loudness moves.
-const TICK: Duration = Duration::from_millis(110);
+pub(crate) const TICK: Duration = Duration::from_millis(110);
 /// A microphone that gives nothing for so long is not allowed, or off. On a Mac the question
 /// whether it may be used stands open meanwhile.
-const DEAF: Duration = Duration::from_secs(25);
+pub(crate) const DEAF: Duration = Duration::from_secs(25);
 
 const NOT_ALLOWED: &str = "Lyrivo may not use the microphone. Allow it in the settings of your system, then try again.";
 /// Whether there was only silence, and the song.
@@ -41,6 +41,12 @@ pub enum Hearing {
     Nothing,
     /// What went wrong, in words for the user.
     Failed(String),
+    /// Somebody says what they look for: how loud it is, and the words so far.
+    Speaking(f32, String),
+    /// They said this. The number is another one each time.
+    Said(u64, String),
+    /// Nothing was understood, and why, in words for the user.
+    Unsaid(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,12 +64,7 @@ pub struct Heard {
 impl Worker {
     /// Listens until the song is known, or nobody knows it.
     pub async fn hear(self: &Arc<Self>) {
-        let turn = self.hears.fetch_add(1, Relaxed) + 1;
-        self.change(|s| s.hearing = Hearing::Listening(0.0));
-        // Lyrivo's own music would be all it hears.
-        if lock(&self.shown).deck.going != Going::Not && !self.hushed.swap(true, Relaxed) {
-            let _ = self.deck.send(Event::Order(Order::Toggle));
-        }
+        let turn = self.turn_to(Hearing::Listening(0.0));
         let end = self.recognize(turn).await;
         if self.hears.load(Relaxed) != turn {
             // Somebody closed it, or began anew.
@@ -92,6 +93,26 @@ impl Worker {
         self.change(|s| s.hearing = end);
     }
 
+    /// The microphone is for this now, and for nothing else. Its number is given.
+    pub(crate) fn turn_to(&self, what: Hearing) -> u64 {
+        let turn = self.hears.fetch_add(1, Relaxed) + 1;
+        self.change(|s| s.hearing = what);
+        // Lyrivo's own music would be all it hears.
+        if lock(&self.shown).deck.going != Going::Not && !self.hushed.swap(true, Relaxed) {
+            let _ = self.deck.send(Event::Order(Order::Toggle));
+        }
+        turn
+    }
+
+    /// The system hears that the microphone is closed, unless it is open for something newer.
+    pub(crate) async fn closed(&self, turn: u64) {
+        if self.hears.load(Relaxed) != turn && lock(&self.shown).hearing != Hearing::No {
+            return;
+        }
+        let system = self.system.clone();
+        let _ = tokio::task::spawn_blocking(move || system.heard()).await;
+    }
+
     /// No more of it, whether it listens or has an answer.
     pub fn hear_no_more(&self) {
         self.hears.fetch_add(1, Relaxed);
@@ -101,7 +122,7 @@ impl Worker {
     }
 
     /// The song that was stopped for it, unless somebody let it play already.
-    fn go_on(&self) {
+    pub(crate) fn go_on(&self) {
         if self.hushed.swap(false, Relaxed) && lock(&self.shown).deck.going == Going::Not {
             let _ = self.deck.send(Event::Order(Order::Toggle));
         }
@@ -112,8 +133,7 @@ impl Worker {
         let allowed = tokio::task::spawn_blocking(move || system.hear()).await??;
         anyhow::ensure!(allowed, NOT_ALLOWED);
         let found = self.listen(turn).await;
-        let system = self.system.clone();
-        let _ = tokio::task::spawn_blocking(move || system.heard()).await;
+        self.closed(turn).await;
         found
     }
 

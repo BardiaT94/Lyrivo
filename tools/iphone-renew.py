@@ -15,29 +15,46 @@ the iPhone with a cable. That pairs the two (Xcode, Open Developer Tool, Device 
 they may have to be paired again.
 `ios/engine` has to be built (`tools/ios-engine.sh`, `tools/ios-screens.sh`).
 
+A newer Lyrivo can come by itself too: `setup --from FOLDER` names a folder where somebody lays each new version ready,
+with `ios` and its engine, `crates/app/assets`, `tools`, and last of all `ready.json`:
+
+    {"version": "1.2.3", "files": {"ios/Lyrivo/Info.plist": "its SHA-256", ...}}
+
+It is taken only when everything belongs to the owner the folder had at `setup`, nobody else may write there, and every
+file is in the list with the right sum. The old version stays until the new one is built and signed.
+
 Everything is in ~/Library/Application Support/Lyrivo renewal, the log is ~/Library/Logs/Lyrivo renewal.log.
 """
 
 import argparse
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 
 
-def name_of_the_app():
+def setting(project, name):
+    """What the app's settings say there, or `None`."""
+    try:
+        found = re.search(rf"^{name} *= *(\S+)", (project / "ios/Lyrivo/Settings.xcconfig").read_text(), re.M)
+    except OSError:
+        return None
+    return found[1] if found else None
+
+
+def name_of_the_app(project=pathlib.Path(__file__).resolve().parent.parent):
     """The bundle identifier. Whoever builds Lyrivo with an Apple ID of their own has another one."""
-    file = pathlib.Path(__file__).resolve().parent.parent / "ios/Lyrivo/Settings.xcconfig"
-    found = re.search(r"^PRODUCT_BUNDLE_IDENTIFIER *= *(\S+)", file.read_text(), re.M) if file.exists() else None
-    return found[1] if found else "io.github.bardiat94.lyrivo"
+    return setting(project, "PRODUCT_BUNDLE_IDENTIFIER") or "io.github.bardiat94.lyrivo"
 
 
 APP = name_of_the_app()
@@ -62,7 +79,12 @@ LOG = HOME / "Library/Logs/Lyrivo renewal.log"
 AGENT = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
 # `.noindex`: else Spotlight finds a second Lyrivo here.
 BUILD = PLACE / "build.noindex"
-BUILT = BUILD / "Build/Products/Release-iphoneos/Lyrivo.app"
+APP_THERE = "Build/Products/Release-iphoneos/Lyrivo.app"
+BUILT = BUILD / APP_THERE
+# A newer version, until it is built and signed.
+NEW = PLACE / "app.part"
+NEW_BUILD = PLACE / "build.part.noindex"
+READY = "ready.json"
 PROFILES = [HOME / "Library/Developer/Xcode/UserData/Provisioning Profiles", HOME / "Library/MobileDevice/Provisioning Profiles"]
 
 
@@ -181,10 +203,150 @@ def runs(phone):
     return any("/Lyrivo.app/" in p.get("executable", "") for p in answer.get("runningProcesses", []))
 
 
+# ---- a newer version
+
+
+def version_of(project):
+    return setting(project, "MARKETING_VERSION")
+
+
+def number(version):
+    """To compare by: 0.10 is newer than 0.9."""
+    return tuple(int(n) for n in version.split("."))
+
+
+def good(path, owner):
+    """Refuses what somebody else could have put there or changed."""
+    s = path.lstat()
+    if s.st_uid != owner:
+        raise Trouble(f"{path} belongs to somebody else than the folder did at setup.")
+    if s.st_mode & 0o022:
+        raise Trouble(f"Others may write to {path}.")
+    if not (stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode)):
+        raise Trouble(f"{path} is neither a file nor a folder.")
+    return stat.S_ISDIR(s.st_mode)
+
+
+def files_in(folder, owner):
+    """All files below it, by their names from there. What Xcode keeps for each user of a Mac is left out: it is not used."""
+    if not good(folder, owner):
+        raise Trouble(f"{folder} is not a folder.")
+    all, to_see = set(), [folder]
+    while to_see:
+        for path in to_see.pop().iterdir():
+            name = path.relative_to(folder).as_posix()
+            if path.name == "xcuserdata" and name.startswith("ios/Lyrivo.xcodeproj/"):
+                continue
+            if good(path, owner):
+                to_see.append(path)
+            else:
+                all.add(name)
+    return all
+
+
+def laid_ready(folder, owner):
+    """The version that lies there and its files with their sums; `None` where nothing is ready."""
+    file = folder / READY
+    if not file.is_symlink() and not file.exists():
+        return None
+    good(folder, owner)
+    if good(file, owner):
+        raise Trouble(f"{file} is not a file.")
+    try:
+        said = json.loads(file.read_text())
+        version, files = said["version"], said["files"]
+        number(version), files.items()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise Trouble(f"{file} cannot be read.")
+    return version, files
+
+
+def fetch(folder, owner, files, to):
+    """Copies what is in the list. The sums are of what was copied, so nothing can change in between."""
+    there = files_in(folder, owner) - {READY}
+    if there != set(files):
+        raise Trouble(f"In {folder} something is missing or too much: {sorted(there ^ set(files))[0]}")
+    shutil.rmtree(to, ignore_errors=True)
+    for name in sorted(there):
+        raw = (folder / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != files[name]:
+            raise Trouble(f"{folder / name} is not as {READY} says.")
+        new = to / name
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_bytes(raw)
+        new.chmod(0o755 if (folder / name).stat().st_mode & 0o100 else 0o644)
+
+
+def update(force=False):
+    """Builds a newer version, if one is laid ready, and puts it in the place of the old one. If anything fails the old one stays."""
+    s = state()
+    if "from" not in s:
+        return
+    folder, owner = pathlib.Path(s["from"]), s["owner"]
+    ready = laid_ready(folder, owner)
+    mine = version_of(PROJECT)
+    if not ready or mine and number(ready[0]) <= number(mine):
+        return keep(refused=None)
+    version, files = ready
+    failed = s.get("unbuilt") or {}
+    if not force and failed.get("version") == version and time.time() - failed["at"] < REST:
+        return
+    try:
+        fetch(folder, owner, files, NEW)
+        if version_of(NEW) != version:
+            raise Trouble(f"In {folder} lies another version than {READY} says.")
+        if name_of_the_app(NEW) != APP:
+            raise Trouble(f"What lies in {folder} is another app than the one on the iPhone.")
+        shutil.rmtree(NEW_BUILD, ignore_errors=True)
+        try:
+            build(s["team"], NEW, NEW_BUILD)
+        except Trouble as e:
+            keep(unbuilt={"version": version, "at": time.time()})
+            raise Trouble(f"Lyrivo {version} could not be built, the old one stays. {e}")
+        put(NEW, PROJECT)
+        put(NEW_BUILD, BUILD)
+    finally:
+        shutil.rmtree(NEW, ignore_errors=True)
+        shutil.rmtree(NEW_BUILD, ignore_errors=True)
+    keep(refused=None, unbuilt=None)
+    say(f"Lyrivo {version} is built.")
+
+
+def put(new, place):
+    """In the place of the old one, which comes back if that fails."""
+    old = place.with_name("old " + place.name)
+    shutil.rmtree(old, ignore_errors=True)
+    if place.exists():
+        place.rename(old)
+    try:
+        new.rename(place)
+    except OSError:
+        if old.exists():
+            old.rename(place)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def update_if_it_can(force=False):
+    """What is wrong with a newer version is no reason not to renew the old one."""
+    try:
+        update(force)
+    except (Trouble, OSError) as e:
+        if state().get("refused") != str(e):
+            say(str(e))
+            keep(refused=str(e))
+
+
+def waits():
+    """A newer version is built that is not on the iPhone yet."""
+    there = state().get("version")
+    return there is not None and version_of(PROJECT) != there
+
+
 # ---- the work
 
 
-def build(team):
+def build(team, project=PROJECT, into=BUILD):
     """Signs anew. Xcode takes the old profile as long as it is good, so it is put aside first."""
     aside = PLACE / "aside"
     aside.mkdir(exist_ok=True)
@@ -197,11 +359,11 @@ def build(team):
     done = False
     try:
         code, words = call(
-            "xcodebuild", "-project", PROJECT / "ios/Lyrivo.xcodeproj", "-scheme", "Lyrivo", "-configuration", "Release",
-            "-destination", "generic/platform=iOS", "-derivedDataPath", BUILD, "-allowProvisioningUpdates",
+            "xcodebuild", "-project", project / "ios/Lyrivo.xcodeproj", "-scheme", "Lyrivo", "-configuration", "Release",
+            "-destination", "generic/platform=iOS", "-derivedDataPath", into, "-allowProvisioningUpdates",
             f"DEVELOPMENT_TEAM={team}", "build", wait=1800,
         )
-        done = code == 0 and ends() > before + SOON
+        done = code == 0 and ends(into / APP_THERE) > before + SOON
     finally:
         for file, to in moved:
             if done:
@@ -211,7 +373,8 @@ def build(team):
     if done:
         return
     (PLACE / "xcode.log").write_text(words)
-    keep(failed=time.time())
+    if project == PROJECT:
+        keep(failed=time.time())
     if "No Accounts" in words or "Invalid credentials" in words or "session has expired" in words:
         raise Trouble("Xcode is not signed in to the Apple ID any more. Open Xcode, Settings, Accounts, and sign in again.")
     if code == 0:
@@ -235,7 +398,7 @@ def renew(force=False):
     if "phone" not in s:
         raise Trouble("Not set up yet: tools/iphone-renew.py setup")
     left = s.get("ends", 0) - time.time()
-    if not force and left > SOON:
+    if not force and left > SOON and not waits():
         return
     find = lambda: next((p for p in iphones() if p["id"] == s["phone"] and p["near"]), None)
     phone = find()
@@ -245,19 +408,22 @@ def renew(force=False):
     if not phone:
         raise Trouble("This Mac does not reach the iPhone. Connect the Mac to the iPhone's hotspot, or use the cable.")
     if not force and left > NOW and runs(s["phone"]):
-        return
+        return keep(open=time.time())
+    if s.get("open"):
+        keep(open=0)
     # One that did not get to a locked iPhone is still good.
     if force or ends() < time.time() + SOON:
         if not force and time.time() - s.get("failed", 0) < REST:
             return
         build(s["team"])
     install(s["phone"])
-    keep(ends=ends(), failed=0, told=0, why=None)
-    say(f"Lyrivo on {phone['name']} opens until {day(ends())}.")
+    keep(ends=ends(), failed=0, told=0, why=None, open=0, version=version_of(PROJECT))
+    say(f"Lyrivo {version_of(PROJECT) or ''} on {phone['name']} opens until {day(ends())}.")
 
 
 def look():
     """What macOS starts every half hour."""
+    update_if_it_can()
     try:
         renew()
     except Trouble as e:
@@ -274,8 +440,17 @@ def look():
             call("osascript", "-e", f'display notification {text} with title "Lyrivo"')
 
 
-def setup(wanted):
+def setup(wanted, source):
     here = pathlib.Path(__file__).resolve().parent.parent
+    folder = owner = ready = None
+    if source:
+        folder = pathlib.Path(source).expanduser().resolve()
+        if not folder.is_dir():
+            raise Trouble(f"{folder} is not a folder.")
+        owner = folder.stat().st_uid
+        ready = laid_ready(folder, owner)
+        if here == folder and not ready:
+            raise Trouble(f"Nothing is ready in {folder}: {READY} is missing.")
     for part in ["ios/engine/iphoneos/liblyrivo_engine.a", "ios/engine/iphoneos/Screens.framework", "crates/app/assets"]:
         if not (here / part).exists():
             raise Trouble(f"{part} is missing beside this script's folder.")
@@ -286,15 +461,18 @@ def setup(wanted):
         raise Trouble(f"Which iPhone? Name one with --iphone: {names}" if phones else "Xcode knows no such iPhone. Connect it with the cable, unlock it, and trust this Mac.")
     PLACE.mkdir(parents=True, exist_ok=True)
     if here != PROJECT:
-        new = PLACE / "app.part"
-        shutil.rmtree(new, ignore_errors=True)
-        shutil.copytree(here / "ios", new / "ios", symlinks=True, ignore=shutil.ignore_patterns("build*", "iphonesimulator", "xcuserdata"))
-        shutil.copytree(here / "crates/app/assets", new / "crates/app/assets")
-        (new / "tools").mkdir()
-        shutil.copy2(__file__, new / "tools/iphone-renew.py")
-        shutil.rmtree(PROJECT, ignore_errors=True)
-        new.rename(PROJECT)
+        if here == folder:
+            fetch(folder, owner, ready[1], NEW)
+        else:
+            shutil.rmtree(NEW, ignore_errors=True)
+            shutil.copytree(here / "ios", NEW / "ios", symlinks=True, ignore=shutil.ignore_patterns("build*", "iphonesimulator", "xcuserdata"))
+            shutil.copytree(here / "crates/app/assets", NEW / "crates/app/assets")
+            (NEW / "tools").mkdir()
+            shutil.copy2(__file__, NEW / "tools/iphone-renew.py")
+        put(NEW, PROJECT)
     keep(team=ours, phone=phones[0]["id"])
+    if folder:
+        keep(**{"from": str(folder), "owner": owner, "refused": None, "unbuilt": None})
     print("Signing the app and putting it on the iPhone. It takes a few minutes; keep the iPhone unlocked.\nIf macOS asks whether codesign may use a key: type this Mac's password and press Always Allow.")
     renew(force=True)
     AGENT.parent.mkdir(parents=True, exist_ok=True)
@@ -322,6 +500,15 @@ def status():
         return print("Not set up.")
     print(f"The app opens until {day(s['ends'])}." if s.get("ends") else "It was never put on the iPhone from here.")
     print("It is renewed by itself." if AGENT.exists() else "It is not renewed by itself.")
+    if s.get("version"):
+        print(f"On the iPhone is Lyrivo {s['version']}.")
+    if waits():
+        why = "that Lyrivo is closed on the iPhone" if s.get("open") else s.get("why") or "the next look, within half an hour"
+        print(f"Lyrivo {version_of(PROJECT)} is built and waits for: {why}")
+    if s.get("from"):
+        print(f"Newer versions come from {s['from']}.")
+        if s.get("refused"):
+            print(f"What lies there is not taken: {s['refused']}")
     if s.get("why") and s.get("said", 0) > s.get("ends", 0) - 7 * DAY:
         print(f"Last trouble, {day(s['said'])}: {s['why']}")
 
@@ -337,6 +524,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["setup", "run", "look", "status", "remove"], metavar="setup | run | status | remove")
     p.add_argument("--iphone", help="its name, where Xcode knows several")
+    p.add_argument("--from", dest="source", metavar="FOLDER", help="with setup: newer versions are laid ready there, and taken by themselves")
     a = p.parse_args()
     try:
         if a.what == "status":
@@ -347,7 +535,7 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Trouble("It is at work already.")
-            {"setup": lambda: setup(a.iphone), "run": lambda: renew(force=True), "look": look, "remove": remove}[a.what]()
+            {"setup": lambda: setup(a.iphone, a.source), "run": lambda: (update_if_it_can(force=True), renew(force=True)), "look": look, "remove": remove}[a.what]()
     except Trouble as e:
         sys.exit(str(e))
 

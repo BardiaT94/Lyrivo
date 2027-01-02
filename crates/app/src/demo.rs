@@ -2,7 +2,7 @@
 //!
 //! lyrivo [--glass off|some|lot] [--theme NAME] [--accent NAME] [--page home|search|concerts|artist|album|recent|settings] [--song N]
 //!        [--words "WHAT TO SEARCH"] [--id ID, the artist or album to open]
-//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer] [--hear listening|found|nothing|failed]
+//!        [--real, or --nobody for the network without the account [--data FOLDER] [--open N [--start N]] [--volume 0.5]] [--menu volume|song|pick|details|countries|list|delete|remove|share] [--picture LOOK,LINES] [--large] [--newer] [--hear listening|found|nothing|failed|speaking|spoken|unsaid] [--speaks]
 //!        [--outside] [--buttons] [--mac] [--welcome] [--sheet words|next|talk [--at MS] [--free POINTS]]
 //!        [--do 5:next,8:toggle,9:seek:120] [--size WxH] [--full] [--flat-out] [--check] [--play] [--scroll] [--seconds N] [--down POINTS]
 //!        [--shot FILE.png [--after SECONDS]] [--film FOLDER [--seconds N]]
@@ -149,6 +149,8 @@ pub struct Demo {
     newer: bool,
     /// What the microphone is at: listening, found, nothing or failed.
     hear: String,
+    /// As on a Mac, where a song's name can be said.
+    speaks: bool,
     /// See `flat_out`.
     flat: bool,
     /// Draw every picture twice, in part and whole, and compare them.
@@ -320,6 +322,7 @@ impl Demo {
                 "--large" => d.large = true,
                 "--newer" => d.newer = true,
                 "--hear" => d.hear = next(),
+                "--speaks" => d.speaks = true,
                 "--welcome" => d.welcome = true,
                 "--full" => d.full = true,
                 "--play" => d.playing = true,
@@ -776,9 +779,15 @@ impl Demo {
                         "listening" => Hearing::Listening(0.4),
                         "found" => Hearing::Found(Arc::new(Heard { number: 1, title: SONGS[0].0.into(), artist: SONGS[0].1.into(), words, songs: Arc::new(app.now.deck.song.as_deref().cloned().into_iter().collect()) })),
                         "nothing" => Hearing::Nothing,
+                        "speaking" => Hearing::Speaking(0.3, String::new()),
+                        "spoken" => Hearing::Speaking(0.6, "Bring me to life".into()),
+                        "unsaid" => Hearing::Unsaid("No words were understood. Try it again, a little closer to the microphone.".into()),
                         _ => Hearing::Failed("There is no microphone.".into()),
                     };
                     app.now = Arc::new(Snapshot { hearing, ..(*app.now).clone() });
+                }
+                if app.demo.speaks {
+                    app.now = Arc::new(Snapshot { speaks: Some("en-US".into()), ..(*app.now).clone() });
                 }
                 if app.demo.newer {
                     let update = Some(lyrivo_core::updates::Update { version: "9.9.0".into(), url: String::new() });

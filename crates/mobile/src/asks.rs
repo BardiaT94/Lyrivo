@@ -104,6 +104,8 @@ pub enum Ask {
     Translate { to: Option<String> },
     /// Which song is playing around here; and no more of it.
     Hear,
+    /// Somebody says what they look for.
+    Speak,
     HearNoMore,
     /// To the playlist for one tap, or to `list`.
     Add { song: Track, list: Option<String> },
@@ -187,6 +189,7 @@ impl Ask {
             Ask::Near { words } => Some(Command::Near(words)),
             Ask::Within { miles } => Some(Command::Within(miles)),
             Ask::Hear => Some(Command::Hear),
+            Ask::Speak => Some(Command::Speak),
             Ask::HearNoMore => Some(Command::HearNoMore),
             Ask::Translate { to } => Some(Command::Translate(to)),
             Ask::Add { song, list } => edit(Edit::Add { list: add_list(list)?, song }),

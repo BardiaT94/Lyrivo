@@ -25,11 +25,13 @@ fun back() {
 
 /** Out of sight: nobody sees any more that it listens. */
 fun away() {
-    if (Now.hearing.state == "listening") Ask.hearNoMore()
+    if (Now.hearing.open) Ask.hearNoMore()
 }
 
 /** For pictures out of the simulator, where nobody taps: made-up songs as `tools/android-demo.py` writes them, and the page to show. */
 fun demo(json: NSData?, page: String) {
+    // The engine knows none of these songs, and would say so.
+    if (json != null) Ask.engine = {}
     json?.let { news(it) }
     if (json != null) Now.clock = { Now.deck.ms }
     val (what, more) = page.substringBefore(':') to page.substringAfter(':', "")

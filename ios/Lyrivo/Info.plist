@@ -6,7 +6,9 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Lyrivo listens for a few seconds to tell you which song is playing around you. Only when you press the microphone.</string>
+	<string>Lyrivo listens for a few seconds to tell you which song is playing around you, or to search for what you say. Only when you press the button for it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>What you say becomes the words of a search. Apple may get the sound for that. Only when you press the microphone.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
